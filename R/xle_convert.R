@@ -202,7 +202,7 @@ xle_convert <- function(xle_file = "choose",
   for (i in 1:length(df)) {
     curr_name <- names(df)[i]
     if (stringr::str_detect(curr_name, "ch.")) { # If column name has ch we are looking at LTC/LT/BL vals
-      check_row <- dplyr::filter(check, grepl(curr_name, "section_name", ignore.case = TRUE))# Row containing info we need, including parameter name, multiplier, proper unit
+      check_row <- dplyr::filter(check, grepl(curr_name, section_name, ignore.case = TRUE))# Row containing info we need, including parameter name, multiplier, proper unit
       colnames(df)[i] <- c(check_row$parameter) # Give column in df proper name
       # Unit conversion if needed
       if (!is.na(check_row$multiplier)) {
