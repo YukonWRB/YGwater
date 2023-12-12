@@ -30,7 +30,7 @@ RWISConnect <- function(name = "rwdm", host = "REDACTED", port = "5432", usernam
                          password = password)
 
   if(!DBI::dbIsValid(RWIS)){
-    print("Connection failed.")
+    error("Connection failed.")
   } else {
     return(RWIS)
   }
