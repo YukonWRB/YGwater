@@ -13,6 +13,8 @@
 YOWN_solinst_telem <- function(active_telem = c("YOWN-2201S"), path = "REDACTED_PATH", auth_json = "REDACTED_PATH"){
 
 
+  #NOTE:  !!!!package XML is deprecated in favor of xml2. See the GitHub issue for more info.
+
   #Initial setup
   rlang::check_installed("gmailr", reason = "Package gmailr is required to use function YOWN_solinst_telem") #This is here because gmailr is not a 'depends' of this package; it is only necessary for this function and this function isn't use by many users.
 
