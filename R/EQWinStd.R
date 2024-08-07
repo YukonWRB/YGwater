@@ -18,6 +18,8 @@ EQWinStd <- function(CalcId, SampleId, con = NULL) {
   if (is.null(con)) {
     EQWin <- AccessConnect("REDACTED_PATH", silent = TRUE)
     on.exit(DBI::dbDisconnect(EQWin), add = TRUE)
+  } else {
+    EQWin <- con
   }
 
   
