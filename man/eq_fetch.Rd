@@ -11,7 +11,8 @@ eq_fetch(
   dates = "all",
   BD = 2,
   apply_standards = TRUE,
-  path = "REDACTED_PATH"
+  path =
+    "REDACTED_PATH"
 )
 }
 \arguments{

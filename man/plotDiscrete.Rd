@@ -19,7 +19,8 @@ plotDiscrete(
   colorblind = FALSE,
   lang = "en",
   dbSource = "EQ",
-  dbPath = "REDACTED_PATH"
+  dbPath =
+    "REDACTED_PATH"
 )
 }
 \arguments{

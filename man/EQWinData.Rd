@@ -17,7 +17,8 @@ EQWinData(
   stds = NULL,
   stnStds = TRUE,
   save_path = "choose",
-  dbPath = "REDACTED_PATH"
+  dbPath =
+    "REDACTED_PATH"
 )
 }
 \arguments{
