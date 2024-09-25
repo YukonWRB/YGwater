@@ -14,7 +14,8 @@ EQWinReport(
   stnStds = TRUE,
   date_approx = 0,
   save_path = "choose",
-  dbPath = "REDACTED_PATH"
+  dbPath =
+    "REDACTED_PATH"
 )
 }
 \arguments{
