@@ -2,22 +2,21 @@
 #'
 #' @param html_file File name of .html file, must be in the logger dropbox folder 
 #'
-#' @return
+#' @return Uploaded file to Aquarius and logger files sorted
 #' @export
 #' @description
-#' # Parse YOWN html logger files, upload to Aquarius, sort into respective folder, and track logger metadata. Used "Pressure" column after converting to m water column. If pressure column does not exist, converts from deth using formula supplied by In Situ
+#'  Parse YOWN html logger files, upload to Aquarius, sort into respective folder, and track logger metadata. Used "Pressure" column after converting to m water column. If pressure column does not exist, converts from depth using formula supplied by In Situ
 
-
-html_processing <- function(html_file) {
+html_processing <- function(html_file,
+                            master = "REDACTED_PATH",
+                            logger_tracking = "REDACTED_PATH",
+                            YOWN_logger_folder = "REDACTED_PATH" 
+                            ) {
   
   #### Setup and common function definitions ####
   #Read in reference sheets and logger drop folder
-  master <- openxlsx::read.xlsx("REDACTED_PATH", sheet = "YOWN_MASTER")
+  master <- openxlsx::read.xlsx(master, sheet = "YOWN_MASTER")
   YOWNIDs <- master$YOWN.Code
-  
-  logger_tracking <- "REDACTED_PATH"
-  
-  YOWN_logger_folder <- "REDACTED_PATH"
   
   #### Define pressure conversion function ####
   convert_pressure <- function(column, pressure_unit) {
