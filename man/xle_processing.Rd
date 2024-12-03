@@ -8,9 +8,9 @@ xle_processing(
   file,
   aq_upload = TRUE,
   master_sheet =
-    "/env-fs/env-data/corp/water/Groundwater/2_YUKON_OBSERVATION_WELL_NETWORK/2_SPREADSHEETS/1_YOWN_MASTER_TABLE/YOWN_MASTER.xlsx",
+    "REDACTED_PATH",
   logger_tracking =
-    "/env-fs/env-data/corp/water/Groundwater/2_YUKON_OBSERVATION_WELL_NETWORK/2_SPREADSHEETS/3_OTHER/YOWN_Logger_Tracking.xlsx",
+    "REDACTED_PATH",
   dropbox =
     "REDACTED_PATH",
   repo =
