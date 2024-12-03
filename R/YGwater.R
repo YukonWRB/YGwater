@@ -3,7 +3,7 @@
 #' @description
 #' `r lifecycle::badge('experimental')`
 #' 
-#' This application is designed for use by WRB or other YG staff, and is designed to allow greater flexibility and tune ability of plots and outputs than the public facing app (Streamline). In addition, certain portions of the application interface with databases other than aquacache such as EQWin or the snow database, and may allow for edit privileges to these databases. This app is also used to roll out new, experimental features before they are added to Streamline.
+#' This application is designed for use by WRB or other YG staff, and is designed to allow greater flexibility and tune ability of plots and outputs than the public facing app (Streamline). In addition, certain portions of the application interface with databases other than aquacache such as EQWin or the snow database, and may allow for edit privileges to these databases. This app is also used to roll out new, experimental features before they are added to public applications
 #'
 #' @param host Host address. Leave default to run locally, set to "0.0.0.0" to enable others to connect. Depends on the port specified in `port` to be open on the host machine.
 #' @param port Port number (numeric) on which to serve the app. Leave default to use the default port specified in your user options. The port you specify must be open on the host machine for it to broadcast to the network.
@@ -14,7 +14,7 @@
 #' @param dbPass Password for the aquacache database. Default is pulled from the .Renviron file.
 #' @param RLS_user Username for row-level security. Default is pulled from the .Renviron file.
 #' @param RLS_pass Password for row-level security. Default is pulled from the .Renviron file.
-#' @param accessPath Path to the EQWin database. Default is "REDACTED_PATH".
+#' @param accessPath Path to the folder where EQWin databases are stored. Default is "REDACTED_PATH". The function will search for all *.mdb files in this folder (but not its sub-folders) and list them as options.
 #' 
 #' @return Opens a Shiny application.
 #' @export
