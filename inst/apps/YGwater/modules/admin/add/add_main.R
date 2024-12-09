@@ -168,7 +168,7 @@ add <- function(id, AquaCache) {
       )
     })
     
-    shinyjs::hide("hydat_fill") # Hide the button right away, it's show if applicable
+    shinyjs::hide("hydat_fill") # Hide the button right away, it's shown if applicable
     
     ## Hydat fill ###############################################################
     # Detect if the user's location code is present in hydat. If so, show a button to enable them to auto-populate fields with hydat info
