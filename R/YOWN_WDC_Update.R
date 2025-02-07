@@ -1,0 +1,67 @@
+#' YOWN Water Data Catalogue Update Function
+#'
+#' @param WDC_struc Link to master directory containing folders linked to the WDC
+#' @param master_sheet Path to YOWN master sheet
+#'
+#' @return Updated files in the WDC folder structure
+#' @export
+
+YOWN_WDC_Update <- function(
+    WDC_struc = "REDACTED_PATH",
+    master_sheet = "REDACTED_PATH") {
+  
+  # Import YOWN master spreadsheet
+  master_sheet <- openxlsx::read.xlsx(master_sheet, sheet = "YOWN_MASTER")
+  
+  # Extract list of YOWN codes which contain a Y in the "publish?" column
+  YOWNIDs <- master_sheet$YOWN.Code[master_sheet$Publish == "YES"]
+  
+  # Iterate through YOWNIDs
+  for (i in YOWNIDs) {
+    print(i)
+    print("Writing data")
+    # Download raw data list, extract timeseries
+    raw_data_list <- aq_download(loc_id = i, ts_name = "Wlevel_Hgt.level_RAW", start = "1990-01-01", end = Sys.Date())
+    raw_ts <- raw_data_list[["timeseries"]]
+    write.csv(raw_ts, file = paste0(WDC_struc, i, "\\", i, "_raw.csv"))
+    
+    # Download corrected BTOC data and metadata
+    corr_data_list <- aq_download(loc_id = i, ts_name = "Wlevel_btoc.Calculated", start = "1990-01-01", end = Sys.Date())
+    corr_ts <- corr_data_list[["timeseries"]]
+    corr_meta <- corr_data_list[["metadata"]] %>%
+      dplyr::filter(attribute != "TS name")
+    write.csv(corr_ts, file = paste0(WDC_struc, i, "\\", i, "_btoc_corr.csv"))
+    write.csv(corr_meta, file = paste0(WDC_struc, i, "\\", i, "_meta.csv"))
+    
+    # Download bgs data
+    bgs_data_list <- aq_download(loc_id = i, ts_name = "Wlevel_bgs.Calculated", start = "1990-01-01", end = Sys.Date())
+    bgs_ts <- bgs_data_list[["timeseries"]]
+    write.csv(bgs_ts, file = paste0(WDC_struc, i, "\\", i, "_bgs.csv"))
+    
+    # Copy most current version of grade key
+    file.copy(from = "REDACTED_PATH",
+              to = paste0(WDC_struc, i, "\\grade_key.txt"),
+              overwrite = TRUE)
+    
+    print("Writing plots")
+    # Generate plots
+    YOWNplot(AQID = i,
+             stats = FALSE,
+             saveTo = paste0("REDACTED_PATH"))
+    
+    YOWNplot(AQID = i,
+             stats = "ribbon",
+             saveTo = paste0("REDACTED_PATH"))
+    
+    YOWNplot(AQID = i,
+             stats = "line",
+             saveTo = paste0("REDACTED_PATH"))
+    
+    # Remove i from YOWNIDs
+    YOWNIDs <- YOWNIDs[-which(YOWNIDs == i)]
+    
+  }
+}
+
+
+

@@ -19,6 +19,12 @@ xle_processing <- function(file,
                            logger_tracking = "REDACTED_PATH",
                            dropbox = "REDACTED_PATH",
                            repo = "REDACTED_PATH") {
+  file = "REDACTED_PATH"
+  aq_upload = TRUE
+  master_sheet = "REDACTED_PATH"
+  logger_tracking = "REDACTED_PATH"
+  dropbox = "REDACTED_PATH"
+  repo = "REDACTED_PATH"
   
   # Make sure tibble is installed as it's in suggests
   rlang::check_installed("tibble", reason = "necessary for function to run")
@@ -167,7 +173,7 @@ xle_processing <- function(file,
   if (!well_loc %in% YOWNIDs) { #If YOWN ID is not found in master sheet, move file to "FAILED" folder and stop
     file.rename(from = paste0(dropbox, "/", file),
                 to = paste0(dropbox, "/FAILED/", file))
-    stop("The YOWN code specified in the file name does not exist") 
+    stop(write(paste0("Please check the YOWN code for errors"), file = paste0(dropbox, "/LOGBOOK.txt"), append = TRUE, sep = "\n")) 
   }
   
   write(paste0(well_loc, " detected in file name"), file = paste0(dropbox, "/LOGBOOK.txt"), append = TRUE, sep = "\n")
