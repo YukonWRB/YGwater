@@ -7,14 +7,14 @@
 YOWN_WDC_Update(
   WDC_struc =
     "REDACTED_PATH",
-  master_sheet =
+  master_file =
     "REDACTED_PATH"
 )
 }
 \arguments{
 \item{WDC_struc}{Link to master directory containing folders linked to the WDC}
 
-\item{master_sheet}{Path to YOWN master sheet}
+\item{master_file}{Path to YOWN master sheet}
 }
 \value{
 Updated files in the WDC folder structure
