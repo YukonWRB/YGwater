@@ -7,7 +7,7 @@
 xle_processing(
   file,
   aq_upload = TRUE,
-  master_sheet =
+  master_file =
     "REDACTED_PATH",
   logger_tracking =
     "REDACTED_PATH",
@@ -22,7 +22,7 @@ xle_processing(
 
 \item{aq_upload}{Logical, whether to upload data to Aquarius. If FALSE a data.frame of the data is returned. Uses function \code{\link[=aq_upload]{aq_upload()}} with default parameters, so you'll want to make sure your Aquarius login details are in your .Renviron file.}
 
-\item{master_sheet}{Path to YOWN master sheet (.xlsx), used to match logger data to YOWN ID and ensure integrity.}
+\item{master_file}{Path to YOWN master sheet (.xlsx), used to match logger data to YOWN ID and ensure integrity.}
 
 \item{logger_tracking}{Path to YOWN logger tracking sheet (.xlsx), used to track logger metadata. This part is done within a tryCatch block to enable this function to run even if the logger tracking sheet is open, missing, or otherwise inaccessible.}
 
