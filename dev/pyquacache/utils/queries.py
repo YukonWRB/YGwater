@@ -8,11 +8,31 @@ import sys
 import warnings
 import numpy as np
 import xarray as xr
+import geopandas as gpd
 
-from defs import db_url
+from ..defs.config import db_url_prod as db_url
+from ..defs import DEFAULT_CRS
 
 
-def download_drainage_basin_boundaries():
+def fetch_table(table_name, db_url=db_url):
+    engine = create_engine(db_url)
+    with engine.connect() as connection:
+        table_result = connection.execute(
+            text(f"SELECT * FROM {table_name}")
+        )
+    return pd.DataFrame(table_result)
+
+def fetch_parameters(db_url=db_url):
+    return fetch_table(table_name="parameters", db_url=db_url).set_index("parameter_id")
+
+def fetch_locations(db_url=db_url):
+    df = fetch_table(table_name="locations", db_url=db_url).set_index("location_id")
+    return gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df.longitude, df.latitude), crs=DEFAULT_CRS)
+
+def invert_dict(d):
+    return {v: k for k, v in d.items()}
+
+def fetch_drainage_basin_boundaries(db_url=db_url):
     """
     Downloads and processes drainage basin boundary data from a database.
 
@@ -53,7 +73,6 @@ def download_drainage_basin_boundaries():
     basins = gpd.GeoDataFrame(res, geometry=polys, crs="epsg:4269")
     basins.set_index("feature_name", inplace=True)
     return basins
-
 
 def upsample_xda(xda, factor=2):
     """
