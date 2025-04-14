@@ -66,7 +66,7 @@ def download_from_cds(
                     "area": [72, -150, 55, -120]
                 }
 
-                client = cdsapi.Client(verify=False)
+                client = cdsapi.Client(verify=False, key="REDACTED")
                 client.retrieve(dataset, request, target=filename)
 
 
