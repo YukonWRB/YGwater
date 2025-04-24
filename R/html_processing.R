@@ -18,6 +18,13 @@ html_processing <- function(file,
                             logger_tracking = "REDACTED_PATH",
                             dropbox = "REDACTED_PATH",
                             repo = "REDACTED_PATH") {
+  # Debug params 
+  file <- "REDACTED_PATH"
+  aq_upload <- TRUE
+  master_sheet <- "REDACTED_PATH"
+  logger_tracking <- "REDACTED_PATH"
+  dropbox <- "REDACTED_PATH"
+  repo <- "REDACTED_PATH"
   
   # Ensure the 'file' has extension .html (last part of the string)
   if (tools::file_ext(file) != "html") {
@@ -206,6 +213,8 @@ html_processing <- function(file,
   # Add pressure column
   if (!"Pressure (m)" %in% colnames(final_data)) {
     final_data$`Pressure (m)` <- final_data$`Depth (m)` * 0.999 # Account for default In Situ SG H2O of 0.999, should be 1
+  } else if("Pressure (m)" %in% colnames(final_data)){
+    final_data$`Pressure (m)` <- final_data$`Pressure (m)` * 1.001 # Account for default In Situ SG H2O of 0.999, should be 1
   }
   
   # Upload data to Aquarius
