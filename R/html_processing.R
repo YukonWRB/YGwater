@@ -19,12 +19,12 @@ html_processing <- function(file,
                             dropbox = "REDACTED_PATH",
                             repo = "REDACTED_PATH") {
   # Debug params 
-  file <- "REDACTED_PATH"
-  aq_upload <- TRUE
-  master_sheet <- "REDACTED_PATH"
-  logger_tracking <- "REDACTED_PATH"
-  dropbox <- "REDACTED_PATH"
-  repo <- "REDACTED_PATH"
+  # file <- "REDACTED_PATH"
+  # aq_upload <- TRUE
+  # master_sheet <- "REDACTED_PATH"
+  # logger_tracking <- "REDACTED_PATH"
+  # dropbox <- "REDACTED_PATH"
+  # repo <- "REDACTED_PATH"
   
   # Ensure the 'file' has extension .html (last part of the string)
   if (tools::file_ext(file) != "html") {
@@ -228,7 +228,7 @@ html_processing <- function(file,
         write(paste0("Level append successful with ", result$appended, " points appended out of ", result$input, ". Elapsed time ", round(end[[1]], 2), " ", attr(end, "units")), file = paste0(dropbox, "/LOGBOOK.txt"), append = TRUE, sep = "\n")
       }, error = function(e) {
         write("Level append FAILED", file = paste0(dropbox, "/LOGBOOK.txt"), append = TRUE, sep = "\n")
-        stop()
+        stop("Level upload failed, check the log file for details.")
       })
     } else if (i == "Water Temp.TEMPERATURE") {
       temp <- data.frame(Time = final_data$Date, Value = final_data$'Temperature (\u00B0C)')
@@ -239,7 +239,7 @@ html_processing <- function(file,
         write(paste0("Temperature append successful with ", result$appended, " points appended out of ", result$input, ". Elapsed time ", round(end[[1]], 2), " ", attr(end, "units")), file = paste0(dropbox, "/LOGBOOK.txt"), append = TRUE, sep = "\n")
       }, error = function(e) {
         write("Temperature append FAILED", file = paste0(dropbox, "/LOGBOOK.txt"), append = TRUE, sep = "\n")
-        stop()
+        stop("Temperature upload failed, check the log file for details.")
       })
     }
   }
