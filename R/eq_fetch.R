@@ -25,13 +25,13 @@ eq_fetch <- function(EQcode,
                      apply_standards = TRUE,
                      path = "REDACTED_PATH"){
   
-  EQcode <- "KNO"
-  stationIDs = c("FORMO-01", "FORMO-CK", "FO-WQ-SE-1", "FO-WQ-SE2-1", "FO-WQ-ST1-1", "FO-WQ-ST1-2", "FO-WQ-ST1-3")
-  paramIDs = c("Fe-D", "Zn-D", "Cond-F")
-  dates = "all"
-  BD <- 2
-  apply_standards = TRUE
-  path = "REDACTED_PATH"
+  # EQcode <- "KNO"
+  # stationIDs = c("FORMO-01", "FORMO-CK", "FO-WQ-SE-1", "FO-WQ-SE2-1", "FO-WQ-ST1-1", "FO-WQ-ST1-2", "FO-WQ-ST1-3")
+  # paramIDs = c("Fe-D", "Zn-D", "Cond-F")
+  # dates = "all"
+  # BD <- 2
+  # apply_standards = TRUE
+  # path = "REDACTED_PATH"
   
   # Set a few options
   old_scipen <- getOption("scipen")
