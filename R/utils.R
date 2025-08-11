@@ -45,3 +45,37 @@ iso_period <- function(x) {
   seconds <- round(((remaining_hours - floor(remaining_hours)) * 60 - minutes) * 60)
   paste0("P", days, "DT", floor(remaining_hours), "H", minutes, "M", seconds, "S")
 }
+
+
+
+# Internal helper functions for default file paths
+
+#' @noRd
+eqwin_db_path <- function() {
+  "REDACTED_PATH"
+}
+
+#' @noRd
+yown_master_path <- function() {
+  "REDACTED_PATH"
+}
+
+#' @noRd
+yown_tracking_path <- function() {
+  "REDACTED_PATH"
+}
+
+#' @noRd
+yown_dropbox_path <- function() {
+  "REDACTED_PATH"
+}
+
+#' @noRd
+yown_active_path <- function() {
+  "REDACTED_PATH"
+}
+
+#' @noRd
+yown_wdc_path <- function() {
+  "REDACTED_PATH"
+}
