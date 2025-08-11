@@ -1,14 +1,14 @@
 #' YOWN Water Data Catalogue Update Function
 #'
-#' @param WDC_struc Link to master directory containing folders linked to the WDC
-#' @param master_file Path to YOWN master sheet
+#' @param WDC_struc Link to master directory containing folders linked to the WDC.
+#' @param master_file Path to YOWN master sheet.
 #'
 #' @return Updated files in the WDC folder structure
 #' @export
 
 YOWN_WDC_Update <- function(
-    WDC_struc = "REDACTED_PATH",
-    master_file = "REDACTED_PATH") {
+    WDC_struc = yown_wdc_path(),
+    master_file = yown_master_path()) {
   
   
   # Function arg checks
