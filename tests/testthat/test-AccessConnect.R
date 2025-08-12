@@ -6,5 +6,7 @@ test_that("Access connection works", {
     tbls <- DBI::dbListTables(con)
     expect_gt(length(tbls), 0)
     DBI::dbDisconnect(con)
+  } else {
+    skip("Access database file not found, skipping test.")
   }
 })

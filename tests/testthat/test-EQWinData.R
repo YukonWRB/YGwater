@@ -16,9 +16,10 @@ test_that("three workbooks are produced", {
   if (file.exists("REDACTED_PATH")) {
     dir <- tempdir()
     unlink(dir, recursive = TRUE)
+    dir.create(dir, recursive = TRUE)
     # Delete files in tempdir() on exit
     on.exit(unlink(dir, recursive = TRUE))
-    suppressMessages(EQWinData(start = "2024-01-01 00:00", end = Sys.Date(), stations = c("(EG)W23"), parameters = c("pH-F"), format = 'wide', stds = c("CCME_LT", "CCME_ST"), stnStds = TRUE, save_path = dir))
+    suppressMessages(EQWinData(start = "2024-01-01 00:00", end = Sys.Date(), stations = c("(EG)W23"), parameters = c("pH-F"), format = 'wide', stds = c("CCME_LT", "CCME_ST"), stnStds = TRUE, save_path = dir, dbPath = "REDACTED_PATH"))
     list.files(dir, pattern = ".xlsx") %>% expect_length(3)
   }
 })

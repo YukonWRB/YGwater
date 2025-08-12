@@ -7,14 +7,10 @@
 xle_processing(
   file,
   aq_upload = TRUE,
-  master_file =
-    "REDACTED_PATH",
-  logger_tracking =
-    "REDACTED_PATH",
-  dropbox =
-    "REDACTED_PATH",
-  repo =
-    "REDACTED_PATH"
+  master_file = yown_master_path(),
+  logger_tracking = yown_tracking_path(),
+  dropbox = yown_dropbox_path(),
+  repo = yown_active_path()
 )
 }
 \arguments{
@@ -22,13 +18,13 @@ xle_processing(
 
 \item{aq_upload}{Logical, whether to upload data to Aquarius. If FALSE a data.frame of the data is returned. Uses function \code{\link[=aq_upload]{aq_upload()}} with default parameters, so you'll want to make sure your Aquarius login details are in your .Renviron file.}
 
-\item{master_file}{Path to YOWN master sheet (.xlsx), used to match logger data to YOWN ID and ensure integrity.}
+\item{master_file}{Path to YOWN master sheet (.xlsx), used to match logger data to YOWN ID and ensure integrity. Defaults to a WRB network location.}
 
-\item{logger_tracking}{Path to YOWN logger tracking sheet (.xlsx), used to track logger metadata. This part is done within a tryCatch block to enable this function to run even if the logger tracking sheet is open, missing, or otherwise inaccessible.}
+\item{logger_tracking}{Path to YOWN logger tracking sheet (.xlsx), used to track logger metadata. Defaults to a WRB network location. This part is done within a tryCatch block to enable this function to run even if the logger tracking sheet is open, missing, or otherwise inaccessible.}
 
-\item{dropbox}{Path to YOWN logger dropbox folder, where the xle file is located. This is used to move the file to the appropriate folder after processing.}
+\item{dropbox}{Path to YOWN logger dropbox folder, where the xle file is located. Defaults to a WRB network location. This is used to move the file to the appropriate folder after processing.}
 
-\item{repo}{Path to YOWN Active Wells folder, which will be concatenated with the YOWN ID to create the final resting place for the xle file. If NULL the file will not get moved.}
+\item{repo}{Path to YOWN Active Wells folder, which will be concatenated with the YOWN ID to create the final resting place for the xle file. Defaults to a WRB network location. If NULL the file will not get moved.}
 }
 \value{
 Moves YOWN xle file to backups folder and appropriate YOWN Active Wells folder. Uploads data to Aquarius after performing unit checks and conversions if aq_upload is TRUE, else returns a data.frame.
