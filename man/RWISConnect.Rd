@@ -5,11 +5,11 @@
 \title{Connect to the RWIS database}
 \usage{
 RWISConnect(
-  name = "rwdm",
-  host = "REDACTED",
-  port = "5432",
-  username = "REDACTED",
-  password = "REDACTED"
+  name = Sys.getenv("rwisName", "rwdm"),
+  host = Sys.getenv("rwisHost", "REDACTED"),
+  port = Sys.getenv("rwisPort", "5432"),
+  username = Sys.getenv("rwisUser"),
+  password = Sys.getenv("rwisPass")
 )
 }
 \arguments{
