@@ -9,7 +9,7 @@
 #' @param dropbox Path to YOWN logger dropbox folder, where the html file is located. Defaults to a WRB network location. This is used to move the file to the appropriate folder after processing.
 #' @param repo Path to YOWN Active Wells folder, which will be concatenated with the YOWN ID to create the final resting place for the html file. Defaults to a WRB network location. If NULL the file will not get moved.
 #'
-#' @return Moves YOWN html file to backups folder and appropriate YOWN Active Wells folder. Uploads data to Aquarius after performing unit checks and conversions. Adds pressure column if missing, based on depth column and conversions calcs on In Situ website
+#' @return Moves YOWN html file to backups folder and appropriate YOWN Active Wells folder. Uploads data to Aquarius if `aq_upload = TRUE` after performing unit checks and conversions. Adds pressure column if missing, based on depth column and conversions calcs on In Situ website.
 #' @export
 
 html_processing <- function(
@@ -23,10 +23,10 @@ html_processing <- function(
   # Debug params
   # file <- "REDACTED_PATH"
   # aq_upload <- TRUE
-  # master_sheet <- "REDACTED_PATH"
-  # logger_tracking <- "REDACTED_PATH"
-  # dropbox <- "REDACTED_PATH"
-  # repo <- "REDACTED_PATH"
+  # master_sheet <- yown_master_path()
+  # logger_tracking <- yown_tracking_path()
+  # dropbox <- yown_dropbox_path()
+  # repo <- yown_active_path()
 
   # Ensure the 'file' has extension .html (last part of the string)
   if (tools::file_ext(file) != "html") {
