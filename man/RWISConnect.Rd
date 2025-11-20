@@ -5,11 +5,11 @@
 \title{Connect to the RWIS database}
 \usage{
 RWISConnect(
-  name = "rwdm",
-  host = "REDACTED",
-  port = "5432",
-  username = "REDACTED",
-  password = "REDACTED"
+  name = Sys.getenv("rwisName", "rwdm"),
+  host = Sys.getenv("rwisHost", "REDACTED"),
+  port = Sys.getenv("rwisPort", "5432"),
+  username = Sys.getenv("rwisUser"),
+  password = Sys.getenv("rwisPass")
 )
 }
 \arguments{
@@ -27,7 +27,7 @@ RWISConnect(
 A connection to the database
 }
 \description{
-Establishes a connection to the RWIS (Road Weather Information System) database. Only works from within YG networks.
+Establishes a connection to the RWIS (Road Weather Information System) PostgreSQL database. Only works from within YG networks.
 }
 \seealso{
 \code{\link[=AquaConnect]{AquaConnect()}} for establishing a connection to the WRB's hydrometric database.
