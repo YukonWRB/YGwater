@@ -15,6 +15,7 @@ YGwater(
   accessPath1 =
     "REDACTED_PATH",
   accessPath2 = "REDACTED_PATH",
+  logout_timer_min = 10,
   server = FALSE,
   public = TRUE
 )
@@ -37,6 +38,8 @@ YGwater(
 \item{accessPath1}{to the folder where EQWin databases are stored. Default is "REDACTED_PATH". The function will search for all *.mdb files in this folder (but not its sub-folders) and list them as options.}
 
 \item{accessPath2}{Path to the folder where EQWin databases are stored. Default is "REDACTED_PATH". The function will search for all *.mdb files in this folder (but not its sub-folders) and list them as options, combined with the files in accessPath1.}
+
+\item{logout_timer_min}{Auto logout timer, in minutes.}
 
 \item{server}{Set to TRUE to run on Shiny Server, otherwise FALSE to run locally.}
 
