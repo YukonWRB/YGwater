@@ -770,14 +770,22 @@ waterTempMod <- function(id, language, inputs) {
           searchCols = search_cols,
           scrollX = TRUE,
           initComplete = htmlwidgets::JS(
-            "function(settings, json) {
-             $(this.api().table().header()).css({
-              'font-size': '90%'
-             });
-             $(this.api().table().body()).css({
-              'font-size': '80%'
-             });
-            }"
+            # Adjustment to 'thead input[type="search"]' selector changes the default 'All' placeholder text to a translated string
+            sprintf(
+              "function(settings, json) {
+               var api = this.api();
+  
+               $(api.table().header()).css({'font-size': '90%%'});
+               $(api.table().body()).css({'font-size': '80%%'});
+  
+               setTimeout(function() {
+                 $(api.table().container())
+                   .find('thead input[type=\"search\"]')
+                   .attr('placeholder', '%s');
+               }, 0);
+             }",
+              tr("all_m", language$language)
+            )
           ),
           language = list(
             info = tr("tbl_info", language$language),
@@ -1689,18 +1697,25 @@ waterTempMod <- function(id, language, inputs) {
               con,
               sprintf(
                 paste0(
-                  "SELECT datetime, ",
-                  "measurements_continuous_corrected.value_corrected, ",
-                  "locations.name, locations.name_fr ",
-                  "FROM measurements_continuous_corrected ",
-                  "JOIN continuous.timeseries ",
-                  "ON measurements_continuous_corrected.timeseries_id = ",
-                  "continuous.timeseries.timeseries_id ",
-                  "JOIN locations ",
-                  "ON timeseries.location_id = locations.location_id ",
-                  "WHERE measurements_continuous_corrected.timeseries_id IN (%s) ",
-                  "AND datetime >= $1 AND datetime < $2 ",
-                  "ORDER BY datetime;"
+                  "WITH requested_timeseries(timeseries_id) AS (
+                    SELECT unnest(ARRAY[%s]::integer[])
+                  )
+                  SELECT m.datetime,
+                    m.value_corrected,
+                    locations.name,
+                    locations.name_fr
+                  FROM requested_timeseries r
+                  JOIN LATERAL continuous.measurements_continuous_corrected(
+                    r.timeseries_id,
+                    $1,
+                    $2
+                  ) m ON TRUE
+                  JOIN continuous.timeseries
+                    ON m.timeseries_id = continuous.timeseries.timeseries_id
+                  JOIN locations
+                    ON timeseries.location_id = locations.location_id
+                  WHERE m.datetime >= $1 AND m.datetime < $2
+                  ORDER BY m.datetime;"
                 ),
                 paste(timeseries_ids, collapse = ", ")
               ),
