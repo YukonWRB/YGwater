@@ -23,9 +23,9 @@ html_processing <- function(
   # Debug params
   # file <- "REDACTED_PATH"
   # aq_upload <- TRUE
-  # master_sheet <- yown_master_path()
-  # logger_tracking <- yown_tracking_path()
-  # dropbox <- yown_dropbox_path()
+  # master_sheet <- "REDACTED_PATH"
+  # logger_tracking <- "REDACTED_PATH"
+  # dropbox <- "REDACTED_PATH"
   # repo <- yown_active_path()
 
   # Ensure the 'file' has extension .html (last part of the string)
@@ -198,16 +198,8 @@ html_processing <- function(
   # Check location ID against master sheet, throw error if not found and move file to "FAILED" folder
   well_loc <- stringr::str_extract(
     log_properties$Value[log_properties$Property == "Log Name"],
-    "(?<=YOWN).{4,6}"
-  ) # Gets the 5 characters after YOWN-
-  well_loc <- sub("_", "", well_loc)
-  well_loc <- sub("-", "", well_loc)
-  well_loc <- sub(" ", "", well_loc)
-  well_loc <- sub("/.", "", well_loc)
-  if (grepl("[0-9]", substr(well_loc, 5, 5))) {
-    # Check if character 5 is a number. Should be one of D or S
-    well_loc <- substr(well_loc, 1, 4)
-  }
+    "(?<=YOWN[-_ ]?)\\d{4}[DS]?"
+  )
   well_loc <- paste0("YOWN-", well_loc)
   if (!well_loc %in% YOWNIDs) {
     #If YOWN ID is not found in master sheet, move file to "FAILED" folder and stop
