@@ -7,13 +7,9 @@ import geopandas as gpd
 import rasterio
 import numpy as np
 import pandas as pd
-from rasterio.windows import from_bounds, Window
 from rasterio.features import geometry_mask
-from rasterio.enums import Resampling
-from affine import Affine
 from rasterio.mask import mask
 from pathlib import Path
-from rasterio.features import geometry_mask, geometry_window
 from rasterio.windows import Window
 from rasterio.errors import WindowError
 

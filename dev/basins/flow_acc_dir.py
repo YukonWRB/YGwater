@@ -21,7 +21,7 @@ flow_accum_dir = output_dir / "flow_accumulation"
 flow_dir_dir.mkdir(parents=True, exist_ok=True)
 flow_accum_dir.mkdir(parents=True, exist_ok=True)
 
-#tile = 1 #None for all
+tile = (tile_dir / "hb5_8050227070_dem.tif")
 
 #breaches, makes flow dir and acc, and prints along the way because it is so darn slow
 def cond_dem(dem_file):
@@ -40,12 +40,12 @@ def cond_dem(dem_file):
     #     minimize_dist=True
     # )
 
-    # print("BREACH COMPLETE")
+    # # print("BREACH COMPLETE")
     stem = dem_file.stem
 
     print("Creating D8 pointer...")
     d8_pointer = wbe.hydrology.flow_routing.d8_pointer(
-        dem=dem
+        dem=breached
     )
 
     print("Creating flow accumulation...")
@@ -69,7 +69,7 @@ def cond_dem(dem_file):
 
     print(f"Finished {dem_file.name}")    
 
-tile = tile_dir / "hb5_8050000010_dem.tif"
+
 print("starting test")
 cond_dem(tile)
 print("done")
