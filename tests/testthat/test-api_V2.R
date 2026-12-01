@@ -505,6 +505,33 @@ test_that("API V2 file cache reuses values and waits on in-flight work", {
   )
 })
 
+test_that("GeoJSON negotiation accepts an unsplit Accept header", {
+  skip_if_not_installed("reqres")
+  env <- new.env(parent = asNamespace("YGwater"))
+  sys.source(v2_route_file(), envir = env)
+  expected <- c(
+    "application/geo+json, application/json;q=0.9" = "geojson",
+    "application/geo+json;q=0.8, application/json;q=0" = "geojson",
+    "application/geo+json;q=0, application/json;q=0.9" = "json",
+    "application/json, application/geo+json;q=0.5" = "json",
+    "text/csv, application/geo+json;q=0" = "csv"
+  )
+  for (accept in names(expected)) {
+    rook <- reqres:::mock_rook(
+      url = "http://example.com/locations",
+      headers = list(Accept = accept)
+    )
+    request <- reqres::Request$new(rook)
+    # Simulate a request implementation that exposes the raw header string.
+    unsplit <- list(
+      path = request$path,
+      get_header = function(name) rook$HTTP_ACCEPT,
+      accepts = request$accepts
+    )
+    expect_identical(env$v2_format(unsplit), expected[[accept]], info = accept)
+  }
+})
+
 test_that("API V2 locations and boreholes negotiate GeoJSON", {
   skip_if_not_installed("plumber2")
   skip_if_not_installed("reqres")
@@ -618,6 +645,14 @@ test_that("API V2 locations and boreholes negotiate GeoJSON", {
   for (endpoint in c("/locations", "/boreholes")) {
     expect_content_type(get_v2(endpoint), "^text/csv")
     expect_content_type(
+      get_v2(endpoint, "application/geo+json, application/json;q=0.9"),
+      "^application/geo[+]json"
+    )
+    expect_content_type(
+      get_v2(endpoint, "application/geo+json;q=0, application/json;q=0.9"),
+      "^application/json"
+    )
+    expect_content_type(
       get_v2(
         paste0(endpoint, "?format=json"),
         "application/geo+json"
@@ -625,8 +660,12 @@ test_that("API V2 locations and boreholes negotiate GeoJSON", {
       "^application/json"
     )
     for (bbox in c(
-      "invalid", "", "-140,60,-130,65,", "-140%2C60%2C-130%2C65%2C",
-      ",-140,60,-130,65", "-140,60,,-130,65"
+      "invalid",
+      "",
+      "-140,60,-130,65,",
+      "-140%2C60%2C-130%2C65%2C",
+      ",-140,60,-130,65",
+      "-140,60,,-130,65"
     )) {
       invalid_bbox <- get_v2(
         paste0(endpoint, "?bbox=", bbox),
