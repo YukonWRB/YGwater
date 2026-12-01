@@ -100,7 +100,12 @@ field_visit_write_results <- function(con, sample_id, results, overwrites) {
 
   stored_keys <- field_visit_result_keys(stored)
   approved_keys <- field_visit_result_keys(overwrites)
-  payload <- c("result", "result_condition_id", "result_condition_value", "note")
+  payload <- c(
+    "result",
+    "result_condition_id",
+    "result_condition_value",
+    "note"
+  )
   columns <- c(
     "sample_id",
     "result_type_id",
@@ -292,7 +297,7 @@ visit <- function(id, language) {
       photos
     }
 
-    validate_visit_photos <- function() {
+    prepare_visit_photos <- function() {
       photos <- current_visit_photo_files()
       has_uploads <- nrow(photos) > 0L
       if (has_uploads) {
@@ -326,6 +331,14 @@ visit <- function(id, language) {
             call. = FALSE
           )
         }
+        photos$metadata <- AquaCache::readACImageMetadata(photos$datapath)
+        if (any(photos$metadata$exif_read_failed)) {
+          showNotification(
+            "Embedded metadata could not be read for one or more photos. Those photos will use visit details where available.",
+            type = "warning",
+            duration = 10
+          )
+        }
       }
       photos
     }
@@ -352,12 +365,17 @@ visit <- function(id, language) {
       }
 
       for (i in seq_len(nrow(photos))) {
-        file_hash <- YGwater:::with_heif_upload_as_jpeg(
+        metadata <- photos$metadata[i, ]
+        image_id <- YGwater:::with_heif_upload_as_jpeg(
           photos$datapath[[i]],
           function(upload_path) {
             AquaCache::insertACImage(
               object = upload_path,
-              datetime = form$start_utc,
+              datetime = if (is.na(metadata$datetime)) {
+                form$start_utc
+              } else {
+                metadata$datetime
+              },
               image_type = as.integer(image_type[[1]]),
               description = paste("Photo from field visit", visit_id),
               tags = c("field visit"),
@@ -365,29 +383,19 @@ visit <- function(id, language) {
               # visit form stores a PostgreSQL text[] literal for its SQL writes.
               share_with = array_to_text(form$share_with),
               location = as.integer(form$location_id),
-              con = con
+              con = con,
+              return_id = TRUE,
+              metadata = metadata
             )
-            unname(tools::md5sum(upload_path))
           },
           extension = tools::file_ext(photos$name[[i]])
         )
-        image_id <- DBI::dbGetQuery(
-          con,
-          "SELECT image_id FROM files.images WHERE file_hash = $1",
-          params = list(file_hash)
-        )$image_id
-        if (!length(image_id) || is.na(image_id[[1]])) {
-          stop(
-            "A photo was uploaded but its image record could not be found.",
-            call. = FALSE
-          )
-        }
         DBI::dbExecute(
           con,
           "INSERT INTO field.field_visit_images (field_visit_id, image_id)
            VALUES ($1, $2)
            ON CONFLICT (field_visit_id, image_id) DO NOTHING",
-          params = list(as.integer(visit_id), as.integer(image_id[[1]]))
+          params = list(as.integer(visit_id), as.integer(image_id))
         )
       }
       invisible(NULL)
@@ -1246,15 +1254,9 @@ visit <- function(id, language) {
             path <- photo_path
             name <- photo_name
             ext <- extension
+            needs_thumbnail <- ext %in% c("tif", "tiff", "heic", "heif")
             output[[id]] <- renderImage(
               {
-                needs_thumbnail <- ext %in%
-                  c(
-                    "tif",
-                    "tiff",
-                    "heic",
-                    "heif"
-                  )
                 thumbnail <- if (needs_thumbnail) {
                   make_visit_photo_thumbnail(path)
                 } else {
@@ -1273,7 +1275,7 @@ visit <- function(id, language) {
                   }
                 )
               },
-              deleteFile = extension %in% c("tif", "tiff", "heic", "heif")
+              deleteFile = needs_thumbnail
             )
           })
           cards[[length(cards) + 1L]] <- tags$div(
@@ -2487,13 +2489,17 @@ visit <- function(id, language) {
             if (is.na(sample_datetime)) {
               stop("Sample time is required.", call. = FALSE)
             }
-            sample_type_id <- suppressWarnings(as.integer(input$field_sample_type))
+            sample_type_id <- suppressWarnings(as.integer(
+              input$field_sample_type
+            ))
             media_id <- suppressWarnings(as.integer(input$field_sample_media))
             collection_method_id <- suppressWarnings(as.integer(
               input$field_sample_method
             ))
             owner <- suppressWarnings(as.integer(input$field_sample_owner))
-            if (anyNA(c(sample_type_id, media_id, collection_method_id, owner))) {
+            if (
+              anyNA(c(sample_type_id, media_id, collection_method_id, owner))
+            ) {
               stop(
                 "Choose a sample type, media, collection method, and owner.",
                 call. = FALSE
@@ -2623,7 +2629,6 @@ visit <- function(id, language) {
               "SELECT * FROM discrete.results WHERE sample_id = $1 ORDER BY analysis_datetime, result_id",
               params = list(as.integer(sample$sample_id[[1]]))
             )
-
           }
           selected_sample(sample)
           sample_editor_target(target)
@@ -3117,7 +3122,7 @@ visit <- function(id, language) {
           return()
         }
         photos <- tryCatch(
-          validate_visit_photos(),
+          prepare_visit_photos(),
           error = function(e) {
             showNotification(e$message, type = "error")
             NULL
@@ -3350,7 +3355,7 @@ visit <- function(id, language) {
           return()
         }
         photos <- tryCatch(
-          validate_visit_photos(),
+          prepare_visit_photos(),
           error = function(e) {
             showNotification(e$message, type = "error")
             NULL

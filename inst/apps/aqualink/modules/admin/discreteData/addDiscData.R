@@ -3103,7 +3103,7 @@ addDiscData_run_mapping_save <- function(request) {
           )
         ) {
           stop(
-            "The parser settings or mappings changed while preparing the preview. Preview the workbook again."
+            "The parser settings or mappings changed while preparing the preview. Parse the workbook again."
           )
         }
       }
@@ -3644,7 +3644,7 @@ addDiscData_run_upload <- function(request) {
             !identical(snapshot, request$mapping_snapshot)
         ) {
           stop(
-            "The parser settings or mappings changed after this preview. Preview the workbook again before uploading."
+            "The parser settings or mappings changed after this preview. Parse the workbook again before uploading."
           )
         }
       }
@@ -5750,7 +5750,7 @@ addDiscData <- function(id, language) {
           )
       ) {
         stop(
-          "The parser settings or mappings changed while parsing the workbook. Preview the workbook again."
+          "The parser settings or mappings changed while parsing the workbook. Parse the workbook again."
         )
       }
       exclusion_report <- attr(parsed, "analyte_exclusions")
@@ -5798,7 +5798,7 @@ addDiscData <- function(id, language) {
         )
       ) {
         stop(
-          "The parser settings or mappings changed while preparing the preview. Preview the workbook again."
+          "The parser settings or mappings changed while preparing the preview. Parse the workbook again."
         )
       }
       data$preview_mapping_snapshot <- snapshot
@@ -5913,7 +5913,7 @@ addDiscData <- function(id, language) {
         paste(
           "Saved",
           label,
-          "but the preview could not be confirmed against the current workbook and configuration. Preview the workbook again."
+          "but the preview could not be confirmed against the current workbook and configuration. Parse the workbook again."
         )
       }
       message <- paste(
@@ -11150,7 +11150,7 @@ addDiscData <- function(id, language) {
         )
         if (!identical(snapshot, data$preview_mapping_snapshot)) {
           stop(
-            "The parser settings or mappings changed after this preview. Preview the workbook again before uploading.",
+            "The parser settings or mappings changed after this preview. Parse the workbook again before uploading.",
             call. = FALSE
           )
         }
