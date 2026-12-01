@@ -99,6 +99,10 @@ YGwater_globals <- function(
     package = "YGwater"
   ))
   source(system.file(
+    "apps/aqualink/modules/client/images/image_timeseries_view.R",
+    package = "YGwater"
+  ))
+  source(system.file(
     "apps/aqualink/modules/client/documents/document_table_view.R",
     package = "YGwater"
   ))
@@ -196,7 +200,16 @@ YGwater_globals <- function(
       package = "YGwater"
     ))
 
+    source(system.file(
+      "apps/aqualink/modules/admin/field/instrumentDeploymentHelpers.R",
+      package = "YGwater"
+    ))
+
     # equipment sub-modules
+    source(system.file(
+      "apps/aqualink/modules/admin/instruments/equipmentCatalogue.R",
+      package = "YGwater"
+    ))
     source(system.file(
       "apps/aqualink/modules/admin/instruments/calibrate.R",
       package = "YGwater"
@@ -211,6 +224,10 @@ YGwater_globals <- function(
     ))
     source(system.file(
       "apps/aqualink/modules/admin/instruments/instrumentMaintenance.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/instruments/instrumentRecords.R",
       package = "YGwater"
     ))
 
