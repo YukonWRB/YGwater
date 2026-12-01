@@ -160,6 +160,147 @@ test_that("invalid condition requirements produce recoverable form errors", {
   )
 })
 
+test_that("only editable matrix state sessions can submit changes", {
+  editor <- reference_chemistry_test_environment(parent = asNamespace("shiny"))
+  editor$application_notifications_ui <- function(...) NULL
+  editor$clear_reference_caches <- function(...) NULL
+  editor$reference_fetch_records <- function(con, config) {
+    data.frame(
+      matrix_state_id = 1L,
+      matrix_state_code = "liquid",
+      matrix_state_name = "Liquid",
+      matrix_state_name_fr = "Liquide",
+      description = "Fixture matrix state"
+    )
+  }
+  writes <- list()
+  editor$reference_save_record <- function(
+    con,
+    config,
+    values,
+    selected_id,
+    ...
+  ) {
+    writes[[length(writes) + 1L]] <<- list(id = selected_id, values = values)
+    1L
+  }
+
+  for (editable in c(FALSE, TRUE)) {
+    config <- editor$reference_table_configs()$matrix_states
+    config$editable <- editable
+    ui <- htmltools::renderTags(editor$referenceTableManagerUI(
+      "matrix",
+      config
+    ))$html
+    expect_match(ui, 'id="matrix-records_table"', fixed = TRUE)
+    expect_match(ui, 'id="matrix-reload"', fixed = TRUE)
+    expect_identical(grepl('id="matrix-save"', ui, fixed = TRUE), editable)
+    expect_identical(
+      grepl('id="matrix-new_record"', ui, fixed = TRUE),
+      editable
+    )
+
+    server <- function(input, output, session) {
+      session$userData$AquaCache <- "fixture connection"
+      editor$referenceTableManager(
+        "matrix",
+        shiny::reactiveValues(language = "en"),
+        config = config,
+        notification_module_id = "manageMatrixStates"
+      )
+    }
+    shiny::testServer(server, {
+      session$flushReact()
+      session$setInputs(`matrix-ui_ready` = "bound")
+      expect_match(output[["matrix-records_table"]], "Liquide", fixed = TRUE)
+
+      # Directly submitting the inputs must also respect read-only mode.
+      session$setInputs(
+        `matrix-field_matrix_state_code` = "liquid",
+        `matrix-field_matrix_state_name` = "Liquid",
+        `matrix-field_matrix_state_name_fr` = "Liquide",
+        `matrix-save` = 1L
+      )
+      expect_length(writes, if (editable) 1L else 0L)
+      if (editable) {
+        expect_null(writes[[1]]$id)
+        session$setInputs(`matrix-records_table_rows_selected` = 1L)
+        session$setInputs(`matrix-save` = 2L)
+        expect_identical(writes[[2]]$id, "1")
+
+        session$userData$AquaCache <- "replacement connection"
+        session$setInputs(`matrix-save` = 3L)
+        expect_length(writes, 2L)
+      }
+    })
+  }
+})
+
+test_that("read-only Parameters can browse and reload all four tables", {
+  editor <- reference_chemistry_test_environment(parent = asNamespace("shiny"))
+  editor$application_notifications_ui <- function(...) NULL
+  editor$reference_load_choices <- function(...) list()
+  editor$reference_fetch_records <- function(con, config) {
+    row <- editor$reference_empty_row(config$columns)
+    row[[config$pk]] <- 1L
+    row[[config$order_by]] <- config$title
+    row
+  }
+  editor$fetch_parameter_records <- editor$reference_fetch_records
+  editor$fetch_parameter_relationship_choices <- function(...) {
+    stop("Read-only mode must skip editor lookups")
+  }
+  save_attempts <- 0L
+  editor$reference_collect_values <- function(...) {
+    save_attempts <<- save_attempts + 1L
+    stop("Unexpected save attempt")
+  }
+  ids <- c(
+    "parameters",
+    paste0("parameters_", names(editor$parameter_suggestion_tables()))
+  )
+  ui <- htmltools::renderTags(editor$manageParametersUI(
+    "parameters",
+    editable = FALSE
+  ))$html
+
+  server <- function(input, output, session) {
+    editor$manageParameters(
+      "parameters",
+      shiny::reactiveValues(language = "en"),
+      editable = FALSE
+    )
+  }
+  shiny::testServer(server, {
+    session$flushReact()
+    for (id in ids) {
+      expect_match(ui, sprintf('id="%s-records_table"', id), fixed = TRUE)
+      expect_false(grepl(sprintf('id="%s-save"', id), ui, fixed = TRUE))
+      do.call(
+        session$setInputs,
+        stats::setNames(list("bound"), paste0(id, "-ui_ready"))
+      )
+      do.call(
+        session$setInputs,
+        stats::setNames(list(1L), paste0(id, "-reload"))
+      )
+      do.call(session$setInputs, stats::setNames(list(1L), paste0(id, "-save")))
+      expect_match(
+        output[[paste0(id, "-table_heading")]]$html,
+        "1 record(s)",
+        fixed = TRUE
+      )
+    }
+    session$setInputs(
+      `parameters-save_bottom` = 1L,
+      `parameters-confirm_unit_change` = 1L
+    )
+    expect_identical(save_attempts, 0L)
+    widget <- jsonlite::fromJSON(output[["parameters-records_table"]])
+    expect_true(widget$x$options$serverSide)
+  })
+})
+
 test_that("chemistry reference edits preserve definitions and ordered advisory associations", {
   skip_if(
     Sys.getenv("YGWATER_CHEMISTRY_TEST_DB") != "testdb",

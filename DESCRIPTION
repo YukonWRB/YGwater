@@ -53,7 +53,7 @@ Imports:
     xml2,
     zoo
 Suggests:
-    AquaCache (>= 2.9.3),
+    AquaCache (>= 2.9.4),
     base64enc,
     bslib,
     bsicons,

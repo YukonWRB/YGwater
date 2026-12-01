@@ -19,7 +19,7 @@ add_cont_data_class_runs <- function(datetime, code) {
     code = trimws(as.character(code))
   )
   x <- x[!is.na(datetime)]
-  if (nrow(x) == 0) {
+  if (!any(nzchar(x$code, keepNA = TRUE), na.rm = TRUE)) {
     return(empty)
   }
 
@@ -149,6 +149,224 @@ add_cont_data_prepare_notes <- function(ranges, no_source_update = TRUE) {
     no_source_update = rep(isTRUE(no_source_update), length(note)),
     stringsAsFactors = FALSE
   )
+}
+
+add_cont_data_open_csv <- function(path) {
+  bom <- readBin(path, "raw", n = 3L)
+  encoding <- if (identical(bom[1:2], as.raw(c(0xff, 0xfe)))) {
+    "UTF-16LE"
+  } else if (identical(bom[1:2], as.raw(c(0xfe, 0xff)))) {
+    "UTF-16BE"
+  } else if (identical(bom, as.raw(c(0xef, 0xbb, 0xbf)))) {
+    "UTF-8-BOM"
+  } else {
+    ""
+  }
+  file(path, open = "rt", encoding = encoding)
+}
+
+add_cont_data_read_csv <- function(path, header_row) {
+  con <- add_cont_data_open_csv(path)
+  on.exit(close(con))
+  # Count physical lines, including the blank lines in logger export preambles.
+  header <- scan(
+    con,
+    what = character(),
+    sep = "\n",
+    quote = "",
+    skip = header_row - 1L,
+    nlines = 1L,
+    blank.lines.skip = FALSE,
+    quiet = TRUE
+  )
+  if (!length(header) || !nzchar(trimws(header))) {
+    stop("Choose the line that contains the column names.", call. = FALSE)
+  }
+  headers <- unlist(
+    utils::read.csv(
+      text = header,
+      header = FALSE,
+      colClasses = "character",
+      strip.white = TRUE
+    ),
+    use.names = FALSE
+  )
+  # Preserve timestamp strings such as 071500 for custom format parsing.
+  out <- utils::read.csv(con, header = FALSE, colClasses = "character")
+  length(headers) <- ncol(out)
+  keep <- !is.na(headers) & nzchar(headers)
+  out <- out[, keep, drop = FALSE]
+  names(out) <- make.unique(headers[keep])
+  out
+}
+
+add_cont_data_header_key <- function(headers) {
+  # Logger headers often include a date or time format in parentheses.
+  headers <- sub("\\s*\\([^)]*\\)\\s*$", "", headers)
+  gsub("[ _/.-]", "", tolower(trimws(headers)))
+}
+
+add_cont_data_format_has_offset <- function(format) {
+  directives <- gsub("%%", "", format, fixed = TRUE)
+  grepl("%(z|O[zOou]|Z)|Z$|\\s+(UTC|GMT)$", directives)
+}
+
+add_cont_data_parse_datetime <- function(x, datetime_format = "") {
+  if (inherits(x, "POSIXct")) {
+    return(x)
+  }
+  if (inherits(x, "Date")) {
+    return(as.POSIXct(x, tz = "UTC"))
+  }
+  if (is.list(x) && !is.null(x$date)) {
+    x <- unlist(x$date, use.names = FALSE)
+  }
+  x <- trimws(as.character(x))
+  if (nzchar(datetime_format)) {
+    return(lubridate::parse_date_time(
+      x,
+      orders = datetime_format,
+      exact = TRUE,
+      quiet = TRUE,
+      tz = "UTC"
+    ))
+  }
+  # Normalize ISO datetimes and numeric offsets before automatic parsing.
+  x <- sub("(?<=\\d)[Tt](?=\\d)", " ", x, perl = TRUE)
+  x <- gsub("(\\d{2}:\\d{2}:\\d{2})\\.\\d+", "\\1", x)
+  x <- gsub("Z$", " +0000", x)
+  x <- gsub("\\s+UTC([+-]\\d{2}:?\\d{2})$", " \\1", x)
+  x <- gsub("([+-]\\d{2}):(\\d{2})$", "\\1\\2", x)
+
+  lubridate::parse_date_time(
+    x,
+    orders = c(
+      "Ymd HMS",
+      "Ymd HM",
+      "mdY HMS",
+      "mdY HM",
+      "Ymd HMS z",
+      "Ymd HM z",
+      "mdY HMS z",
+      "mdY HM z",
+      "Ymd IMS p",
+      "mdY IMS p",
+      "Ymd IM p",
+      "mdY IM p",
+      "Ymd",
+      "mdY"
+    ),
+    exact = FALSE,
+    train = TRUE,
+    tz = "UTC"
+  )
+}
+
+add_cont_data_datetimes_to_utc <- function(x, offset_seconds) {
+  out <- add_cont_data_parse_datetime(x)
+  valid <- !is.na(out)
+  if (is.character(x)) {
+    # A date ending in a four-digit year is not a numeric UTC offset.
+    zoned <- grepl(
+      "(Z|\\s+(UTC|GMT)|\\d:\\d{2}.*[+-]\\d{2}(:?\\d{2})?)$",
+      trimws(x)
+    )
+    valid <- valid & !zoned
+  }
+  out[valid] <- out[valid] - offset_seconds
+  attr(out, "tzone") <- "UTC"
+  out
+}
+
+add_cont_data_combine_datetime <- function(
+  date,
+  time,
+  date_format = "",
+  time_format = ""
+) {
+  day <- if (inherits(date, c("Date", "POSIXt"))) {
+    as.POSIXct(as.Date(date, tz = "UTC"), tz = "UTC")
+  } else {
+    lubridate::parse_date_time(
+      trimws(as.character(date)),
+      orders = if (nzchar(date_format)) date_format else c("Ymd", "mdY"),
+      exact = nzchar(date_format),
+      train = FALSE,
+      quiet = TRUE,
+      tz = "UTC"
+    )
+  }
+
+  # readxl represents clock-formatted cells as POSIXct on an Excel epoch date.
+  # Unformatted Excel times are stored as fractions of a day.
+  zoned_clock <- !inherits(time, "POSIXt") &&
+    add_cont_data_format_has_offset(time_format)
+  if (inherits(time, "POSIXt")) {
+    seconds <- as.numeric(as.POSIXct(time)) %% 86400
+  } else {
+    time <- trimws(as.character(time))
+    # Anchor clock-only text to a fixed day so it can be added to each date.
+    if (nzchar(time_format)) {
+      seconds <- rep(NA_real_, length(time))
+      clock <- !is.na(time) & nzchar(time)
+      orders <- time_format
+    } else {
+      fraction <- suppressWarnings(as.numeric(time))
+      seconds <- round(fraction * 86400, 6)
+      clock <- !is.na(time) & grepl(":", time, fixed = TRUE)
+      time[clock] <- toupper(time[clock])
+      orders <- c("%H:%M:%OS", "%H:%M", "%I:%M:%OS %p", "%I:%M %p")
+    }
+    if (any(clock)) {
+      seconds[clock] <- as.numeric(lubridate::parse_date_time(
+        paste("1970-01-01", time[clock]),
+        orders = paste("%Y-%m-%d", orders),
+        exact = TRUE,
+        quiet = TRUE,
+        tz = "UTC"
+      ))
+    }
+  }
+  if (!zoned_clock) {
+    seconds[!is.finite(seconds) | seconds < 0 | seconds >= 86400] <- NA_real_
+  }
+  # A clock with a UTC offset can legitimately cross the anchor day.
+  day + seconds
+}
+
+add_cont_data_parse_file_datetime <- function(
+  datetime,
+  time = NULL,
+  datetime_format = "",
+  date_format = "",
+  time_format = ""
+) {
+  if (is.null(time)) {
+    parsed <- add_cont_data_parse_datetime(datetime, datetime_format)
+    zoned <- !inherits(datetime, c("Date", "POSIXt")) &&
+      add_cont_data_format_has_offset(datetime_format)
+  } else {
+    zoned_date <- !inherits(datetime, c("Date", "POSIXt")) &&
+      add_cont_data_format_has_offset(date_format)
+    zoned_time <- !inherits(time, "POSIXt") &&
+      add_cont_data_format_has_offset(time_format)
+    if (zoned_date && zoned_time) {
+      stop(
+        "Specify the UTC offset in either the date or time format.",
+        call. = FALSE
+      )
+    }
+    parsed <- add_cont_data_combine_datetime(
+      datetime,
+      time,
+      date_format,
+      time_format
+    )
+    zoned <- zoned_date || zoned_time
+  }
+
+  # Retain the UTC designator when the timestamp becomes editable table text.
+  if (zoned) format(parsed, "%Y-%m-%d %H:%M:%SZ", tz = "UTC") else parsed
 }
 
 addContDataUI <- function(id) {
@@ -1721,21 +1939,31 @@ addContData <- function(id, language) {
         conflicts[0, , drop = FALSE]
       }
       choices <- if (nrow(recoverable)) {
-        labels <- vapply(seq_len(nrow(recoverable)), function(i) {
-          instrument <- recoverable$existing_serial_no[[i]]
-          if (is.na(instrument) || !nzchar(instrument)) {
-            instrument <- paste("instrument", recoverable$existing_instrument_id[[i]])
-          }
-          paste0(
-            "Deployment #", recoverable$metadata_id[[i]], " (", instrument,
-            ") — recover by ",
-            format(
-              recoverable$recover_before_datetime[[i]],
-              "%Y-%m-%d %H:%M UTC",
-              tz = "UTC"
+        labels <- vapply(
+          seq_len(nrow(recoverable)),
+          function(i) {
+            instrument <- recoverable$existing_serial_no[[i]]
+            if (is.na(instrument) || !nzchar(instrument)) {
+              instrument <- paste(
+                "instrument",
+                recoverable$existing_instrument_id[[i]]
+              )
+            }
+            paste0(
+              "Deployment #",
+              recoverable$metadata_id[[i]],
+              " (",
+              instrument,
+              ") — recover by ",
+              format(
+                recoverable$recover_before_datetime[[i]],
+                "%Y-%m-%d %H:%M UTC",
+                tz = "UTC"
+              )
             )
-          )
-        }, character(1))
+          },
+          character(1)
+        )
         stats::setNames(
           as.character(recoverable$metadata_id),
           labels
@@ -1935,15 +2163,19 @@ addContData <- function(id, language) {
             as.POSIXct(NA, tz = "UTC")
           }
           suggested_range <- if (
-            length(first_measurement) && length(last_measurement) &&
-              !is.na(first_measurement) && !is.na(last_measurement)
+            length(first_measurement) &&
+              length(last_measurement) &&
+              !is.na(first_measurement) &&
+              !is.na(last_measurement)
           ) {
             paste0(
               "Measurements in this group run from ",
               format_utc_datetimes_for_display(first_measurement, timezone),
               " to ",
               format_utc_datetimes_for_display(last_measurement, timezone),
-              " (", timezone, ")."
+              " (",
+              timezone,
+              ")."
             )
           } else {
             "No uploaded timestamps are available for these timeseries."
@@ -2469,7 +2701,7 @@ addContData <- function(id, language) {
       "Logger datetimes were prepared as UTC for upload."
     })
 
-    raw_file_preview <- reactive({
+    read_raw_file_preview <- function() {
       req(input$file)
       ext <- uploaded_file_ext()
       if (ext %in% c("xle", "html", "htm", "hobo")) {
@@ -2482,11 +2714,45 @@ addContData <- function(id, language) {
           input$file$datapath,
           sheet = 1,
           col_names = FALSE,
-          n_max = 100
+          col_types = "list",
+          n_max = 100,
+          .name_repair = "minimal"
         ) |>
           as.data.frame()
+        header_row <- input$raw_start_row
+        if (!isTruthy(header_row) || !header_row %in% seq_len(nrow(out))) {
+          header_row <- 1L
+        }
+        # The header cells are text. Reading each cell by type keeps Excel's
+        # clock/date formatting available for the data rows in the preview.
+        if (nrow(out)) {
+          for (i in seq_along(out)) {
+            header_key <- add_cont_data_header_key(as.character(out[[i]][[
+              header_row
+            ]]))
+            cell_format <- switch(
+              header_key,
+              time = "%H:%M:%S",
+              date = "%Y-%m-%d",
+              "%Y-%m-%d %H:%M:%S"
+            )
+            out[[i]] <- vapply(
+              out[[i]],
+              function(cell) {
+                if (inherits(cell, "POSIXt")) {
+                  format(cell, cell_format, tz = "UTC")
+                } else {
+                  as.character(cell)
+                }
+              },
+              character(1)
+            )
+          }
+        }
       } else if (ext == "csv") {
-        lines <- readLines(input$file$datapath, n = 100, warn = FALSE)
+        con <- add_cont_data_open_csv(input$file$datapath)
+        on.exit(close(con))
+        lines <- readLines(con, n = 100, warn = FALSE)
         if (length(lines) == 0) {
           return(data.frame())
         }
@@ -2498,7 +2764,7 @@ addContData <- function(id, language) {
             read.csv(
               text = line,
               header = FALSE,
-              stringsAsFactors = FALSE,
+              colClasses = "character",
               check.names = FALSE
             ) |>
               unlist(use.names = FALSE),
@@ -2521,65 +2787,59 @@ addContData <- function(id, language) {
         return(NULL)
       }
 
+      if (!ncol(out)) {
+        return(data.frame())
+      }
       names(out) <- paste0("Column ", seq_len(ncol(out)))
       data.frame(Line = seq_len(nrow(out)), out, check.names = FALSE)
+    }
+
+    upload_read <- reactive({
+      req(input$file)
+      ext <- uploaded_file_ext()
+      path <- input$file$datapath
+      tryCatch(
+        {
+          if (uploaded_file_is_logger()) {
+            return(read_logger_file_data(path, file_type = ext))
+          }
+          header_row <- input$raw_start_row
+          if (
+            length(header_row) != 1L ||
+              !is.finite(header_row) ||
+              header_row < 1 ||
+              header_row > .Machine$integer.max ||
+              header_row != trunc(header_row)
+          ) {
+            stop(
+              "Enter a positive whole number for the header row.",
+              call. = FALSE
+            )
+          }
+          switch(
+            ext,
+            xlsx = as.data.frame(readxl::read_xlsx(
+              path,
+              sheet = 1,
+              skip = header_row - 1L
+            )),
+            csv = add_cont_data_read_csv(path, header_row),
+            stop("Unsupported file extension: .", ext, call. = FALSE)
+          )
+        },
+        error = identity
+      )
     })
 
     upload_raw <- reactive({
-      req(input$file)
-      ext <- uploaded_file_ext()
-
-      if (uploaded_file_is_logger()) {
-        return(read_logger_file_data(input$file$datapath, file_type = ext))
+      out <- upload_read()
+      if (inherits(out, "error")) {
+        validate(paste(
+          "Could not read the uploaded file.",
+          conditionMessage(out)
+        ))
       }
-
-      req(input$raw_start_row)
-      # Set starting row to 1 if input is null, so we don't have to catch empty inputs in validate
-      starting_row <- ifelse(
-        length(input$raw_start_row) < 1,
-        1,
-        input$raw_start_row
-      )
-      if (ext == 'xlsx') {
-        out <- readxl::read_xlsx(
-          input$file$datapath,
-          sheet = 1,
-          skip = starting_row - 1
-        ) |>
-          as.data.frame()
-
-        # Drop columns with names == NA
-        out <- out[, !is.na(names(out))]
-
-        return(out)
-      } else if (ext == "csv") {
-        # .csv files more complex due to ungraceful handling of non-equal
-        #  number of columns and column names by read.table
-
-        # Read data without header, skip to first row below specified header row
-        out <- read.csv(
-          input$file$datapath,
-          header = FALSE,
-          skip = starting_row
-        )
-
-        # Read in header row and convert to vector
-        out_names <- read.csv(
-          input$file$datapath,
-          header = FALSE,
-          nrows = 1,
-          skip = starting_row - 1
-        ) |>
-          unlist() |>
-          unname()
-        # Apply header rows to data
-        names(out) <- out_names
-        out <- out[, !is.na(names(out))]
-
-        return(out)
-      }
-
-      stop("Unsupported file extension: .", ext, call. = FALSE)
+      out
     })
 
     class_type_choices <- reactive({
@@ -2610,8 +2870,13 @@ addContData <- function(id, language) {
       )
     )
 
-    upload_mapping_input_id <- function(field, timeseries_id) {
-      paste0("upload_", field, "_col_", as.integer(timeseries_id))
+    upload_mapping_input_id <- function(field, timeseries_id = NULL) {
+      id <- paste0("upload_", field, "_col")
+      if (is.null(timeseries_id)) {
+        id
+      } else {
+        paste0(id, "_", as.integer(timeseries_id))
+      }
     }
 
     pick_uploaded_col <- function(candidates, default = "") {
@@ -2684,32 +2949,103 @@ addContData <- function(id, language) {
       )
     }
 
+    upload_columns <- reactive({
+      raw <- upload_read()
+      if (inherits(raw, "error") || ncol(raw) < 2L || nrow(raw) == 0L) {
+        return(NULL)
+      }
+      targets <- selected_upload_timeseries_meta()
+      multi_target <- nrow(targets) > 1L
+      fields <- c("datetime", "time", "value")
+      columns <- lapply(targets$timeseries_id, function(id) {
+        cols <- vapply(
+          fields,
+          function(field) {
+            col <- input[[upload_mapping_input_id(field, if (multi_target) id)]]
+            if (is.null(col)) "" else col
+          },
+          character(1)
+        )
+        if (
+          !all(cols[c("datetime", "value")] %in% names(raw)) ||
+            (nzchar(cols[["time"]]) &&
+              (!all(cols %in% names(raw)) || anyDuplicated(cols)))
+        ) {
+          return(NULL)
+        }
+        cols
+      })
+      if (length(columns) && !any(vapply(columns, is.null, logical(1)))) columns
+    })
+
     build_upload_jobs_from_column_mapping <- function() {
       targets <- selected_upload_timeseries_meta()
       req(nrow(targets) > 0)
       multi_target <- nrow(targets) > 1
+      columns <- req(upload_columns())
       raw <- upload_raw()
+      formats <- vapply(
+        c("datetime", "date", "time"),
+        function(field) {
+          trimws(c(input[[paste0("upload_", field, "_format")]], "")[[1L]])
+        },
+        character(1)
+      )
 
       jobs <- vector("list", nrow(targets))
       for (i in seq_len(nrow(targets))) {
         target <- targets[i, , drop = FALSE]
         tsid <- as.integer(target$timeseries_id[[1]])
-        datetime_input <- if (multi_target) {
-          input[[upload_mapping_input_id("datetime", tsid)]]
-        } else {
-          input$upload_datetime_col
-        }
-        value_input <- if (multi_target) {
-          input[[upload_mapping_input_id("value", tsid)]]
-        } else {
-          input$upload_value_col
-        }
-        req(datetime_input, value_input)
+        datetime_input <- columns[[i]][["datetime"]]
+        time_input <- columns[[i]][["time"]]
+        value_input <- columns[[i]][["value"]]
 
         df_mapped <- data.frame(
           datetime = raw[[datetime_input]],
           value = raw[[value_input]]
         )
+
+        missing_value_rows <- which(missing_upload_value(df_mapped$value))
+        split <- nzchar(time_input)
+        parsed <- tryCatch(
+          suppressWarnings(add_cont_data_parse_file_datetime(
+            df_mapped$datetime,
+            if (split) raw[[time_input]],
+            datetime_format = formats[["datetime"]],
+            date_format = formats[["date"]],
+            time_format = formats[["time"]]
+          )),
+          error = identity
+        )
+        if (inherits(parsed, "error")) {
+          showNotification(
+            paste(
+              "Could not parse timestamps. Check the format entries.",
+              conditionMessage(parsed)
+            ),
+            type = "error",
+            duration = 10
+          )
+          return(NULL)
+        }
+        invalid <- setdiff(which(is.na(parsed)), missing_value_rows)
+        if (length(invalid)) {
+          showNotification(
+            paste0(
+              add_cont_data_target_label(target),
+              " has missing or invalid timestamps in data row(s) ",
+              paste(utils::head(invalid, 5L), collapse = ", "),
+              if (length(invalid) > 5L) ", ...",
+              ". Check the selected columns or specify Timestamp formats."
+            ),
+            type = "error",
+            duration = 10
+          )
+          return(NULL)
+        }
+        if (split || nzchar(formats[["datetime"]])) {
+          df_mapped$datetime <- parsed
+        }
 
         for (class_name in c("grade", "approval", "qualifier")) {
           class_input <- if (multi_target) {
@@ -2722,7 +3058,6 @@ addContData <- function(id, language) {
           }
         }
 
-        missing_value_rows <- which(missing_upload_value(df_mapped$value))
         dropped_missing_value <- source_rows_for_modal(raw, missing_value_rows)
         if (length(missing_value_rows) > 0) {
           df_mapped <- df_mapped[
@@ -2770,8 +3105,6 @@ addContData <- function(id, language) {
       unique(cols)
     })
 
-    # Error checking, all possible conditions of start row and upload_raw
-    #  in which the confirm mapping button should be disabled
     observe({
       if (map_modal_state$step != "columns") {
         return()
@@ -2783,19 +3116,7 @@ addContData <- function(id, language) {
         "confirm_mapping"
       }
 
-      if (uploaded_file_is_logger()) {
-        shinyjs::enable(target_id)
-      } else if (is.null(input$raw_start_row)) {
-        shinyjs::disable(target_id)
-      } else if (is.na(input$raw_start_row)) {
-        shinyjs::disable(target_id)
-      } else if (input$raw_start_row < 1) {
-        shinyjs::disable(target_id)
-      } else if (ncol(upload_raw()) < 2) {
-        shinyjs::disable(target_id)
-      } else {
-        shinyjs::enable(target_id)
-      }
+      shinyjs::toggleState(target_id, condition = !is.null(upload_columns()))
     })
 
     observe({
@@ -2825,35 +3146,81 @@ addContData <- function(id, language) {
     })
 
     output$map_col_inputs <- renderUI({
+      raw <- upload_raw()
       validate(
         need(
-          uploaded_file_is_logger() || input$raw_start_row > 0,
-          'Invalid header row'
+          ncol(raw) >= 2,
+          "Choose a header row with columns for timestamps and measurement values."
         ),
         need(
-          ncol(upload_raw()) >= 2,
-          'Uploaded file must have at least two columns (one containing date time, and one containing measurement value)'
+          nrow(raw) > 0,
+          "There are no data rows below the selected header."
         )
       )
 
-      # Get col names, dropping any 'NA' names which might result from populated columns without heading names
-      uploaded_names <- names(upload_raw())[!is.na(names(upload_raw()))]
-
+      uploaded_names <- names(raw)
       choices_optional <- stats::setNames(uploaded_names, uploaded_names)
+      header_keys <- add_cont_data_header_key(uploaded_names)
+      combined <- uploaded_names[header_keys %in% c("datetime", "timestamp")]
+      date_col <- uploaded_names[header_keys == "date"]
+      time_col <- uploaded_names[header_keys == "time"]
+      datetime_default <- c(combined, date_col, time_col, uploaded_names)[[1]]
+      time_default <- if (
+        !length(combined) && length(date_col) && length(time_col)
+      ) {
+        time_col[[1]]
+      } else {
+        ""
+      }
+      value_candidates <- setdiff(
+        uploaded_names,
+        c(datetime_default, time_default)
+      )
+      time_choices <- c("None" = "", choices_optional)
+      format_options <- if (!uploaded_file_is_logger()) {
+        tags$details(
+          tags$summary("Timestamp formats (optional)"),
+          tags$p(
+            "Leave blank to detect formats automatically. Numeric dates such as 05/06/2026 are read as month/day/year. Enter a format for day/month/year or any other layout."
+          ),
+          fluidRow(
+            column(
+              4,
+              textInput(
+                ns("upload_datetime_format"),
+                "Combined datetime format",
+                placeholder = "%d/%m/%Y %H:%M:%S"
+              )
+            ),
+            column(
+              4,
+              textInput(
+                ns("upload_date_format"),
+                "Separate date format",
+                placeholder = "%d/%m/%Y"
+              )
+            ),
+            column(
+              4,
+              textInput(
+                ns("upload_time_format"),
+                "Separate time format",
+                placeholder = "%I:%M:%S %p"
+              )
+            )
+          )
+        )
+      }
 
       targets <- selected_upload_timeseries_meta()
       if (nrow(targets) > 1) {
-        datetime_default <- pick_uploaded_col(
-          c("datetime", "date_time", "date time", "timestamp", "date"),
-          uploaded_names[[1]]
-        )
         used_values <- character()
         mapping_rows <- lapply(seq_len(nrow(targets)), function(i) {
           target <- targets[i, , drop = FALSE]
           tsid <- as.integer(target$timeseries_id[[1]])
           value_default <- guess_value_col(target, used_values)
-          if (!nzchar(value_default) && length(uploaded_names) >= i + 1) {
-            value_default <- uploaded_names[[i + 1]]
+          if (!nzchar(value_default) && !nzchar(time_default)) {
+            value_default <- c(setdiff(value_candidates, used_values), "")[[1]]
           }
           if (nzchar(value_default)) {
             used_values <<- c(used_values, value_default)
@@ -2868,10 +3235,18 @@ addContData <- function(id, language) {
               selected = datetime_default,
               width = "100%"
             )),
+            tags$td(selectInput(
+              ns(upload_mapping_input_id("time", tsid)),
+              NULL,
+              choices = time_choices,
+              selected = time_default,
+              selectize = FALSE,
+              width = "100%"
+            )),
             tags$td(selectizeInput(
               ns(upload_mapping_input_id("value", tsid)),
               NULL,
-              choices = uploaded_names,
+              choices = c("Select a column" = "", choices_optional),
               selected = value_default,
               width = "100%"
             )),
@@ -2899,41 +3274,56 @@ addContData <- function(id, language) {
           )
         })
 
-        return(tags$div(
-          class = "table-responsive",
-          tags$table(
-            class = "table table-sm table-striped align-middle",
-            tags$thead(tags$tr(
-              tags$th("Timeseries"),
-              tags$th("Datetime"),
-              tags$th("Value"),
-              tags$th("Grade"),
-              tags$th("Approval"),
-              tags$th("Qualifier")
-            )),
-            tags$tbody(mapping_rows)
-          )
+        return(tagList(
+          tags$div(
+            class = "table-responsive",
+            tags$table(
+              class = "table table-sm table-striped align-middle",
+              tags$thead(tags$tr(
+                tags$th("Timeseries"),
+                tags$th("Datetime or date"),
+                tags$th("Time (if separate)"),
+                tags$th("Value"),
+                tags$th("Grade"),
+                tags$th("Approval"),
+                tags$th("Qualifier")
+              )),
+              tags$tbody(mapping_rows)
+            )
+          ),
+          format_options
         ))
       }
 
+      value_default <- pick_uploaded_col(
+        c("value", "values", "measurement", "measured_value"),
+        if (!nzchar(time_default)) {
+          value_candidates[[1]]
+        } else if (nrow(targets)) {
+          guess_value_col(targets)
+        } else {
+          ""
+        }
+      )
       tagList(
         selectizeInput(
           ns('upload_datetime_col'),
-          'Select the column for datetime:',
+          "Datetime or date column",
           choices = uploaded_names,
-          selected = pick_uploaded_col(
-            c('datetime', 'date_time', 'date', 'time'),
-            uploaded_names[[1]]
-          )
+          selected = datetime_default
+        ),
+        selectInput(
+          ns('upload_time_col'),
+          "Time column (if separate)",
+          choices = time_choices,
+          selected = time_default,
+          selectize = FALSE
         ),
         selectizeInput(
           ns('upload_value_col'),
           'Select the column for values:',
-          choices = uploaded_names,
-          selected = pick_uploaded_col(
-            c('value', 'values', 'measurement', 'measured_value'),
-            uploaded_names[[2]]
-          )
+          choices = c("Select a column" = "", choices_optional),
+          selected = value_default
         ),
         if (length(uploaded_names) > 2) {
           div(
@@ -2956,12 +3346,24 @@ addContData <- function(id, language) {
               selected = ""
             )
           )
-        }
+        },
+        format_options
       )
     })
 
     output$raw_file_preview <- DT::renderDT({
-      preview <- raw_file_preview()
+      req(input$file)
+      preview <- tryCatch(
+        read_raw_file_preview(),
+        shiny.silent.error = function(e) stop(e),
+        error = identity
+      )
+      if (inherits(preview, "error")) {
+        validate(paste(
+          "Could not preview the uploaded file.",
+          conditionMessage(preview)
+        ))
+      }
       validate(
         need(
           !is.null(preview) && nrow(preview) > 0,
@@ -3005,48 +3407,6 @@ addContData <- function(id, language) {
       preview_table
     })
 
-    parse_datetime <- function(x) {
-      if (inherits(x, "POSIXct")) {
-        return(x)
-      }
-      if (inherits(x, "Date")) {
-        return(as.POSIXct(x, tz = "UTC"))
-      }
-      if (is.list(x) && !is.null(x$date)) {
-        x <- unlist(x$date, use.names = FALSE)
-      }
-      x <- trimws(as.character(x))
-      # Switch T character with space for ISO like formats
-      x <- gsub("T", " ", x)
-      x <- gsub("(\\d{2}:\\d{2}:\\d{2})\\.\\d+", "\\1", x)
-      x <- gsub("Z$", " +0000", x)
-      x <- gsub("\\s+UTC([+-]\\d{2}:?\\d{2})$", " \\1", x)
-      x <- gsub("([+-]\\d{2}):(\\d{2})$", "\\1\\2", x)
-
-      lubridate::parse_date_time(
-        x,
-        orders = c(
-          "Ymd HMS",
-          "Ymd HM",
-          "mdY HMS",
-          "mdY HM",
-          "Ymd HMS z",
-          "Ymd HM z",
-          "mdY HMS z",
-          "mdY HM z",
-          "Ymd IMS p",
-          "mdY IMS p",
-          "Ymd IM p",
-          "mdY IM p",
-          "Ymd",
-          "mdY"
-        ),
-        exact = FALSE,
-        train = TRUE,
-        tz = "UTC"
-      )
-    }
-
     prepare_table_data <- function(df) {
       out <- df[, c("datetime", "value")]
 
@@ -3088,14 +3448,10 @@ addContData <- function(id, language) {
     }
 
     table_datetimes_to_utc <- function(x, tz_name = input$UTC_offset) {
-      out <- parse_datetime(x)
-      valid_idx <- !is.na(out)
-      if (any(valid_idx)) {
-        out[valid_idx] <- out[valid_idx] -
-          selected_offset_seconds(tz_name, default = format_utc_offset(0L))
-      }
-      attr(out, "tzone") <- "UTC"
-      out
+      add_cont_data_datetimes_to_utc(
+        x,
+        selected_offset_seconds(tz_name, default = format_utc_offset(0L))
+      )
     }
 
     parse_utc_datetime_value <- function(datetime_value) {
@@ -3109,7 +3465,7 @@ addContData <- function(id, language) {
       )
       needs_parse <- is.na(out)
       if (any(needs_parse)) {
-        parsed <- parse_datetime(datetime_value[needs_parse])
+        parsed <- add_cont_data_parse_datetime(datetime_value[needs_parse])
         out[needs_parse] <- parsed
       }
       attr(out, "tzone") <- "UTC"
@@ -3272,9 +3628,8 @@ addContData <- function(id, language) {
         default = format_utc_offset(0L)
       )
 
-      # Datetimes in the staged tables are wall-clock values supplied by the
-      # user. Keep those values unchanged when the offset changes; the selected
-      # offset is applied to every upload job by table_datetimes_to_utc().
+      # Keep staged values when the offset changes. It applies only to
+      # timestamps without their own offset.
       for (input_id in c(
         "preview_utc_offset",
         "approval_utc_offset",
@@ -4982,7 +5337,7 @@ addContData <- function(id, language) {
     output$map_modal_body <- renderUI({
       if (map_modal_state$step == "columns") {
         tagList(
-          'Identify which columns represent date-time and value (and optionally grade/approval/qualifier)',
+          "Choose a datetime column, or choose the date and time columns separately. Then select the measurement column.",
           br(),
           'Hint: if this file contains more than one timeseries, go back to the timeseries selection menu and select all applicable timeseries before uploading the file.',
           hr(),
@@ -5104,11 +5459,13 @@ addContData <- function(id, language) {
           "UTC_offset",
           selected = format_utc_offset(0L)
         )
-        showNotification(
-          logger_upload_message(),
-          type = "message",
-          duration = 8
-        )
+        if (!inherits(upload_read(), "error")) {
+          showNotification(
+            logger_upload_message(),
+            type = "message",
+            duration = 8
+          )
+        }
       }
       showModal(map_col_modal)
     })
@@ -5123,7 +5480,7 @@ addContData <- function(id, language) {
     )
 
     observeEvent(input$next_mapping, {
-      jobs <- build_upload_jobs_from_column_mapping()
+      jobs <- req(build_upload_jobs_from_column_mapping())
       map_modal_state$pending_jobs <- jobs
       map_modal_state$pending_df <- jobs[[1]]$data
       sanitize_class_vals <- function(x) {
@@ -5153,7 +5510,6 @@ addContData <- function(id, language) {
     observeEvent(
       input$confirm_mapping,
       {
-        removeModal() # Close the modal dialog
         jobs <- if (map_modal_state$step == "class_mapping") {
           req(map_modal_state$pending_jobs)
           out_jobs <- map_modal_state$pending_jobs
@@ -5188,9 +5544,10 @@ addContData <- function(id, language) {
           }
           out_jobs
         } else {
-          build_upload_jobs_from_column_mapping()
+          req(build_upload_jobs_from_column_mapping())
         }
 
+        removeModal()
         upload_jobs(jobs)
         clear_all_preview_plots()
         preview_plot_queue(empty_preview_queue())
@@ -6645,28 +7002,29 @@ addContData <- function(id, language) {
       preview_plot_worker_env
 
     preview_plot_task <- ExtendedTask$new(function(req) {
-      mirai::mirai({
-        tryCatch(
-          {
-            list(
-              ok = TRUE,
-              timeseries_id = req$timeseries_id,
-              plot = preview_plot_worker_env$make_preview_plot(req),
-              signature = req$signature
-            )
-          },
-          error = function(e) {
-            list(
-              ok = FALSE,
-              timeseries_id = req$timeseries_id,
-              message = conditionMessage(e)
-            )
-          }
-        )
-      },
-      req = req,
-      preview_plot_worker_env = preview_plot_worker_env,
-      .compute = "YGwater_aqualink"
+      mirai::mirai(
+        {
+          tryCatch(
+            {
+              list(
+                ok = TRUE,
+                timeseries_id = req$timeseries_id,
+                plot = preview_plot_worker_env$make_preview_plot(req),
+                signature = req$signature
+              )
+            },
+            error = function(e) {
+              list(
+                ok = FALSE,
+                timeseries_id = req$timeseries_id,
+                message = conditionMessage(e)
+              )
+            }
+          )
+        },
+        req = req,
+        preview_plot_worker_env = preview_plot_worker_env,
+        .compute = "YGwater_aqualink"
       )
     })
 
@@ -7547,7 +7905,9 @@ addContData <- function(id, language) {
       collected <- collect_deployment_plan()
       conflicts <- deployment_conflict_state$conflicts
       if (is.null(conflicts) || !nrow(conflicts)) {
-        stop("The deployment conflict details have expired. Save the plan again.")
+        stop(
+          "The deployment conflict details have expired. Save the plan again."
+        )
       }
       metadata_id <- suppressWarnings(as.integer(
         input$recover_conflict_metadata_id
@@ -7565,15 +7925,21 @@ addContData <- function(id, language) {
         drop = FALSE
       ]
       if (!nrow(selected_conflicts)) {
-        stop("That deployment no longer overlaps this plan. Save the plan again.")
+        stop(
+          "That deployment no longer overlaps this plan. Save the plan again."
+        )
       }
       existing_instrument_id <- selected_conflicts$existing_instrument_id[[1L]]
       if (
         is.na(existing_instrument_id) ||
           any(is.na(selected_conflicts$proposed_instrument_id)) ||
-          any(selected_conflicts$proposed_instrument_id == existing_instrument_id)
+          any(
+            selected_conflicts$proposed_instrument_id == existing_instrument_id
+          )
       ) {
-        stop("Use the existing deployment record when the instrument is already in this plan.")
+        stop(
+          "Use the existing deployment record when the instrument is already in this plan."
+        )
       }
       recover_before <- min(selected_conflicts$proposed_start_datetime)
       existing_start <- selected_conflicts$existing_start_datetime[[1L]]
@@ -7621,21 +7987,33 @@ addContData <- function(id, language) {
             params = list(metadata_id)
           )
           if (nrow(current_record) != 1L) {
-            stop("The selected deployment could not be found. Reload and try again.")
+            stop(
+              "The selected deployment could not be found. Reload and try again."
+            )
           }
           if (!is.na(current_record$end_datetime[[1L]])) {
-            stop("That deployment has already been recovered. Save the plan again.")
+            stop(
+              "That deployment has already been recovered. Save the plan again."
+            )
           }
-          if (as.integer(current_record$instrument_id[[1L]]) != existing_instrument_id) {
+          if (
+            as.integer(current_record$instrument_id[[1L]]) !=
+              existing_instrument_id
+          ) {
             stop("The selected deployment changed. Save the plan again.")
           }
           recovery_datetime <- as.POSIXct(recovery_datetime, tz = "UTC")
-          current_start <- as.POSIXct(current_record$start_datetime[[1L]], tz = "UTC")
+          current_start <- as.POSIXct(
+            current_record$start_datetime[[1L]],
+            tz = "UTC"
+          )
           if (
             recovery_datetime <= current_start ||
               recovery_datetime > recover_before
           ) {
-            stop("The recovery time is no longer valid for the current deployment plan.")
+            stop(
+              "The recovery time is no longer valid for the current deployment plan."
+            )
           }
           updated <- DBI::dbExecute(
             session$userData$AquaCache,
@@ -7645,7 +8023,9 @@ addContData <- function(id, language) {
             params = list(recovery_datetime, metadata_id)
           )
           if (updated != 1L) {
-            stop("The deployment was changed by another user. Save the plan again.")
+            stop(
+              "The deployment was changed by another user. Save the plan again."
+            )
           }
 
           remaining_conflicts <- instrument_deployment_find_conflicts(
@@ -7668,7 +8048,11 @@ addContData <- function(id, language) {
         removeModal()
       } else {
         showNotification(
-          paste0("Recovered deployment #", metadata_id, ". Review the remaining overlaps below."),
+          paste0(
+            "Recovered deployment #",
+            metadata_id,
+            ". Review the remaining overlaps below."
+          ),
           type = "message",
           duration = 10
         )
@@ -7735,8 +8119,8 @@ addContData <- function(id, language) {
           save_deployment_plan(),
           error = function(e) {
             conflict_message <- conditionMessage(e)
-          if (inherits(e, "instrument_deployment_conflict")) {
-            show_deployment_conflict_modal(e$conflicts)
+            if (inherits(e, "instrument_deployment_conflict")) {
+              show_deployment_conflict_modal(e$conflicts)
             } else {
               showNotification(
                 conflict_message,
@@ -7935,100 +8319,101 @@ addContData <- function(id, language) {
     }
 
     upload_task <- ExtendedTask$new(function(req) {
-      mirai::mirai({
-        warnings <- character()
-        messages <- character()
+      mirai::mirai(
+        {
+          warnings <- character()
+          messages <- character()
 
-        tryCatch(
-          {
-            con <- YGwater::AquaConnect(
-              name = req$config$dbName,
-              host = req$config$dbHost,
-              port = req$config$dbPort,
-              username = req$config$dbUser,
-              password = req$config$dbPass,
-              silent = TRUE
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
+          tryCatch(
+            {
+              con <- YGwater::AquaConnect(
+                name = req$config$dbName,
+                host = req$config$dbHost,
+                port = req$config$dbPort,
+                username = req$config$dbUser,
+                password = req$config$dbPass,
+                silent = TRUE
+              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            DBI::dbBegin(con)
-            committed <- FALSE
-            on.exit(
-              {
-                if (!committed) {
-                  try(DBI::dbRollback(con), silent = TRUE)
-                }
-              },
-              add = TRUE
-            )
-
-            for (job in req$jobs) {
-              withCallingHandlers(
+              DBI::dbBegin(con)
+              committed <- FALSE
+              on.exit(
                 {
-                  AquaCache::addNewContinuous(
-                    tsid = job$timeseries_id,
-                    df = job$data,
-                    con = con,
-                    overwrite = req$overwrite
-                  )
-                  if (nrow(job$notes) > 0L) {
-                    note_ids <- AquaCache::adjust_note(
-                      con = con,
-                      timeseries_id = job$timeseries_id,
-                      data = job$notes
-                    )
-                    if (length(note_ids) != nrow(job$notes)) {
-                      detail <- if (length(warnings) > 0L) {
-                        warnings[[length(warnings)]]
-                      } else {
-                        "One or more note ranges could not be saved."
-                      }
-                      stop(detail)
-                    }
+                  if (!committed) {
+                    try(DBI::dbRollback(con), silent = TRUE)
                   }
                 },
-                warning = function(w) {
-                  warnings <<- c(
-                    warnings,
-                    paste(job$label, conditionMessage(w), sep = ": ")
-                  )
-                  invokeRestart("muffleWarning")
-                },
-                message = function(m) {
-                  messages <<- c(
-                    messages,
-                    paste(job$label, conditionMessage(m), sep = ": ")
-                  )
-                  invokeRestart("muffleMessage")
-                }
+                add = TRUE
+              )
+
+              for (job in req$jobs) {
+                withCallingHandlers(
+                  {
+                    AquaCache::addNewContinuous(
+                      tsid = job$timeseries_id,
+                      df = job$data,
+                      con = con,
+                      overwrite = req$overwrite
+                    )
+                    if (nrow(job$notes) > 0L) {
+                      note_ids <- AquaCache::adjust_note(
+                        con = con,
+                        timeseries_id = job$timeseries_id,
+                        data = job$notes
+                      )
+                      if (length(note_ids) != nrow(job$notes)) {
+                        detail <- if (length(warnings) > 0L) {
+                          warnings[[length(warnings)]]
+                        } else {
+                          "One or more note ranges could not be saved."
+                        }
+                        stop(detail)
+                      }
+                    }
+                  },
+                  warning = function(w) {
+                    warnings <<- c(
+                      warnings,
+                      paste(job$label, conditionMessage(w), sep = ": ")
+                    )
+                    invokeRestart("muffleWarning")
+                  },
+                  message = function(m) {
+                    messages <<- c(
+                      messages,
+                      paste(job$label, conditionMessage(m), sep = ": ")
+                    )
+                    invokeRestart("muffleMessage")
+                  }
+                )
+              }
+              DBI::dbCommit(con)
+              committed <- TRUE
+
+              list(
+                ok = TRUE,
+                overwrite = req$overwrite,
+                n_jobs = length(req$jobs),
+                n_notes = sum(vapply(
+                  req$jobs,
+                  function(job) nrow(job$notes),
+                  integer(1)
+                )),
+                warnings = unique(warnings),
+                messages = unique(messages)
+              )
+            },
+            error = function(e) {
+              list(
+                ok = FALSE,
+                message = conditionMessage(e)
               )
             }
-            DBI::dbCommit(con)
-            committed <- TRUE
-
-            list(
-              ok = TRUE,
-              overwrite = req$overwrite,
-              n_jobs = length(req$jobs),
-              n_notes = sum(vapply(
-                req$jobs,
-                function(job) nrow(job$notes),
-                integer(1)
-              )),
-              warnings = unique(warnings),
-              messages = unique(messages)
-            )
-          },
-          error = function(e) {
-            list(
-              ok = FALSE,
-              message = conditionMessage(e)
-            )
-          }
-        )
-      },
-      req = req,
-      .compute = "YGwater_aqualink"
+          )
+        },
+        req = req,
+        .compute = "YGwater_aqualink"
       )
     }) |>
       bslib::bind_task_button("upload") |>

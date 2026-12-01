@@ -505,6 +505,153 @@ test_that("API V2 file cache reuses values and waits on in-flight work", {
   )
 })
 
+test_that("API V2 locations and boreholes negotiate GeoJSON", {
+  skip_if_not_installed("plumber2")
+  skip_if_not_installed("reqres")
+  skip_if_not_installed("promises")
+
+  withr::local_options(list(plumber2.async = v2_test_async))
+  withr::local_envvar(c(YGWATER_API_V2_CACHE_DIR = withr::local_tempdir()))
+  locations <- data.frame(
+    location_id = c(11L, 12L),
+    nom = c("Site A", "Site B"),
+    longitude = c(-135.12345678, NA_real_),
+    latitude = c(60.98765432, 61)
+  )
+  boreholes <- data.frame(
+    borehole_id = c(4L, 8L),
+    well_id = c(5L, NA_integer_),
+    document_ids = c("6", NA_character_),
+    longitude = c(-137.12345678, -181),
+    latitude = c(62.34567891, 63)
+  )
+  last_query <- NULL
+  last_params <- NULL
+  empty <- FALSE
+  local_mocked_bindings(
+    AquaConnect = function(...) "mock connection",
+    .package = "YGwater"
+  )
+  local_mocked_bindings(
+    dbGetQuery = function(conn, statement, params = NULL, ...) {
+      last_query <<- statement
+      last_params <<- params
+      rows <- if (grepl("location_metadata_", statement, fixed = TRUE)) {
+        locations
+      } else {
+        boreholes
+      }
+      if (empty) rows[0L, ] else rows
+    },
+    dbDisconnect = function(conn) TRUE,
+    dbExecute = function(...) 0L,
+    .package = "DBI"
+  )
+
+  pr <- api(
+    version = 2,
+    run = FALSE,
+    dbHost = "127.0.0.1",
+    dbName = "unused",
+    publicDbUser = "api_public",
+    publicDbPass = "api_public_pass",
+    logRequests = FALSE
+  )
+  get_v2 <- function(path, accept = "*/*") {
+    v2_resolve_request(pr$test_request(reqres:::mock_rook(
+      url = paste0("http://example.com", path),
+      method = "get",
+      headers = list(Accept = accept)
+    )))
+  }
+  geojson <- function(response) {
+    expect_equal(response$status, 200, info = response$body)
+    expect_content_type(response, "^application/geo[+]json")
+    expect_match(response$headers$vary, "Accept")
+    jsonlite::fromJSON(response$body, simplifyVector = FALSE)
+  }
+
+  loc <- geojson(get_v2(
+    "/locations?lang=fr&bbox=-140,60,-130,65&format=GeoJSON"
+  ))
+  expect_match(last_query, "public.location_metadata_fr", fixed = TRUE)
+  expect_match(last_query, "l.longitude", fixed = TRUE)
+  expect_identical(last_params, list(-140, 60, -130, 65))
+  expect_identical(loc$type, "FeatureCollection")
+  expect_length(loc$features, nrow(locations))
+  expect_identical(
+    loc$features[[1L]],
+    list(
+      type = "Feature",
+      geometry = list(
+        type = "Point",
+        coordinates = list(-135.12345678, 60.98765432)
+      ),
+      properties = list(location_id = 11L, nom = "Site A")
+    )
+  )
+  expect_null(loc$features[[2L]]$geometry)
+  expect_identical(loc$features[[2L]]$properties$location_id, 12L)
+  expect_identical(geojson(get_v2("/locations/", "application/geo+json")), loc)
+
+  bore <- geojson(get_v2(
+    "/boreholes?limit=2&bbox=-140%2C60%2C-130%2C65",
+    "application/geo+json"
+  ))
+  expect_match(last_query, "LIMIT 2", fixed = TRUE)
+  expect_match(last_query, "b.longitude", fixed = TRUE)
+  expect_identical(last_params, list(-140, 60, -130, 65))
+  expect_identical(bore$type, "FeatureCollection")
+  expect_length(bore$features, nrow(boreholes))
+  expect_identical(
+    bore$features[[1L]]$geometry,
+    list(
+      type = "Point",
+      coordinates = list(-137.12345678, 62.34567891)
+    )
+  )
+  expect_identical(bore$features[[1L]]$properties$document_ids, list(6L))
+  expect_null(bore$features[[2L]]$geometry)
+  expect_identical(bore$features[[2L]]$properties$document_ids, list())
+  expect_identical(geojson(get_v2("/boreholes?format=geojson")), bore)
+
+  for (endpoint in c("/locations", "/boreholes")) {
+    expect_content_type(get_v2(endpoint), "^text/csv")
+    expect_content_type(
+      get_v2(
+        paste0(endpoint, "?format=json"),
+        "application/geo+json"
+      ),
+      "^application/json"
+    )
+    for (bbox in c(
+      "invalid", "", "-140,60,-130,65,", "-140%2C60%2C-130%2C65%2C",
+      ",-140,60,-130,65", "-140,60,,-130,65"
+    )) {
+      invalid_bbox <- get_v2(
+        paste0(endpoint, "?bbox=", bbox),
+        "application/geo+json"
+      )
+      expect_equal(invalid_bbox$status, 400, info = paste(endpoint, bbox))
+      expect_content_type(invalid_bbox, "^application/json")
+      expect_match(invalid_bbox$body, "bbox")
+    }
+  }
+  unsupported <- get_v2("/boreholes/documents?format=geojson")
+  expect_equal(unsupported$status, 400)
+  expect_match(unsupported$body, "Use 'csv' or 'json'.", fixed = TRUE)
+
+  empty <- TRUE
+  for (endpoint in c("/locations", "/boreholes")) {
+    out <- get_v2(paste0(endpoint, "?format=geojson"))
+    expect_identical(
+      geojson(out),
+      list(type = "FeatureCollection", features = list())
+    )
+    expect_match(out$body, '"features":[]', fixed = TRUE)
+  }
+})
+
 test_that("API V2 metadata and lookup endpoints return expected CSV and JSON", {
   skip_if_not_installed("plumber2")
   skip_if_not_installed("reqres")
