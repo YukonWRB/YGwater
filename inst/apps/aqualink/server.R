@@ -111,6 +111,24 @@ app_server <- function(input, output, session) {
     "adminHelpTasks"
   )
 
+  reference_table_pages <- c(
+    manageOrganizations = "organizations",
+    manageNetworks = "networks",
+    manageProjects = "projects",
+    manageNetworkProjectTypes = "network_project_types",
+    manageLocationTypes = "location_types",
+    manageMediaTypes = "media_types",
+    manageMatrixStates = "matrix_states",
+    manageParameterGroups = "parameter_groups",
+    manageParameterSubGroups = "parameter_sub_groups",
+    manageCommunicationProtocolFamilies = "communication_protocol_families",
+    manageCommunicationProtocols = "communication_protocols",
+    manageTransmissionMethodFamilies = "transmission_method_families",
+    manageTransmissionMethods = "transmission_methods",
+    manageTransmissionComponentRoles = "transmission_component_roles"
+  )
+  reference_pages <- c(names(reference_table_pages), "manageParameters")
+
   admin_leaf_pages <- c(
     "adminHome",
     "dbStatus",
@@ -125,6 +143,7 @@ app_server <- function(input, output, session) {
     "manageInstruments",
     "manageSensors",
     "instrumentMaintenance",
+    "instrumentRecords",
     "addContData",
     "imputeMissing",
     "continuousDataReview",
@@ -214,6 +233,7 @@ app_server <- function(input, output, session) {
     "manageInstruments",
     "manageSensors",
     "instrumentMaintenance",
+    "instrumentRecords",
     "editSamples",
     "addSampleSeries",
     "syncCont",
@@ -1039,7 +1059,8 @@ app_server <- function(input, output, session) {
           session$userData$admin_privs$calibrate,
           session$userData$admin_privs$manageInstruments,
           session$userData$admin_privs$manageSensors,
-          session$userData$admin_privs$instrumentMaintenance
+          session$userData$admin_privs$instrumentMaintenance,
+          session$userData$admin_privs$instrumentRecords
         )
       ) {
         nav_show(id = "navbar", target = "equipTasks")
@@ -1054,6 +1075,9 @@ app_server <- function(input, output, session) {
         }
         if (!isTRUE(session$userData$admin_privs$instrumentMaintenance)) {
           nav_hide(id = "navbar", target = "instrumentMaintenance")
+        }
+        if (!isTRUE(session$userData$admin_privs$instrumentRecords)) {
+          nav_hide(id = "navbar", target = "instrumentRecords")
         }
       } else {
         nav_hide(id = "navbar", target = "equipTasks")
@@ -1768,6 +1792,7 @@ app_server <- function(input, output, session) {
     ui_loaded$manageInstruments <- FALSE
     ui_loaded$manageSensors <- FALSE
     ui_loaded$instrumentMaintenance <- FALSE
+    ui_loaded$instrumentRecords <- FALSE
 
     ui_loaded$addContData <- FALSE
     ui_loaded$imputeMissing <- FALSE
@@ -2388,6 +2413,7 @@ app_server <- function(input, output, session) {
   session$userData$user_logged_in <- FALSE # value to track login status
   session$userData$admin_button_inserted <- FALSE # track whether the admin toggle has been added
   session$userData$can_create_role <- FALSE # track CREATE ROLE privilege
+  session$userData$reference_edit_privs <- list()
   session$userData$table_privs <- data.frame() # track table privileges
   session$userData$admin_privs <- list() # store privilege flags for UI filtering
   admin_vis_flag <- reactiveVal("admin")
@@ -2440,18 +2466,22 @@ app_server <- function(input, output, session) {
       session$userData$table_privs,
       module_privilege_requirements
     )
-    if (session$userData$config$dbName == "testdb") {
-      # Role changes affect the shared PostgreSQL cluster, so testers must not
-      # manage roles while connected through the test database.
-      session$userData$can_create_role <- FALSE
-    } else {
-      session$userData$can_create_role <- DBI::dbGetQuery(
-        session$userData$AquaCache,
-        "SELECT rolcreaterole
+    has_create_role <- isTRUE(DBI::dbGetQuery(
+      session$userData$AquaCache,
+      "SELECT rolcreaterole
 FROM pg_catalog.pg_roles
 WHERE rolname = current_user;"
-      )[[1, 1]]
-    }
+    )[[1, 1]])
+    # Only role management needs the testdb restriction. It affects the
+    # shared cluster, while matrix-state edits affect the current database.
+    session$userData$can_create_role <- has_create_role &&
+      session$userData$config$dbName != "testdb"
+    session$userData$reference_edit_privs <- ygwater_admin_privileges(
+      session$userData$table_privs,
+      module_privilege_requirements[reference_pages],
+      editable = TRUE,
+      role_attributes = if (has_create_role) "CREATEROLE" else character(0)
+    )
 
     session$userData$user_logged_in <- TRUE
     if (!isTRUE(session$userData$admin_button_inserted)) {
@@ -2494,6 +2524,7 @@ WHERE rolname = current_user;"
       error = function(e) {
         session$userData$user_logged_in <- FALSE
         session$userData$can_create_role <- FALSE
+        session$userData$reference_edit_privs <- list()
         session$userData$table_privs <- data.frame()
         session$userData$admin_privs <- list()
         warning(
@@ -2538,6 +2569,7 @@ WHERE rolname = current_user;"
 
     session$userData$user_logged_in <- FALSE # Set login status to FALSE
     session$userData$can_create_role <- FALSE
+    session$userData$reference_edit_privs <- list()
     session$userData$table_privs <- data.frame() # Reset table privileges
     session$userData$admin_privs <- list() # Reset privilege flags
     session$userData$last_activity(NULL)
@@ -3446,6 +3478,18 @@ WHERE rolname = current_user;"
         )
       }
     }
+    if (input$navbar == "instrumentRecords") {
+      if (!ui_loaded$instrumentRecords) {
+        output$instrumentRecords_ui <- renderUI(instrumentRecordsUI(
+          "instrumentRecords"
+        ))
+        ui_loaded$instrumentRecords <- TRUE
+        instrumentRecords(
+          "instrumentRecords",
+          language = languageSelection
+        )
+      }
+    }
     if (input$navbar == "addContData") {
       if (!ui_loaded$addContData) {
         output$addContData_ui <- renderUI(addContDataUI("addContData")) # Render the UI
@@ -3538,7 +3582,10 @@ WHERE rolname = current_user;"
           viewForecasterCommentsUI("viewForecasterComments")
         )
         ui_loaded$viewForecasterComments <- TRUE
-        viewForecasterComments("viewForecasterComments", language = languageSelection)
+        viewForecasterComments(
+          "viewForecasterComments",
+          language = languageSelection
+        )
       }
     }
     if (input$navbar == "addImgs") {
@@ -3595,191 +3642,35 @@ WHERE rolname = current_user;"
         )
       }
     }
-    if (input$navbar == "manageOrganizations") {
-      if (!ui_loaded$manageOrganizations) {
-        output$manageOrganizations_ui <- renderUI(manageOrganizationsUI(
-          "manageOrganizations"
+    reference_page <- input$navbar
+    if (reference_page %in% reference_pages && !ui_loaded[[reference_page]]) {
+      editable <- isTRUE(session$userData$reference_edit_privs[[
+        reference_page
+      ]])
+      output_id <- paste0(reference_page, "_ui")
+      if (reference_page == "manageParameters") {
+        output[[output_id]] <- renderUI(manageParametersUI(
+          reference_page,
+          editable = editable
         ))
-        ui_loaded$manageOrganizations <- TRUE
-        manageOrganizations(
-          "manageOrganizations",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageNetworks") {
-      if (!ui_loaded$manageNetworks) {
-        output$manageNetworks_ui <- renderUI(manageNetworksUI(
-          "manageNetworks"
+        manageParameters(reference_page, languageSelection, editable = editable)
+      } else {
+        reference_config <- reference_table_configs()[[
+          reference_table_pages[[reference_page]]
+        ]]
+        reference_config$editable <- editable
+        output[[output_id]] <- renderUI(referenceTableManagerUI(
+          reference_page,
+          config = reference_config
         ))
-        ui_loaded$manageNetworks <- TRUE
-        manageNetworks(
-          "manageNetworks",
-          language = languageSelection
+        referenceTableManager(
+          reference_page,
+          language = languageSelection,
+          config = reference_config,
+          notification_module_id = reference_page
         )
       }
-    }
-    if (input$navbar == "manageProjects") {
-      if (!ui_loaded$manageProjects) {
-        output$manageProjects_ui <- renderUI(manageProjectsUI(
-          "manageProjects"
-        ))
-        ui_loaded$manageProjects <- TRUE
-        manageProjects(
-          "manageProjects",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageNetworkProjectTypes") {
-      if (!ui_loaded$manageNetworkProjectTypes) {
-        output$manageNetworkProjectTypes_ui <- renderUI(
-          manageNetworkProjectTypesUI("manageNetworkProjectTypes")
-        )
-        ui_loaded$manageNetworkProjectTypes <- TRUE
-        manageNetworkProjectTypes(
-          "manageNetworkProjectTypes",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageLocationTypes") {
-      if (!ui_loaded$manageLocationTypes) {
-        output$manageLocationTypes_ui <- renderUI(manageLocationTypesUI(
-          "manageLocationTypes"
-        ))
-        ui_loaded$manageLocationTypes <- TRUE
-        manageLocationTypes(
-          "manageLocationTypes",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageMediaTypes") {
-      if (!ui_loaded$manageMediaTypes) {
-        output$manageMediaTypes_ui <- renderUI(manageMediaTypesUI(
-          "manageMediaTypes"
-        ))
-        ui_loaded$manageMediaTypes <- TRUE
-        manageMediaTypes(
-          "manageMediaTypes",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageMatrixStates") {
-      if (!ui_loaded$manageMatrixStates) {
-        output$manageMatrixStates_ui <- renderUI(manageMatrixStatesUI(
-          "manageMatrixStates"
-        ))
-        ui_loaded$manageMatrixStates <- TRUE
-        manageMatrixStates(
-          "manageMatrixStates",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageParameterGroups") {
-      if (!ui_loaded$manageParameterGroups) {
-        output$manageParameterGroups_ui <- renderUI(manageParameterGroupsUI(
-          "manageParameterGroups"
-        ))
-        ui_loaded$manageParameterGroups <- TRUE
-        manageParameterGroups(
-          "manageParameterGroups",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageParameterSubGroups") {
-      if (!ui_loaded$manageParameterSubGroups) {
-        output$manageParameterSubGroups_ui <- renderUI(
-          manageParameterSubGroupsUI("manageParameterSubGroups")
-        )
-        ui_loaded$manageParameterSubGroups <- TRUE
-        manageParameterSubGroups(
-          "manageParameterSubGroups",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageParameters") {
-      if (!ui_loaded$manageParameters) {
-        output$manageParameters_ui <- renderUI(manageParametersUI(
-          "manageParameters"
-        ))
-        ui_loaded$manageParameters <- TRUE
-        manageParameters(
-          "manageParameters",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageCommunicationProtocolFamilies") {
-      if (!ui_loaded$manageCommunicationProtocolFamilies) {
-        output$manageCommunicationProtocolFamilies_ui <- renderUI(
-          manageCommunicationProtocolFamiliesUI(
-            "manageCommunicationProtocolFamilies"
-          )
-        )
-        ui_loaded$manageCommunicationProtocolFamilies <- TRUE
-        manageCommunicationProtocolFamilies(
-          "manageCommunicationProtocolFamilies",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageCommunicationProtocols") {
-      if (!ui_loaded$manageCommunicationProtocols) {
-        output$manageCommunicationProtocols_ui <- renderUI(
-          manageCommunicationProtocolsUI("manageCommunicationProtocols")
-        )
-        ui_loaded$manageCommunicationProtocols <- TRUE
-        manageCommunicationProtocols(
-          "manageCommunicationProtocols",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageTransmissionMethodFamilies") {
-      if (!ui_loaded$manageTransmissionMethodFamilies) {
-        output$manageTransmissionMethodFamilies_ui <- renderUI(
-          manageTransmissionMethodFamiliesUI(
-            "manageTransmissionMethodFamilies"
-          )
-        )
-        ui_loaded$manageTransmissionMethodFamilies <- TRUE
-        manageTransmissionMethodFamilies(
-          "manageTransmissionMethodFamilies",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageTransmissionMethods") {
-      if (!ui_loaded$manageTransmissionMethods) {
-        output$manageTransmissionMethods_ui <- renderUI(
-          manageTransmissionMethodsUI("manageTransmissionMethods")
-        )
-        ui_loaded$manageTransmissionMethods <- TRUE
-        manageTransmissionMethods(
-          "manageTransmissionMethods",
-          language = languageSelection
-        )
-      }
-    }
-    if (input$navbar == "manageTransmissionComponentRoles") {
-      if (!ui_loaded$manageTransmissionComponentRoles) {
-        output$manageTransmissionComponentRoles_ui <- renderUI(
-          manageTransmissionComponentRolesUI(
-            "manageTransmissionComponentRoles"
-          )
-        )
-        ui_loaded$manageTransmissionComponentRoles <- TRUE
-        manageTransmissionComponentRoles(
-          "manageTransmissionComponentRoles",
-          language = languageSelection
-        )
-      }
+      ui_loaded[[reference_page]] <- TRUE
     }
     if (input$navbar == "manageInstrumentConnections") {
       if (!ui_loaded$manageInstrumentConnections) {

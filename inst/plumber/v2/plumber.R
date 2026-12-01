@@ -19,43 +19,56 @@ v2_identity_serializer <- function(...) {
   }
 }
 
-# Helper function to determine API response format based on query parameter or Accept header, defaulting to CSV for backward compatibility
-v2_format <- function(request, query = NULL, response = NULL) {
+v2_geojson_paths <- c("/locations", "/boreholes")
+
+# An explicit format takes precedence over Accept. CSV is the default.
+v2_format <- function(request = NULL, query = NULL) {
+  geojson_available <- !is.null(request) &&
+    sub("/+$", "", request$path) %in% v2_geojson_paths
+  formats <- c("csv", "json", if (geojson_available) "geojson")
   format <- v2_query_value(query, "format")
-  format_supplied <- !is.null(format) && nzchar(format)
-  format <- tolower(format %||% "")
 
-  if (format_supplied && !format %in% c("json", "csv")) {
-    if (!is.null(response)) {
-      response$status <- 400
+  if (!is.null(format) && nzchar(format)) {
+    format <- tolower(format)
+    if (!format %in% formats) {
+      message <- if (geojson_available) {
+        "Invalid format parameter. Use 'csv', 'json' or 'geojson'."
+      } else {
+        "Invalid format parameter. Use 'csv' or 'json'."
+      }
+      stop(message, call. = FALSE)
     }
-    stop("Invalid format parameter. Use 'csv' or 'json'.", call. = FALSE)
-  }
-
-  if (format %in% c("json", "csv")) {
     return(format)
   }
 
   if (!is.null(request)) {
-    accept <- request$get_header("Accept") %||% ""
+    accept <- tolower(request$get_header("Accept") %||% "")
+    if (geojson_available) {
+      media_types <- trimws(sub(";.*$", "", accept))
+      geojson_accepted <- media_types == "application/geo+json" &
+        !grepl(";\\s*q\\s*=\\s*0(?:\\.0*)?\\s*(?:;|$)", accept, perl = TRUE)
+      if (
+        any(geojson_accepted) &&
+          identical(
+            request$accepts(c(
+              "text/csv",
+              "application/json",
+              "application/geo+json"
+            )),
+            "application/geo+json"
+          )
+      ) {
+        return("geojson")
+      }
+    }
 
-    if (grepl("application/json", accept, ignore.case = TRUE)) {
+    if (any(grepl("application/json", accept, fixed = TRUE))) {
       return("json")
     }
   }
 
   "csv"
 }
-
-# Helper function to resolve response format for endpoints that don't have access to the response object, using query parameters or request headers
-v2_resolve_format <- function(request = NULL, query = NULL) {
-  v2_format(
-    request = request,
-    query = query,
-    response = NULL
-  )
-}
-
 
 v2_csv_serializer <- function(...) {
   function(value) {
@@ -156,26 +169,22 @@ v2_serialize_tabular <- function(
   response = NULL,
   query = NULL
 ) {
-  format <- tryCatch(
-    v2_format(request = request, query = query, response = response),
-    error = function(e) {
-      if (!is.null(response)) {
-        response$status <- 400L
-        response$set_header("Content-Type", "application/json")
-      }
-      return("format_error")
-    }
-  )
+  format <- tryCatch(v2_format(request, query), error = identity)
 
-  if (identical(format, "format_error")) {
+  if (inherits(format, "error")) {
+    if (!is.null(response)) {
+      response$status <- 400L
+      response$set_header("Content-Type", "application/json")
+    }
     return(jsonlite::toJSON(
-      v2_error_df("Invalid format parameter. Use 'csv' or 'json'."),
+      v2_error_df(conditionMessage(format)),
       dataframe = "rows",
       auto_unbox = TRUE
     ))
   }
 
-  if (format == "json") {
+  # Spatial routes use this serializer for diagnostics, which carry no geometry.
+  if (format %in% c("json", "geojson")) {
     if (!is.null(response)) {
       response$set_header("Content-Type", "application/json")
     }
@@ -198,6 +207,36 @@ v2_serialize_tabular <- function(
   }
 
   v2_csv_serializer()(x)
+}
+
+# Serialize one feature per row, retaining records that lack usable coordinates.
+v2_geojson_response <- function(x) {
+  longitude <- x$longitude
+  latitude <- x$latitude
+  valid <- which(abs(longitude) <= 180 & abs(latitude) <= 90)
+  geometry <- vector("list", nrow(x))
+  geometry[valid] <- lapply(valid, function(i) {
+    list(type = "Point", coordinates = c(longitude[[i]], latitude[[i]]))
+  })
+
+  features <- data.frame(type = rep("Feature", nrow(x)), geometry = I(geometry))
+  features$properties <- v2_clean_for_json(
+    x[setdiff(names(x), c("longitude", "latitude"))]
+  )
+
+  v2_response(
+    body = jsonlite::toJSON(
+      list(type = "FeatureCollection", features = features),
+      dataframe = "rows",
+      na = "null",
+      null = "null",
+      POSIXt = "ISO8601",
+      digits = NA,
+      auto_unbox = TRUE
+    ),
+    headers = list("Content-Type" = "application/geo+json"),
+    serialized = TRUE
+  )
 }
 
 
@@ -359,6 +398,10 @@ v2_finalize_tabular_response <- function(
       return(result)
     }
 
+    if (identical(v2_client_request_format(client_id), "geojson")) {
+      query$format <- "json"
+    }
+
     response$body <- v2_serialize_tabular(
       payload$body,
       request = NULL,
@@ -393,7 +436,7 @@ v2_make_serialized_tabular_response <- function(
     query$format <- stored_format
   }
 
-  format <- v2_format(request = NULL, query = query, response = NULL)
+  format <- v2_format(query = query)
 
   content_type <- if (identical(format, "json")) {
     "application/json"
@@ -690,13 +733,18 @@ v2_parse_optional_logical <- function(value, parameter) {
 }
 
 v2_parse_bbox <- function(value) {
-  if (v2_query_missing(value)) {
+  if (length(value) == 0L) {
     return(list(bounds = NULL, error = NULL))
   }
 
-  coordinates <- trimws(
-    strsplit(as.character(value[[1L]]), ",", fixed = TRUE)[[1L]]
-  )
+  # Plumber can pass a string or a vector. Appending a field preserves any
+  # trailing empty coordinate that strsplit() would otherwise discard.
+  coordinates <- strsplit(
+    paste0(paste(value, collapse = ","), ",_"),
+    ",",
+    fixed = TRUE
+  )[[1L]]
+  coordinates <- trimws(head(coordinates, -1L))
   bounds <- suppressWarnings(as.numeric(coordinates))
   if (length(bounds) != 4L || anyNA(bounds) || any(!is.finite(bounds))) {
     return(list(
@@ -1212,8 +1260,9 @@ function(request, response, client_id) {
   plumber2::Next
 }
 
-#* Store V2 request format for async tabular handlers
+#* Validate response formats and store them for async tabular handlers
 #* @header
+#* @any /locations
 #* @any /timeseries/measurements
 #* @any /timeseries/measurementsDaily
 #* @any /samples
@@ -1222,23 +1271,26 @@ function(request, response, client_id) {
 #* @any /boreholes/documents
 #* @any /documents
 function(request, response, client_id) {
-  format <- tryCatch(
-    v2_resolve_format(request = request, query = request$query),
-    error = function(e) "format_error"
-  )
+  path <- sub("/+$", "", request$path)
+  if (path %in% v2_geojson_paths) {
+    response$set_header("Vary", "Accept")
+  }
+  format <- tryCatch(v2_format(request, request$query), error = identity)
 
-  if (identical(format, "format_error")) {
+  if (inherits(format, "error")) {
     response$status <- 400L
     response$set_header("Content-Type", "application/json")
     response$body <- jsonlite::toJSON(
-      v2_error_df("Invalid format parameter. Use 'csv' or 'json'."),
+      v2_error_df(conditionMessage(format)),
       dataframe = "rows",
       auto_unbox = TRUE
     )
     return(plumber2::Break)
   }
 
-  v2_store_request_format(client_id, format)
+  if (path != "/locations") {
+    v2_store_request_format(client_id, format)
+  }
 
   plumber2::Next
 }
@@ -1247,10 +1299,12 @@ function(request, response, client_id) {
 #*
 #* The returned `location_id` value can be used in other API endpoints to filter results by location. `location_id` values are unique and stable identifiers for each location, and are not expected to change over time. The `location_name` and `location_description` fields provide human-readable information about each location, and are available in both English and French based on the `lang` query parameter.
 #*
+#* GeoJSON returns a FeatureCollection with one feature per row. Point coordinates are in longitude, latitude order, and the other fields are in properties. Rows without valid coordinates have null geometry. No matches return an empty FeatureCollection.
+#*
 #* @get /locations
 #* @query lang:string("en") Language for location names and descriptions ("en" or "fr" or things this API recognizes and can coerce to "en" or "fr").
-#* @query bbox:string Geographic bounding box in decimal degrees, ordered west,south,east,north. West greater than east crosses the antimeridian.
-#* @query format:string Response format: "csv" or "json". Defaults to "csv" unless Accept: application/json is sent in the request header.
+#* @query bbox:[string] Geographic bounding box in decimal degrees, ordered west,south,east,north. West greater than east crosses the antimeridian.
+#* @query format:string Response format ("csv", "json", or "geojson"). If omitted, request JSON or GeoJSON with the Accept header (application/json or application/geo+json). The default is CSV.
 #* @serializer text/plain v2_identity_serializer()
 function(request, response, query) {
   lang <- v2_validate_lang(
@@ -1275,7 +1329,7 @@ function(request, response, query) {
     ))
   }
 
-  bbox_filter <- v2_parse_bbox(v2_query_value(query, "bbox"))
+  bbox_filter <- v2_parse_bbox(query[["bbox"]])
   if (!is.null(bbox_filter$error)) {
     return(v2_apply_response(
       v2_response(
@@ -1323,6 +1377,10 @@ function(request, response, query) {
     DBI::dbGetQuery(ctx$con, sql, params = query_params)
   } else {
     DBI::dbGetQuery(ctx$con, sql)
+  }
+
+  if (identical(v2_format(request, query), "geojson")) {
+    return(v2_apply_response(v2_geojson_response(out), response))
   }
 
   if (nrow(out) == 0L) {
@@ -2699,15 +2757,17 @@ function(request, response, query) {
 #* monitoring location. Pass that ID as `locations` to `/samples` to get available water quality data (if available); to get
 #* continuous data, match the `/timeseries` response on `location_id`, identify the timeseries of interest, and pass its `timeseries_id` to `timeseries/measurements`. `document_ids` can be used to retrieve related documents, such as driller's logs and stratigraphic logs, from `/documents`.
 #*
+#* GeoJSON returns a FeatureCollection with one feature per row. Point coordinates are in longitude, latitude order, and the other fields are in properties. Rows without valid coordinates have null geometry. No matches return an empty FeatureCollection.
+#*
 #* @get /boreholes
 #* @query borehole_ids:string Borehole IDs to target, separated by commas (up to 100 IDs).
 #* @query well_ids:string Well IDs to target, separated by commas (up to 100 IDs).
 #* @query location_ids:string Linked monitoring location IDs to target, separated by commas (up to 100 IDs).
 #* @query isWell:boolean Filter to boreholes with wells (`true`) or without wells (`false`). Omit to return both.
 #* @query isMonitored:boolean Filter to boreholes with a linked `location_id` (`true`) or without one (`false`). Omit to return both.
-#* @query bbox:string Geographic bounding box in decimal degrees, ordered west,south,east,north. West greater than east crosses the antimeridian.
+#* @query bbox:[string] Geographic bounding box in decimal degrees, ordered west,south,east,north. West greater than east crosses the antimeridian.
 #* @query limit:integer(100000) Maximum number of records to return; capped at 100000.
-#* @query format:string Response format: "csv" or "json". Defaults to "csv" unless Accept: application/json is sent in the request header.
+#* @query format:string Response format ("csv", "json", or "geojson"). If omitted, request JSON or GeoJSON with the Accept header (application/json or application/geo+json). The default is CSV.
 #* @serializer text/plain v2_identity_serializer()
 #* @async
 function(client_id, query) {
@@ -2731,7 +2791,7 @@ function(client_id, query) {
     v2_query_value(query, "isMonitored"),
     "isMonitored"
   )
-  bbox_filter <- v2_parse_bbox(v2_query_value(query, "bbox"))
+  bbox_filter <- v2_parse_bbox(query[["bbox"]])
 
   for (parsed in list(
     borehole_filter,
@@ -2925,6 +2985,25 @@ function(client_id, query) {
   } else {
     DBI::dbGetQuery(ctx$con, sql)
   }
+
+  format <- tolower(v2_query_value(
+    query,
+    "format",
+    v2_client_request_format(client_id) %||% "csv"
+  ))
+  if (format %in% c("json", "geojson")) {
+    out$document_ids <- lapply(out$document_ids, function(ids) {
+      if (is.na(ids) || !nzchar(ids)) {
+        return(I(integer()))
+      }
+      I(as.integer(strsplit(ids, ",", fixed = TRUE)[[1L]]))
+    })
+  }
+
+  if (identical(format, "geojson")) {
+    return(v2_geojson_response(out))
+  }
+
   if (nrow(out) == 0L) {
     return(v2_response(
       v2_error_df(
@@ -2933,20 +3012,6 @@ function(client_id, query) {
       ),
       headers = list("X-Status" = "info")
     ))
-  }
-
-  format <- tolower(v2_query_value(
-    query,
-    "format",
-    v2_client_request_format(client_id) %||% "csv"
-  ))
-  if (identical(format, "json")) {
-    out$document_ids <- lapply(out$document_ids, function(ids) {
-      if (is.na(ids) || !nzchar(ids)) {
-        return(I(integer()))
-      }
-      I(as.integer(strsplit(ids, ",", fixed = TRUE)[[1L]]))
-    })
   }
 
   v2_make_serialized_tabular_response(
