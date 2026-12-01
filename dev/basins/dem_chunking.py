@@ -1,6 +1,5 @@
 
 # ============================================================
-# does not work yet
 # HYDROBASINS LEVEL 5 - BUFFERED DEM TILE GENERATION
 # Yukon regional hydrological processing workflow
 # ============================================================
@@ -9,9 +8,15 @@ import geopandas as gpd
 import rasterio
 import numpy as np
 import pandas as pd
-
+from rasterio.windows import from_bounds, Window
+from rasterio.features import geometry_mask
+from rasterio.enums import Resampling
+from affine import Affine
 from rasterio.mask import mask
 from pathlib import Path
+from rasterio.features import geometry_mask, geometry_window
+from rasterio.windows import Window
+from rasterio.errors import WindowError
 
 
 # ------------------------------------------------------------
@@ -43,21 +48,19 @@ dem_dir.mkdir(parents=True, exist_ok=True)
 # 2. PROCESSING PARAMETERS
 # ------------------------------------------------------------
 
-buffer_distance = 40000  # metres
+buffer_distance = 30000  # metres
 
 target_crs = "EPSG:3979"
 
 id_field = "HYBAS_ID"
 
-# Initial technical test:
-# Set to 5 to generate five tiles.
-# Change to None to process every polygon.
-max_tiles = 5
+# Maximum  number of basins with valid DEM data to process.print
+# Set to None to process all qualifying basins.
+max_tiles = None
 
 # Alternatively, specify particular HYBAS_ID values.
-# Leave as None to use the first max_tiles polygons.
+# Leave as None to screen all available basins.
 selected_hybas_ids = None
-
 
 # ------------------------------------------------------------
 # 3. CHECK INPUT FILES
@@ -95,8 +98,10 @@ if basins.crs is None:
     raise ValueError("HydroBASINS polygons have no CRS.")
 
 # ------------------------------------------------------------
-# 5. CHECK DEM CRS AND RESOLUTION
+# 5. CHECK DEM CRS, RESOLUTION AND EXTENT
 # ------------------------------------------------------------
+
+from shapely.geometry import box
 
 with rasterio.open(dem_file) as src:
 
@@ -104,6 +109,14 @@ with rasterio.open(dem_file) as src:
         raise ValueError("DEM has no CRS.")
 
     dem_crs = src.crs
+    dem_bounds = src.bounds
+
+    dem_extent = box(
+        dem_bounds.left,
+        dem_bounds.bottom,
+        dem_bounds.right,
+        dem_bounds.top
+    )
 
     print("\nDEM information:")
     print(f"CRS: {src.crs}")
@@ -125,9 +138,10 @@ with rasterio.open(dem_file) as src:
 
 # Reproject polygons if necessary
 if basins.crs != dem_crs:
-    print("\nReprojecting polygons to DEM CRS...")
-    basins = basins.to_crs(dem_crs)
 
+    print("\nReprojecting polygons to DEM CRS...")
+
+    basins = basins.to_crs(dem_crs)
 
 # ------------------------------------------------------------
 # 6. CLEAN AND IDENTIFY POLYGONS
@@ -158,7 +172,6 @@ if basins["tile_id"].duplicated().any():
 # Sort consistently
 basins = basins.sort_values("tile_id").reset_index(drop=True)
 
-
 # ------------------------------------------------------------
 # 7. SELECT POLYGONS FOR PROCESSING
 # ------------------------------------------------------------
@@ -181,11 +194,7 @@ if selected_hybas_ids is not None:
             f"Selected basin IDs not found: {missing_ids}"
         )
 
-elif max_tiles is not None:
-
-    basins = basins.head(max_tiles).copy()
-
-print(f"\nTiles selected for processing: {len(basins)}")
+print(f"\nCandidate basins for screening: {len(basins)}")
 
 
 # ------------------------------------------------------------
@@ -212,6 +221,188 @@ buffered["buffered_area_km2"] = (
 
 print("Buffering complete.")
 
+# ------------------------------------------------------------
+# 8B. CALCULATE DEM OVERLAP
+# ------------------------------------------------------------
+
+print("\nCalculating DEM overlap for each basin...")
+
+# Calculate the area of each buffered polygon
+buffered["buffered_area_km2"] = (
+    buffered.geometry.area / 1_000_000
+)
+
+# Calculate the area of each buffer intersecting the DEM extent
+buffered["dem_overlap_area_km2"] = (
+    buffered.geometry.intersection(dem_extent).area
+    / 1_000_000
+)
+
+# Calculate percentage of buffered area covered by DEM
+buffered["dem_coverage_pct"] = (
+    buffered["dem_overlap_area_km2"]
+    / buffered["buffered_area_km2"]
+) * 100
+
+# Identify basins with any overlap
+buffered["intersects_dem"] = (
+    buffered["dem_overlap_area_km2"] > 0
+)
+
+# Print summary
+print("\nDEM overlap summary:")
+
+print(f"Total basins: {len(buffered)}")
+
+print(
+    f"Intersecting DEM: "
+    f"{buffered['intersects_dem'].sum()}"
+)
+
+print(
+    f"Outside DEM: "
+    f"{(~buffered['intersects_dem']).sum()}"
+)
+
+print(
+    f"Mean DEM coverage: "
+    f"{buffered['dem_coverage_pct'].mean():.1f}%"
+)
+
+# Keep only basins with DEM overlap
+buffered = buffered[
+    buffered["intersects_dem"]
+].copy()
+
+print(
+    f"\nBasins retained for DEM processing: {len(buffered)}"
+)
+
+# ------------------------------------------------------------
+# 8C. SCREEN BASINS FOR VALID DEM DATA (CHUNKED)
+# ------------------------------------------------------------
+
+print("\nScreening basins for valid DEM data...")
+
+valid_tile_ids = []
+
+# Size of each DEM chunk (pixels)
+chunk_size = 1024
+
+with rasterio.open(dem_file) as src:
+
+    for index, (_, basin) in enumerate(
+        buffered.iterrows(),
+        start=1
+    ):
+
+        tile_id = basin["tile_id"]
+
+        print(
+            f"\nChecking basin {index}/{len(buffered)}: {tile_id}"
+        )
+
+        geometry = basin.geometry
+
+        has_valid_data = False
+
+        try:
+
+            # Find the raster window covering the basin buffer
+            window = geometry_window(
+                src,
+                [geometry.__geo_interface__]
+            )
+
+            # Restrict the window to the DEM dimensions
+            window = window.intersection(
+                Window(0, 0, src.width, src.height)
+            )
+
+            # Read the window in small chunks
+            for row_off in range(
+                int(window.row_off),
+                int(window.row_off + window.height),
+                chunk_size
+            ):
+
+                for col_off in range(
+                    int(window.col_off),
+                    int(window.col_off + window.width),
+                    chunk_size
+                ):
+
+                    # Calculate the dimensions of this chunk
+                    chunk_window = Window(
+                        col_off,
+                        row_off,
+                        min(
+                            chunk_size,
+                            int(window.col_off + window.width) - col_off
+                        ),
+                        min(
+                            chunk_size,
+                            int(window.row_off + window.height) - row_off
+                        )
+                    )
+
+                    # Read the DEM validity mask for this chunk
+                    validity = src.read_masks(
+                        1,
+                        window=chunk_window
+                    )
+
+                    # Identify pixels inside the basin buffer
+                    inside_basin = geometry_mask(
+                        [geometry.__geo_interface__],
+                        out_shape=validity.shape,
+                        transform=src.window_transform(chunk_window),
+                        invert=True,
+                        all_touched=True
+                    )
+
+                    # Check for at least one valid DEM pixel
+                    if np.any(
+                        (validity > 0) & inside_basin
+                    ):
+
+                        has_valid_data = True
+                        break
+
+                # Stop checking chunks once valid data is found
+                if has_valid_data:
+                    break
+
+        except (ValueError, WindowError):
+            has_valid_data = False
+
+        # Retain or skip the basin
+        if has_valid_data:
+
+            valid_tile_ids.append(tile_id)
+
+            print("Valid DEM data found. Basin retained.")
+
+        else:
+
+            print("No valid DEM data found. Basin skipped.")
+
+        # Stop once we have enough qualifying basins
+        if max_tiles is not None and len(valid_tile_ids) >= max_tiles:
+            break
+
+
+# Keep only basins with valid DEM data
+buffered = buffered[
+    buffered["tile_id"].isin(valid_tile_ids)
+].copy()
+
+basins = basins[
+    basins["tile_id"].isin(valid_tile_ids)
+].copy()
+
+print("\nDEM screening complete.")
+print(f"Candidate basins retained: {len(buffered)}")
 
 # ------------------------------------------------------------
 # 9. SAVE ORIGINAL AND BUFFERED POLYGONS
@@ -240,7 +431,6 @@ buffered.to_file(
 
 print(f"\nSaved polygon GeoPackage: {polygon_file.name}")
 
-
 # ------------------------------------------------------------
 # 10. CLIP DEM FOR EACH BUFFERED BASIN
 # ------------------------------------------------------------
@@ -248,17 +438,6 @@ print(f"\nSaved polygon GeoPackage: {polygon_file.name}")
 inventory = []
 
 with rasterio.open(dem_file) as src:
-
-    source_bounds = src.bounds
-
-    from shapely.geometry import box
-
-    dem_extent = box(
-        source_bounds.left,
-        source_bounds.bottom,
-        source_bounds.right,
-        source_bounds.top
-    )
 
     for index, (_, basin) in enumerate(
         buffered.iterrows(),
@@ -276,22 +455,6 @@ with rasterio.open(dem_file) as src:
         print("\n" + "=" * 55)
         print(f"Processing tile {index}/{len(buffered)}")
         print(f"HYBAS_ID: {tile_id}")
-
-        # ----------------------------------------------------
-        # Check whether polygon intersects DEM extent
-        # ----------------------------------------------------
-
-        if not geometry.intersects(dem_extent):
-
-            print("WARNING: Basin does not intersect DEM.")
-
-            inventory.append({
-                "HYBAS_ID": tile_id,
-                "status": "outside_dem",
-                "tile_file": None
-            })
-
-            continue
 
         # ----------------------------------------------------
         # Clip DEM to buffered polygon
@@ -348,7 +511,7 @@ with rasterio.open(dem_file) as src:
             compress="deflate",
             predictor=3,
             tiled=True,
-            blocxsize=256,
+            blockxsize=256,
             blockysize=256,
             BIGTIFF="IF_SAFER"
         )

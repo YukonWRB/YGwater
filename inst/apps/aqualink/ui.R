@@ -462,6 +462,11 @@ app_ui <- function(request) {
             title = uiOutput("imagesNavMapTitle"),
             value = "imgMapView",
             uiOutput("imgMapView_ui")
+          ),
+          nav_panel(
+            title = uiOutput("imagesNavTsTitle"),
+            value = "imgTsView",
+            uiOutput("imgTsView_ui")
           )
         ), # End images nav_menu
 
@@ -673,6 +678,11 @@ app_ui <- function(request) {
               title = "Log instrument maintenance",
               value = "instrumentMaintenance",
               uiOutput("instrumentMaintenance_ui")
+            ),
+            nav_panel(
+              title = "Instrument records",
+              value = "instrumentRecords",
+              uiOutput("instrumentRecords_ui")
             ),
             nav_panel(
               title = "Deploy / recover instruments",

@@ -5,6 +5,8 @@
 #'   character vector per table.
 #' @param visibility Whether access requires `all` or `any` table requirement.
 #' @param role_attributes PostgreSQL role attributes required by the module.
+#' @param view_tables Tables from `tables` that require only `SELECT` for
+#'   read-only access. An empty vector means there is no read-only mode.
 #'
 #' @return A normalized privilege-requirement list.
 #'
@@ -14,7 +16,8 @@ module_privilege_requirement <- function(
   tables = character(0),
   privileges = list(c("DELETE", "INSERT", "UPDATE")),
   visibility = "all",
-  role_attributes = character(0)
+  role_attributes = character(0),
+  view_tables = character(0)
 ) {
   if (length(tables) > 0) {
     if (length(privileges) == 1) {
@@ -32,7 +35,8 @@ module_privilege_requirement <- function(
     tables = as.character(tables),
     privileges = privileges,
     visibility = match.arg(visibility, c("all", "any")),
-    role_attributes = unique(toupper(role_attributes))
+    role_attributes = unique(toupper(role_attributes)),
+    view_tables = as.character(view_tables)
   )
 }
 
@@ -48,6 +52,19 @@ module_privilege_requirement <- function(
 ygwater_module_privilege_requirements <- function() {
   req <- module_privilege_requirement
   default_write <- list(c("DELETE", "INSERT", "UPDATE"))
+  reference <- function(
+    tables,
+    privileges = list(c("SELECT", "INSERT", "UPDATE")),
+    role_attributes = character(0),
+    view_tables = tables
+  ) {
+    req(
+      tables,
+      privileges,
+      role_attributes = role_attributes,
+      view_tables = view_tables
+    )
+  }
 
   list(
     addLocation = req(
@@ -90,12 +107,18 @@ ygwater_module_privilege_requirements <- function() {
         "instruments.instrument_models",
         "instruments.instrument_types",
         "instruments.observers",
-        "public.organizations"
+        "public.organizations",
+        "instruments.sensors",
+        "instruments.sensor_types",
+        "instruments.instrument_sensor_events",
+        "instruments.instrument_sensor_event_slots",
+        "instruments.suppliers"
       ),
       c(
         rep(default_write, 8),
         list(c("INSERT", "UPDATE")),
-        rep(list("INSERT"), 5)
+        rep(list("INSERT"), 5),
+        rep(list("SELECT"), 5)
       )
     ),
     manageInstruments = req(
@@ -117,7 +140,7 @@ ygwater_module_privilege_requirements <- function() {
       c(
         "instruments.sensors",
         "instruments.sensor_types",
-        "instruments.sensor_makes",
+        "instruments.instrument_makes",
         "instruments.sensor_models",
         "public.organizations",
         "instruments.suppliers"
@@ -137,7 +160,6 @@ ygwater_module_privilege_requirements <- function() {
         "instruments.instrument_sensor_event_slots",
         "instruments.sensors",
         "instruments.sensor_types",
-        "instruments.sensor_makes",
         "instruments.sensor_models",
         "instruments.observers",
         "instruments.instrument_makes",
@@ -160,13 +182,41 @@ ygwater_module_privilege_requirements <- function() {
         "SELECT",
         "SELECT",
         "SELECT",
-        "SELECT",
         "SELECT"
       )
+    ),
+    instrumentRecords = req(
+      c(
+        "instruments.instruments",
+        "instruments.instrument_makes",
+        "instruments.instrument_models",
+        "instruments.instrument_types",
+        "public.organizations",
+        "instruments.calibrations",
+        "instruments.calibrate_temperature",
+        "instruments.calibrate_specific_conductance",
+        "instruments.calibrate_ph",
+        "instruments.calibrate_orp",
+        "instruments.calibrate_turbidity",
+        "instruments.calibrate_dissolved_oxygen",
+        "instruments.calibrate_depth",
+        "instruments.observers",
+        "instruments.sensors",
+        "instruments.sensor_types",
+        "instruments.instrument_maintenance",
+        "instruments.instrument_maintenance_due",
+        "instruments.instrument_sensor_current",
+        "instruments.instrument_sensor_events",
+        "instruments.instrument_sensor_event_slots"
+      ),
+      list("SELECT")
     ),
     deploy_recover = req(
       c(
         "public.locations_metadata_instruments",
+        "public.locations_metadata_instrument_timeseries",
+        "public.locations_metadata_instrument_connections",
+        "public.locations_metadata_instrument_connection_signals",
         "public.locations",
         "public.sub_locations",
         "public.locations_z",
@@ -180,7 +230,10 @@ ygwater_module_privilege_requirements <- function() {
         "continuous.transmission_timeseries_mappings",
         "continuous.transmission_import_runs"
       ),
-      c(list(c("SELECT", "INSERT", "UPDATE")), rep(list("SELECT"), 12))
+      c(
+        list(c("SELECT", "INSERT", "UPDATE"), c("SELECT", "INSERT", "DELETE")),
+        rep(list("SELECT"), 14)
+      )
     ),
     addContData = req(
       "continuous.measurements_continuous",
@@ -403,48 +456,34 @@ ygwater_module_privilege_requirements <- function() {
       "boreholes.drillers",
       "boreholes.borehole_well_purposes"
     )),
-    manageOrganizations = req(
-      "public.organizations",
-      list(c("SELECT", "INSERT", "UPDATE"))
-    ),
-    manageNetworks = req(
+    manageOrganizations = reference("public.organizations"),
+    manageNetworks = reference(
       c("public.networks", "public.network_project_types"),
       list(c("SELECT", "INSERT", "UPDATE"), "SELECT")
     ),
-    manageProjects = req(
+    manageProjects = reference(
       c("public.projects", "public.network_project_types"),
       list(c("SELECT", "INSERT", "UPDATE"), "SELECT")
     ),
-    manageNetworkProjectTypes = req(
-      "public.network_project_types",
-      list(c("SELECT", "INSERT", "UPDATE"))
+    manageNetworkProjectTypes = reference("public.network_project_types"),
+    manageLocationTypes = reference("public.location_types"),
+    manageMediaTypes = reference(
+      c("public.media_types", "public.matrix_states"),
+      list(c("SELECT", "INSERT", "UPDATE"), "SELECT")
     ),
-    manageLocationTypes = req(
-      "public.location_types",
-      list(c("SELECT", "INSERT", "UPDATE"))
-    ),
-    manageMediaTypes = req(
-      "public.media_types",
-      list(c("SELECT", "INSERT", "UPDATE"))
-    ),
-    manageMatrixStates = req(
+    manageMatrixStates = reference(
       "public.matrix_states",
-      list(c("SELECT", "INSERT", "UPDATE"))
+      role_attributes = "CREATEROLE"
     ),
-    manageParameterGroups = req(
-      "public.parameter_groups",
-      list(c("SELECT", "INSERT", "UPDATE"))
-    ),
-    manageParameterSubGroups = req(
-      "public.parameter_sub_groups",
-      list(c("SELECT", "INSERT", "UPDATE"))
-    ),
-    manageParameters = req(
+    manageParameterGroups = reference("public.parameter_groups"),
+    manageParameterSubGroups = reference("public.parameter_sub_groups"),
+    manageParameters = reference(
       c(
         "public.parameters",
         "public.parameter_relationships",
         "public.parameter_groups",
         "public.parameter_sub_groups",
+        "public.units",
         "discrete.reporting_bases",
         "discrete.result_speciations",
         "discrete.result_targets",
@@ -457,39 +496,47 @@ ygwater_module_privilege_requirements <- function() {
         c("SELECT", "INSERT", "DELETE"),
         "SELECT",
         "SELECT",
+        "SELECT",
         c("SELECT", "INSERT", "UPDATE"),
         c("SELECT", "INSERT", "UPDATE"),
         c("SELECT", "INSERT", "UPDATE"),
         c("SELECT", "INSERT", "DELETE"),
         c("SELECT", "INSERT", "DELETE"),
         c("SELECT", "INSERT", "DELETE")
+      ),
+      view_tables = c(
+        "public.parameters",
+        "public.parameter_relationships",
+        "public.parameter_groups",
+        "public.parameter_sub_groups",
+        "public.units",
+        "discrete.reporting_bases",
+        "discrete.result_speciations",
+        "discrete.result_targets"
       )
     ),
-    manageCommunicationProtocolFamilies = req(
-      "instruments.communication_protocol_families",
-      list(c("SELECT", "INSERT", "UPDATE"))
+    manageCommunicationProtocolFamilies = reference(
+      "instruments.communication_protocol_families"
     ),
-    manageCommunicationProtocols = req(
+    manageCommunicationProtocols = reference(
       c(
         "instruments.communication_protocols",
         "instruments.communication_protocol_families"
       ),
       list(c("SELECT", "INSERT", "UPDATE"), "SELECT")
     ),
-    manageTransmissionMethodFamilies = req(
-      "instruments.transmission_method_families",
-      list(c("SELECT", "INSERT", "UPDATE"))
+    manageTransmissionMethodFamilies = reference(
+      "instruments.transmission_method_families"
     ),
-    manageTransmissionMethods = req(
+    manageTransmissionMethods = reference(
       c(
         "instruments.transmission_methods",
         "instruments.transmission_method_families"
       ),
       list(c("SELECT", "INSERT", "UPDATE"), "SELECT")
     ),
-    manageTransmissionComponentRoles = req(
-      "instruments.transmission_component_roles",
-      list(c("SELECT", "INSERT", "UPDATE"))
+    manageTransmissionComponentRoles = reference(
+      "instruments.transmission_component_roles"
     ),
     manageInstrumentConnections = req(
       c(
@@ -663,16 +710,23 @@ module_table_privilege_status <- function(table_privs, requirement) {
   )
 }
 
-#' Determine visible admin modules from cached privileges
+#' Determine admin module visibility or edit access from cached privileges
 #'
 #' @param table_privs Table privilege inventory from the application cache.
 #' @param requirements The module requirement catalogue.
+#' @param editable Check full table and role privileges for editing.
+#' @param role_attributes PostgreSQL role attributes available for editing.
 #'
 #' @return A named list of logical module-access values.
 #'
 #' @keywords internal
 #' @noRd
-ygwater_admin_privileges <- function(table_privs, requirements) {
+ygwater_admin_privileges <- function(
+  table_privs,
+  requirements,
+  editable = FALSE,
+  role_attributes = character(0)
+) {
   table_requirements <- requirements[vapply(
     requirements,
     function(x) length(x$tables) > 0,
@@ -680,6 +734,19 @@ ygwater_admin_privileges <- function(table_privs, requirements) {
   )]
 
   lapply(table_requirements, function(requirement) {
+    if (editable) {
+      return(
+        all(requirement$role_attributes %in% role_attributes) &&
+          all(module_table_privilege_status(table_privs, requirement))
+      )
+    }
+    if (length(requirement$view_tables)) {
+      requirement <- module_privilege_requirement(
+        requirement$view_tables,
+        list("SELECT"),
+        requirement$visibility
+      )
+    }
     granted <- module_table_privilege_status(table_privs, requirement)
     if (requirement$visibility == "any") any(granted) else all(granted)
   })
@@ -850,26 +917,20 @@ module_access_summary <- function(
 
     missing <- character(0)
     table_ok <- logical(length(requirement$tables))
+    select_ok <- logical(length(requirement$tables))
     missing_by_table <- vector("list", length(requirement$tables))
 
     for (i in seq_along(requirement$tables)) {
       table_name <- requirement$tables[[i]]
       status <- table_status[table_status$table == table_name, , drop = FALSE]
       if (nrow(status) == 0 || !all(status$object_exists)) {
-        table_ok[[i]] <- FALSE
         missing_by_table[[i]] <- sprintf("TABLE %s does not exist", table_name)
       } else {
         needed <- requirement$privileges[[i]]
-        missing_privileges <- needed[
-          !vapply(
-            needed,
-            function(privilege) {
-              any(status$privilege == privilege & status$granted)
-            },
-            logical(1)
-          )
-        ]
+        granted <- status$privilege[which(status$granted)]
+        missing_privileges <- setdiff(needed, granted)
         table_ok[[i]] <- length(missing_privileges) == 0
+        select_ok[[i]] <- "SELECT" %in% granted
         missing_by_table[[i]] <- sprintf(
           "%s ON TABLE %s",
           missing_privileges,
@@ -881,7 +942,7 @@ module_access_summary <- function(
     attributes_ok <- vapply(
       requirement$role_attributes,
       function(attribute) {
-        isTRUE(role_attributes[[attribute]])
+        isTRUE(role_attributes[attribute])
       },
       logical(1)
     )
@@ -889,14 +950,20 @@ module_access_summary <- function(
       missing <- c(missing, requirement$role_attributes[!attributes_ok])
     }
 
-    visible_tables <- if (length(table_ok) == 0) {
+    has_read_only_mode <- length(requirement$view_tables) > 0L
+    view_table_ok <- if (has_read_only_mode) {
+      select_ok[match(requirement$view_tables, requirement$tables)]
+    } else {
+      table_ok
+    }
+    visible_tables <- if (length(view_table_ok) == 0) {
       TRUE
     } else if (requirement$visibility == "any") {
-      any(table_ok)
+      any(view_table_ok)
     } else {
-      all(table_ok)
+      all(view_table_ok)
     }
-    visible <- visible_tables && all(attributes_ok)
+    visible <- visible_tables && (has_read_only_mode || all(attributes_ok))
 
     required_schemas <- unique(sub("\\..*$", "", requirement$tables))
     schema_ok <- vapply(

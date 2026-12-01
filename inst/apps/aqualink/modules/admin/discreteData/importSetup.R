@@ -53,6 +53,7 @@ importSetup_match_values <- function(text) {
     "endpoint_mode",
     "endpoint_ph",
     "analysis_conditions",
+    "protocol_method_id",
     "conversion",
     "result_offset",
     "priority",
@@ -719,6 +720,7 @@ importSetupUI <- function(id) {
               )
             ),
             uiOutput(ns("manage_chemistry")),
+            discrete_protocol_input(ns("manage_protocol"), protocols = NULL),
             helpText(
               "Known source-to-target unit conversions fill the multiplier and offset when units change. Saved custom values are retained when opened. Review both values before saving, especially when no catalogue conversion exists."
             ),
@@ -1150,6 +1152,7 @@ importSetup <- function(id, language) {
     can_manage_mappings <- isTRUE(mapping_permissions$can_write_mappings[[1]])
     clear_manager_mapping_selection <- function() {
       manage_mapping_selected(NULL)
+      updateSelectizeInput(session, "manage_protocol", selected = character())
       proxy <- DT::dataTableProxy("manage_mapping_table", session = session)
       try(DT::selectRows(proxy, NULL), silent = TRUE)
       invisible(NULL)
@@ -1290,11 +1293,32 @@ importSetup <- function(id, language) {
          FROM discrete.result_value_types
         ORDER BY result_value_type"
     )
-    protocol_methods <- DBI::dbGetQuery(
+    protocol_methods <- discrete_protocol_server(
+      input,
+      session,
       con,
-      "SELECT protocol_method_id, protocol_name
-       FROM discrete.protocols_methods ORDER BY protocol_name"
+      contexts = list(
+        manage_protocol = function() {
+          if (
+            !can_manage_mappings ||
+              !identical(input$manage_mapping_type, "parameter") ||
+              !nzchar(addDiscData_first(input$manage_source, ""))
+          ) {
+            return(NULL)
+          }
+          list(
+            input$manage_source,
+            input$manage_import_profile,
+            input$manage_mapping_scope,
+            manage_mapping_selected()$import_mapping_id
+          )
+        }
+      )
     )
+    protocol_choices <- function() {
+      protocols <- isolate(protocol_methods())
+      stats::setNames(protocols$protocol_method_id, protocols$protocol_name)
+    }
     reporting_bases <- DBI::dbGetQuery(
       con,
       "SELECT reporting_basis_id, reporting_basis
@@ -1581,28 +1605,32 @@ importSetup <- function(id, language) {
       ignoreNULL = FALSE
     )
     observeEvent(
-      input$manage_mapping_scope,
-      {
-        clear_manager_mapping_selection()
-      },
-      ignoreInit = TRUE
-    )
-    observeEvent(
       input$manage_location_scope,
       {
-        clear_manager_mapping_selection()
+        if (identical(input$manage_mapping_type, "location")) {
+          clear_manager_mapping_selection()
+        }
       },
       ignoreInit = TRUE
     )
     observeEvent(
       input$manage_flag_scope,
       {
-        clear_manager_mapping_selection()
+        if (identical(input$manage_mapping_type, "result_flag")) {
+          clear_manager_mapping_selection()
+        }
       },
       ignoreInit = TRUE
     )
     observeEvent(input$refresh_setup, {
       reload_profiles(selected = input$manage_import_profile)
+      protocol_methods(discrete_protocol_catalogue(con))
+      updateSelectizeInput(
+        session,
+        "manage_protocol",
+        choices = protocol_choices(),
+        selected = as.character(input$manage_protocol)
+      )
       bump_revision()
     })
     output$editing_mapping <- renderUI({
@@ -2215,6 +2243,7 @@ importSetup <- function(id, language) {
     output$new_profile_default_fields <- renderUI({
       profile <- new_profile_template()
       defaults <- addDiscData_defaults(profile)
+      protocols <- shiny::isolate(protocol_methods())
       tagList(
         tags$h5("Imported data defaults"),
         helpText(
@@ -2374,8 +2403,8 @@ importSetup <- function(id, language) {
               choices = c(
                 "None" = "",
                 stats::setNames(
-                  protocol_methods$protocol_method_id,
-                  protocol_methods$protocol_name
+                  protocols$protocol_method_id,
+                  protocols$protocol_name
                 )
               ),
               selected = if (is.na(defaults$protocol_method_id)) {
@@ -3147,6 +3176,12 @@ importSetup <- function(id, language) {
     })
     observe({
       req(input$ui_ready)
+      updateSelectizeInput(
+        session,
+        "manage_protocol",
+        choices = protocol_choices(),
+        selected = character()
+      )
       parameter_rows <- params()
       updateSelectizeInput(
         session,
@@ -3316,6 +3351,16 @@ importSetup <- function(id, language) {
         active <- as.logical(rows$active)
         rows <- rows[!is.na(active) & active, , drop = FALSE]
       }
+      # Another editor may have created a method since this module started.
+      saved_methods <- unique(rows$protocol_method_id)
+      if (
+        any(
+          !is.na(saved_methods) &
+            !saved_methods %in% isolate(protocol_methods())$protocol_method_id
+        )
+      ) {
+        protocol_methods(discrete_protocol_catalogue(con))
+      }
       rows
     })
     output$manage_mapping_table <- DT::renderDT(
@@ -3366,6 +3411,12 @@ importSetup <- function(id, language) {
               ""
             ),
             `AquaCache parameter` = params()$param_name[parameter_index],
+            `Protocol/method` = addDiscData_lookup_label(
+              rows$protocol_method_id,
+              isolate(protocol_methods()),
+              "protocol_method_id",
+              "protocol_name"
+            ),
             Conversion = rows$conversion,
             Offset = rows$result_offset,
             Priority = rows$priority,
@@ -3444,6 +3495,7 @@ importSetup <- function(id, language) {
           ) {
             c(
               "AquaCache parameter",
+              "Protocol/method",
               "Conversion",
               "Offset"
             )
@@ -3616,6 +3668,8 @@ importSetup <- function(id, language) {
           "manage_source_unit",
           value = match_fields$unit
         )
+        # Loading a row sets its scope, including source-wide rows in a workbook
+        # view. Keep the row selected so the save can validate its identity.
         updateSelectInput(session, "manage_mapping_scope", selected = scope)
         updateSelectizeInput(
           session,
@@ -3664,6 +3718,17 @@ importSetup <- function(id, language) {
         output$manage_chemistry <- renderUI({
           manager_chemistry_ui(row)
         })
+        method_id <- addDiscData_int(row$protocol_method_id)
+        updateSelectizeInput(
+          session,
+          "manage_protocol",
+          choices = protocol_choices(),
+          selected = if (is.na(method_id)) {
+            character()
+          } else {
+            as.character(method_id)
+          }
+        )
         updateNumericInput(session, "manage_priority", value = priority)
         updateNumericInput(
           session,
@@ -4130,6 +4195,7 @@ importSetup <- function(id, language) {
                 input$manage_matrix_state,
                 default_metadata$matrix_state_id
               ),
+              protocol_method_id = addDiscData_int(input$manage_protocol),
               conversion = conversion,
               result_offset = result_offset,
               priority = addDiscData_int(input$manage_priority, 50L),

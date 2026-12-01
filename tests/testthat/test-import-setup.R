@@ -81,6 +81,88 @@ test_that("the mapping manager permits repeated names in distinct projects", {
   expect_error(state$save_manager_mapping("location"), "already exists")
 })
 
+test_that("the mapping manager can assign or clear a method on a saved mapping", {
+  env <- import_setup_environment()
+  state <- new.env(parent = env)
+  state$can_manage_mappings <- TRUE
+  state$selected_manage_profile <- function() {
+    data.frame(
+      source_code = "ALS",
+      source_name = "ALS",
+      import_source_id = 1L,
+      import_profile_id = 2L,
+      profile_code = "xlr"
+    )
+  }
+  existing <- data.frame(
+    import_mapping_id = 3L,
+    source_code = "ALS",
+    profile_specific = FALSE,
+    source_match = '{"parameter_code":"CO2","unit":"mg/L"}',
+    protocol_method_id = NA_integer_
+  )
+  state$manage_mapping_selected <- function() existing
+  state$sources <- function() data.frame(source_code = "ALS", active = TRUE)
+  state$manager_text <- function(value, default) value[[1L]]
+  state$default_metadata <- list(
+    result_type_id = 1L,
+    result_value_type_id = 1L,
+    matrix_state_id = 1L
+  )
+  state$chemistry_metadata_values <- function(...) {
+    data.frame(endpoint_ph = NA_real_)
+  }
+  state$con <- NULL
+  state$bump_revision <- state$clear_manager_mapping_selection <- function() {
+    NULL
+  }
+  state$input <- list(
+    manage_mapping_scope = "source",
+    manage_match_style = "json",
+    manage_source_match = existing$source_match,
+    manage_parameter_id = "12",
+    manage_protocol = "19",
+    manage_active = TRUE
+  )
+  saved <- NULL
+  local_mocked_bindings(
+    dbWithTransaction = function(conn, code, ...) force(code),
+    dbGetQuery = function(conn, statement, ...) {
+      if (grepl("SELECT source_name", statement, fixed = TRUE)) {
+        data.frame(source_name = "ALS", active = TRUE)
+      } else {
+        data.frame()
+      }
+    },
+    .package = "DBI"
+  )
+  local_mocked_bindings(
+    getImportParameterMappings = function(...) existing,
+    upsertImportParameterMappings = function(con, mappings, profile_code, ...) {
+      expect_null(profile_code)
+      saved <<- mappings
+    },
+    .package = "AquaCache"
+  )
+  statements <- as.list(body(env$importSetup)[[2]][[3]][[3]])[-1]
+  assignment <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1]], quote(`<-`)) &&
+        identical(x[[2]], quote(save_manager_mapping))
+    },
+    statements
+  )[[1]]
+  eval(assignment, state)
+  state$save_manager_mapping("parameter")
+  expect_identical(saved$protocol_method_id, 19L)
+  expect_identical(saved$parameter_code, "CO2")
+  existing$protocol_method_id <- 19L
+  state$input$manage_protocol <- character()
+  state$save_manager_mapping("parameter")
+  expect_identical(saved$protocol_method_id, NA_integer_)
+})
+
 test_that("source criteria preserve package field names, case and blank units", {
   env <- import_setup_environment()
   eqwin <- env$importSetup_match_values(
@@ -229,10 +311,12 @@ test_that("workbook default selectors preserve blank and existing values", {
     result_value_type_id = 18L,
     result_value_type = "Actual"
   )
-  state$protocol_methods <- data.frame(
-    protocol_method_id = 19L,
-    protocol_name = "EPA method"
-  )
+  state$protocol_methods <- function() {
+    data.frame(
+      protocol_method_id = 19L,
+      protocol_name = "EPA method"
+    )
+  }
   environment(render) <- state
   html <- as.character(render())
   expect_equal(

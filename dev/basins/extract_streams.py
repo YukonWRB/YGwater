@@ -1,3 +1,4 @@
+#2
 #extract streams
 
 import whitebox_workflows as wbw
@@ -7,11 +8,10 @@ import gc
 wbe = wbw.WbEnvironment()
 
 project_dir = Path(r"H:\cmfmacne\basins\code")
-
 stream_dir = project_dir / "stream_networks"
 stream_dir.mkdir(exist_ok=True)
 
-thresholds = [500, 1000, 2500, 5000]
+thresholds = [100, 250, 500, 1000, 2500, 5000]
 
 
 def extract_stream_networks(flow_accum_file):
@@ -54,11 +54,12 @@ def extract_stream_networks(flow_accum_file):
     print(f"Completed: {basin_name}")
     print(f"Remaining raster memory: {wbe.raster_memory_bytes() / 1e9:.2f} GB")
 
+flow_file = Path(r"H:/cmfmacne/basins/code/test/hydroProcess/test/flow_accumulation/FilledDEM_flow_accum.tif")
+extract_stream_networks(flow_file)
+# flow_files = sorted(project_dir.glob("*_flow_accum.tif"))
 
-flow_files = sorted(project_dir.glob("*_flow_accum.tif"))
-
-for flow_accum_file in flow_files:
-    extract_stream_networks(flow_accum_file)
+# for flow_accum_file in flow_files:
+#     extract_stream_networks(flow_accum_file)
 
 print("\nAll stream extraction complete.")
 
