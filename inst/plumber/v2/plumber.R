@@ -44,9 +44,18 @@ v2_format <- function(request = NULL, query = NULL) {
   if (!is.null(request)) {
     accept <- tolower(request$get_header("Accept") %||% "")
     if (geojson_available) {
-      media_types <- trimws(sub(";.*$", "", accept))
+      # Accept may arrive as one header string or as individual media ranges.
+      accept_ranges <- unlist(
+        strsplit(accept, ",", fixed = TRUE),
+        use.names = FALSE
+      )
+      media_types <- trimws(sub(";.*$", "", accept_ranges))
       geojson_accepted <- media_types == "application/geo+json" &
-        !grepl(";\\s*q\\s*=\\s*0(?:\\.0*)?\\s*(?:;|$)", accept, perl = TRUE)
+        !grepl(
+          ";\\s*q\\s*=\\s*0(?:\\.0*)?\\s*(?:;|$)",
+          accept_ranges,
+          perl = TRUE
+        )
       if (
         any(geojson_accepted) &&
           identical(
