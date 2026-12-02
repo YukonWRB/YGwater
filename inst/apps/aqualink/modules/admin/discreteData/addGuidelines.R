@@ -5946,7 +5946,7 @@ FROM vals",
                 con,
                 "SELECT result_value_type_id
                  FROM discrete.result_value_types
-                 WHERE lower(result_value_type_id) = 'actual'
+                 WHERE lower(result_value_type) = 'actual'
                  ORDER BY result_value_type_id
                  LIMIT 1"
               )

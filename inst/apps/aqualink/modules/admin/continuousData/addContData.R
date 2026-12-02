@@ -391,7 +391,7 @@ addContDataUI <- function(id) {
       HTML(sprintf(
         "
      /* Add colors to the accordion. Using ns() makes it specific to this module */
-      #%s.accordion {
+      #%s.accordion, #%s.accordion {
         /* body background */
         --bs-accordion-bg:          #E5F4F6;
         /* collapsed header */
@@ -400,7 +400,8 @@ addContDataUI <- function(id) {
         --bs-accordion-active-bg:   #0097A9;
       }
     ",
-        ns("accordion2")
+        ns("accordion2"),
+        ns("review_accordion")
       ))
     ),
     tags$head(tags$style(HTML(
@@ -434,11 +435,6 @@ addContDataUI <- function(id) {
           ),
           uiOutput(ns("selected_upload_targets")),
           DT::DTOutput(ns("ts_table"))
-        ),
-        accordion_panel(
-          id = ns("deployment_plan_panel"),
-          title = "Instrument deployments",
-          uiOutput(ns("deployment_plan_ui"))
         )
       ),
 
@@ -463,11 +459,24 @@ addContDataUI <- function(id) {
               ns = ns,
               div(
                 style = "flex: 1 1 520px; min-width: 320px;",
-                fileInput(
-                  ns("file"),
-                  "Upload .csv, .xlsx, Solinst .xle, InSite .html, or Onset .hobo files",
-                  accept = c(".csv", ".xlsx", ".xle", ".html", ".htm", ".hobo"),
-                  width = "100%"
+                conditionalPanel(
+                  condition = "output.has_upload_target !== 'TRUE'",
+                  ns = ns,
+                  tags$p(
+                    class = "alert alert-info",
+                    role = "status",
+                    "Select at least one Basic timeseries under Timeseries selection to upload a file."
+                  )
+                ),
+                conditionalPanel(
+                  condition = "output.has_upload_target === 'TRUE'",
+                  ns = ns,
+                  fileInput(
+                    ns("file"),
+                    "Upload .csv, .xlsx, Solinst .xle, InSite .html, or Onset .hobo files",
+                    accept = c(".csv", ".xlsx", ".xle", ".html", ".htm", ".hobo"),
+                    width = "100%"
+                  )
                 )
               )
             ),
@@ -537,124 +546,137 @@ addContDataUI <- function(id) {
               class = "btn-warning"
             )
           )
-        ), # End of data entry accordion panel
-        # accordion to hold uploaded/added data plots and deletion controls
-        accordion_panel(
-          id = ns("preview_panel"),
-          title = "Preview and delete data",
-          icon = icon("chart-line"),
-          checkboxInput(
-            ns("preview_historic_range"),
-            "Show historic range",
-            value = TRUE
+        )
+      ),
+      conditionalPanel(
+        condition = "output.has_staged_data === 'TRUE'",
+        ns = ns,
+        accordion(
+          id = ns("review_accordion"),
+          open = FALSE,
+          # accordion to hold uploaded/added data plots and deletion controls
+          accordion_panel(
+            id = ns("preview_panel"),
+            title = "Preview and delete data",
+            icon = icon("chart-line"),
+            checkboxInput(
+              ns("preview_historic_range"),
+              "Show historic range",
+              value = TRUE
+            ),
+            selectizeInput(
+              ns("preview_utc_offset"),
+              "Preview UTC offset",
+              choices = input_timezone_choices(),
+              selected = format_utc_offset(0L),
+              multiple = FALSE,
+              width = "33%"
+            ),
+            uiOutput(ns("plot_generation_status")),
+            uiOutput(ns("preview_plot_tabs"))
           ),
-          selectizeInput(
-            ns("preview_utc_offset"),
-            "Preview UTC offset",
-            choices = input_timezone_choices(),
-            selected = format_utc_offset(0L),
-            multiple = FALSE,
-            width = "33%"
-          ),
-          uiOutput(ns("plot_generation_status")),
-          uiOutput(ns("preview_plot_tabs"))
-        ),
 
-        # Add delete/grade/approval/qualifier functionality within accordions
-        # Add approvals panel
-        accordion_panel(
-          id = ns("approval_panel"),
-          title = "Add/modify approval status",
-          icon = icon("thumbs-up"),
-          selectizeInput(
-            ns("approval_utc_offset"),
-            "Approval UTC offset",
-            choices = input_timezone_choices(),
-            selected = format_utc_offset(0L),
-            multiple = FALSE,
-            width = "100%"
-          ),
-          uiOutput(ns("approval_apply_all_ui")),
-          div(
-            actionButton(ns("add_approval_range"), "Add approval range"),
-            actionButton(ns("edit_approval_range"), "Edit selected"),
-            actionButton(ns("delete_approval_range"), "Delete selected")
-          ),
-          uiOutput(ns("approval_ranges_ui")),
-          uiOutput(ns("approval_ranges_warning"))
-        ), # End approval panel
+          # Add delete/grade/approval/qualifier functionality within accordions
+          # Add approvals panel
+          accordion_panel(
+            id = ns("approval_panel"),
+            title = "Add/modify approval status",
+            icon = icon("thumbs-up"),
+            selectizeInput(
+              ns("approval_utc_offset"),
+              "Approval UTC offset",
+              choices = input_timezone_choices(),
+              selected = format_utc_offset(0L),
+              multiple = FALSE,
+              width = "100%"
+            ),
+            uiOutput(ns("approval_apply_all_ui")),
+            div(
+              actionButton(ns("add_approval_range"), "Add approval range"),
+              actionButton(ns("edit_approval_range"), "Edit selected"),
+              actionButton(ns("delete_approval_range"), "Delete selected")
+            ),
+            uiOutput(ns("approval_ranges_ui")),
+            uiOutput(ns("approval_ranges_warning"))
+          ), # End approval panel
 
-        # Add grade panel
-        accordion_panel(
-          id = ns("grade_panel"),
-          title = "Add/modify grades",
-          icon = icon("check"),
-          selectizeInput(
-            ns("grade_utc_offset"),
-            "Grade UTC offset",
-            choices = input_timezone_choices(),
-            selected = format_utc_offset(0L),
-            multiple = FALSE,
-            width = "100%"
-          ),
-          uiOutput(ns("grade_apply_all_ui")),
-          div(
-            actionButton(ns("add_grade_range"), "Add grade range"),
-            actionButton(ns("edit_grade_range"), "Edit selected"),
-            actionButton(ns("delete_grade_range"), "Delete selected")
-          ),
-          uiOutput(ns("grade_ranges_ui")),
-          uiOutput(ns("grade_ranges_warning"))
-        ), # end grade accordion panel
+          # Add grade panel
+          accordion_panel(
+            id = ns("grade_panel"),
+            title = "Add/modify grades",
+            icon = icon("check"),
+            selectizeInput(
+              ns("grade_utc_offset"),
+              "Grade UTC offset",
+              choices = input_timezone_choices(),
+              selected = format_utc_offset(0L),
+              multiple = FALSE,
+              width = "100%"
+            ),
+            uiOutput(ns("grade_apply_all_ui")),
+            div(
+              actionButton(ns("add_grade_range"), "Add grade range"),
+              actionButton(ns("edit_grade_range"), "Edit selected"),
+              actionButton(ns("delete_grade_range"), "Delete selected")
+            ),
+            uiOutput(ns("grade_ranges_ui")),
+            uiOutput(ns("grade_ranges_warning"))
+          ), # end grade accordion panel
 
-        # Add qualifiers panel
-        accordion_panel(
-          id = ns("qualifier_panel"),
-          title = "Add/modify qualifiers",
-          icon = icon("flag"),
-          selectizeInput(
-            ns("qualifier_utc_offset"),
-            "Qualifier UTC offset",
-            choices = input_timezone_choices(),
-            selected = format_utc_offset(0L),
-            multiple = FALSE,
-            width = "100%"
-          ),
-          uiOutput(ns("qualifier_apply_all_ui")),
-          div(
-            actionButton(ns("add_qualifier_range"), "Add qualifier range"),
-            actionButton(ns("edit_qualifier_range"), "Edit selected"),
-            actionButton(ns("delete_qualifier_range"), "Delete selected")
-          ),
-          uiOutput(ns("qualifier_ranges_ui")),
-          uiOutput(ns("qualifier_ranges_warning"))
-        ), # End qualifiers accordion panel
+          # Add qualifiers panel
+          accordion_panel(
+            id = ns("qualifier_panel"),
+            title = "Add/modify qualifiers",
+            icon = icon("flag"),
+            selectizeInput(
+              ns("qualifier_utc_offset"),
+              "Qualifier UTC offset",
+              choices = input_timezone_choices(),
+              selected = format_utc_offset(0L),
+              multiple = FALSE,
+              width = "100%"
+            ),
+            uiOutput(ns("qualifier_apply_all_ui")),
+            div(
+              actionButton(ns("add_qualifier_range"), "Add qualifier range"),
+              actionButton(ns("edit_qualifier_range"), "Edit selected"),
+              actionButton(ns("delete_qualifier_range"), "Delete selected")
+            ),
+            uiOutput(ns("qualifier_ranges_ui")),
+            uiOutput(ns("qualifier_ranges_warning"))
+          ), # End qualifiers accordion panel
 
-        accordion_panel(
-          id = ns("notes_panel"),
-          title = "Add notes",
-          icon = icon("note-sticky"),
-          tags$p(
-            "Add one or more free-hand notes for specific ranges within the data being uploaded."
+          accordion_panel(
+            id = ns("notes_panel"),
+            title = "Add notes",
+            icon = icon("note-sticky"),
+            tags$p(
+              "Add one or more free-hand notes for specific ranges within the data being uploaded."
+            ),
+            selectizeInput(
+              ns("note_utc_offset"),
+              "Note UTC offset",
+              choices = input_timezone_choices(),
+              selected = format_utc_offset(0L),
+              multiple = FALSE,
+              width = "100%"
+            ),
+            uiOutput(ns("note_apply_all_ui")),
+            div(
+              actionButton(ns("add_note_range"), "Add note range"),
+              actionButton(ns("edit_note_range"), "Edit selected"),
+              actionButton(ns("delete_note_range"), "Delete selected")
+            ),
+            uiOutput(ns("note_ranges_ui")),
+            uiOutput(ns("note_ranges_warning"))
           ),
-          selectizeInput(
-            ns("note_utc_offset"),
-            "Note UTC offset",
-            choices = input_timezone_choices(),
-            selected = format_utc_offset(0L),
-            multiple = FALSE,
-            width = "100%"
-          ),
-          uiOutput(ns("note_apply_all_ui")),
-          div(
-            actionButton(ns("add_note_range"), "Add note range"),
-            actionButton(ns("edit_note_range"), "Edit selected"),
-            actionButton(ns("delete_note_range"), "Delete selected")
-          ),
-          uiOutput(ns("note_ranges_ui")),
-          uiOutput(ns("note_ranges_warning"))
-        ) # End notes accordion panel
-      ), # end accordion for data manipulation options
+          accordion_panel(
+            id = ns("deployment_plan_panel"),
+            title = "Instrument deployments",
+            uiOutput(ns("deployment_plan_ui"))
+          )
+        )
+      ),
 
       br(),
       uiOutput(ns("selected_units_warning_last")),
@@ -1256,6 +1278,10 @@ addContData <- function(id, language) {
       out[!is.na(out$timeseries_id), , drop = FALSE]
     })
 
+    has_upload_target <- reactive(nrow(selected_upload_timeseries_meta()) > 0L)
+    output$has_upload_target <- renderText(has_upload_target())
+    outputOptions(output, "has_upload_target", suspendWhenHidden = FALSE)
+
     multi_upload_active <- reactive({
       nrow(selected_upload_timeseries_meta()) > 1
     })
@@ -1345,6 +1371,9 @@ addContData <- function(id, language) {
 
     selected_units_warning_tag <- function() {
       if (is.null(timeseries())) {
+        if (identical(input$entry_mode, "file")) {
+          return(NULL)
+        }
         return(div(
           class = "alert alert-warning",
           style = "margin-bottom: 10px;",
@@ -1692,7 +1721,7 @@ addContData <- function(id, language) {
     }
 
     deployment_target_rows <- reactive({
-      if (!identical(input$entry_mode, "file")) {
+      if (!identical(input$entry_mode, "file") || !length(upload_jobs())) {
         return(data.frame())
       }
       jobs <- upload_review_jobs()
@@ -1701,10 +1730,8 @@ addContData <- function(id, language) {
       }
       jobs <- Filter(
         function(job) {
-          checkbox_current_value(
-            upload_include_input_id(job$timeseries_id),
-            TRUE
-          )
+          nrow(job$data) > 0L &&
+            checkbox_current_value(upload_include_input_id(job$timeseries_id), TRUE)
         },
         jobs
       )
@@ -2048,7 +2075,7 @@ addContData <- function(id, language) {
       if (!nrow(targets)) {
         return(div(
           class = "alert alert-info",
-          "Upload and map a file first. Deployment records can then be linked to the timeseries in that file."
+          "Load and map a file with measurements for at least one included timeseries to prepare deployments."
         ))
       }
       if (isTRUE(deployment_state$saved)) {
@@ -2060,11 +2087,16 @@ addContData <- function(id, language) {
           "The measurement upload is still staged. Continue with the upload buttons below."
         ))
       }
+      save_help <- p(
+        tags$strong("Save deployment records"),
+        "writes deployments and their timeseries links to AquaCache immediately.",
+        tags$strong("Upload to AquaCache"),
+        "commits the measurements separately."
+      )
       if (!isTRUE(deployment_state$access_checked)) {
         return(tagList(
-          p(
-            "Use this step when the uploaded measurements came from one or more instrument deployments. Add one group for each instrument and deployment period."
-          ),
+          p("Add one group for each instrument and deployment period."),
+          save_help,
           actionButton(
             ns("start_deployment_plan"),
             "Prepare deployment plan",
@@ -2089,6 +2121,7 @@ addContData <- function(id, language) {
           tags$ul(lapply(seq_len(nrow(targets)), function(i) {
             tags$li(targets$upload_label[[i]])
           })),
+          save_help,
           actionButton(
             ns("start_deployment_plan"),
             "Create deployment groups",
@@ -2271,8 +2304,9 @@ addContData <- function(id, language) {
         ),
         p(
           class = "text-muted small mt-2",
-          "Targets not assigned to a deployment group will remain unlinked. A new record is saved only after you click Save deployment records."
-        )
+          "Assign each timeseries that should be linked to a deployment."
+        ),
+        save_help
       )
     })
 
@@ -2795,7 +2829,7 @@ addContData <- function(id, language) {
     }
 
     upload_read <- reactive({
-      req(input$file)
+      req(has_upload_target(), input$file)
       ext <- uploaded_file_ext()
       path <- input$file$datapath
       tryCatch(
@@ -5438,7 +5472,7 @@ addContData <- function(id, language) {
 
     # Show modal when user adds file
     observeEvent(input$file, {
-      req(input$file)
+      req(has_upload_target(), input$file)
       clear_deployment_plan()
       map_modal_state$step <- "columns"
       map_modal_state$pending_df <- NULL
@@ -5912,6 +5946,11 @@ addContData <- function(id, language) {
       }
       jobs
     })
+
+    output$has_staged_data <- renderText({
+      any(vapply(upload_review_jobs(), function(job) nrow(job$data) > 0L, logical(1)))
+    })
+    outputOptions(output, "has_staged_data", suspendWhenHidden = FALSE)
 
     upload_review_job <- function(timeseries_id) {
       jobs <- upload_review_jobs()
@@ -7634,6 +7673,15 @@ addContData <- function(id, language) {
     }
 
     start_deployment_plan <- function() {
+      targets <- deployment_target_rows()
+      if (!nrow(targets)) {
+        showNotification(
+          "Map a file and select at least one upload target before preparing deployment groups.",
+          type = "error",
+          duration = 10
+        )
+        return(invisible(NULL))
+      }
       if (!isTRUE(deployment_state$access_checked)) {
         load_deployment_access()
       }
@@ -7646,15 +7694,6 @@ addContData <- function(id, language) {
         return(invisible(NULL))
       }
 
-      targets <- deployment_target_rows()
-      if (!nrow(targets)) {
-        showNotification(
-          "Map a file and select at least one upload target before preparing deployment groups.",
-          type = "error",
-          duration = 10
-        )
-        return(invisible(NULL))
-      }
       groups <- split(seq_len(nrow(targets)), deployment_context_key(targets))
       plan <- lapply(seq_along(groups), function(i) {
         rows <- targets[groups[[i]], , drop = FALSE]
