@@ -1294,17 +1294,15 @@ addDiscData_source_matching_values <- function(source, columns) {
     value
   }))
   unique_values <- unique(values)
-  unique_values[,
-    matching_json := vapply(
-      seq_len(.N),
-      function(i) {
-        tuple <- as.list(unique_values[i, columns, with = FALSE])
-        names(tuple) <- paste0("source.", columns)
-        as.character(jsonlite::toJSON(tuple, auto_unbox = TRUE))
-      },
-      character(1)
-    )
-  ]
+  fields <- stats::setNames(as.list(unique_values), paste0("source.", columns))
+  unique_values$matching_json <- vapply(
+    seq_len(nrow(unique_values)),
+    function(i) {
+      tuple <- lapply(fields, `[[`, i)
+      as.character(jsonlite::toJSON(tuple, auto_unbox = TRUE))
+    },
+    character(1)
+  )
   values[unique_values, on = columns, matching_json := i.matching_json]
   values$matching_json
 }
@@ -2159,14 +2157,12 @@ addDiscData_parse_upload <- function(
   )
   key <- tolower(trimws(as.character(out$source_parameter_name)))
   excluded <- !is.na(key) & key %in% tolower(trimws(as.character(exclusions)))
-  details <- as.data.frame(data.table::as.data.table(out[
-    excluded,
-    ,
-    drop = FALSE
-  ])[,
-    .(rows = .N),
-    by = .(analyte = source_parameter_name)
-  ])
+  excluded_names <- out$source_parameter_name[excluded]
+  analytes <- unique(excluded_names)
+  details <- data.frame(
+    analyte = analytes,
+    rows = tabulate(match(excluded_names, analytes), nbins = length(analytes))
+  )
   found <- nrow(out)
   out <- out[!excluded, , drop = FALSE]
   if (nrow(out)) {
@@ -2309,9 +2305,29 @@ addDiscData_location_match <- function(
     c("name", "location_code", "alias"),
     names(locations)
   )
-  location_values <- lapply(
-    locations[match_columns],
-    function(x) tolower(addDiscData_clean_location_text(x))
+  location_rows <- seq_len(nrow(locations))
+  if (!is.null(project_id)) {
+    location_rows <- if ("project_ids" %in% names(locations)) {
+      which(vapply(
+        locations$project_ids,
+        function(ids) project_id %in% ids,
+        logical(1)
+      ))
+    } else {
+      integer()
+    }
+  }
+  location_values <- unlist(
+    lapply(
+      locations[location_rows, match_columns, drop = FALSE],
+      function(x) tolower(addDiscData_clean_location_text(x))
+    ),
+    use.names = FALSE
+  )
+  # Index names, codes and aliases once for the eligible location catalogue.
+  location_index <- split(
+    rep(location_rows, length(match_columns)),
+    location_values
   )
   source_names <- tolower(addDiscData_clean_location_text(
     rows$source_location_name
@@ -2319,6 +2335,7 @@ addDiscData_location_match <- function(
   # Resolve once per source name, then reuse the decision for all its results.
   first_source <- match(source_names, source_names)
   unique_sources <- unique(first_source)
+  location_matches <- match(source_names[unique_sources], names(location_index))
   blank_samples <- !is.na(addDiscData_blank_sample_kind(
     rows$source_location_name
   ))
@@ -2372,7 +2389,8 @@ addDiscData_location_match <- function(
       }
     }
   }
-  for (i in unique_sources) {
+  for (j in seq_along(unique_sources)) {
+    i <- unique_sources[[j]]
     if (
       blank_samples[[i]] ||
         !nzchar(source_names[[i]]) ||
@@ -2381,20 +2399,7 @@ addDiscData_location_match <- function(
     ) {
       next
     }
-    hit <- unique(unlist(lapply(location_values, function(values) {
-      which(values == source_names[[i]])
-    })))
-    if (!is.null(project_id)) {
-      hit <- if ("project_ids" %in% names(locations)) {
-        hit[vapply(
-          locations$project_ids[hit],
-          function(ids) project_id %in% ids,
-          logical(1)
-        )]
-      } else {
-        integer()
-      }
-    }
+    hit <- unique(location_index[[location_matches[[j]]]])
     if (length(hit) == 1L) {
       rows$location_id[[i]] <- locations$location_id[[hit[[1]]]]
       rows$location_mapping_status[[i]] <- "name/code/alias match"
@@ -3555,19 +3560,19 @@ addDiscData_run_upload <- function(request) {
       field_visit_id <- addDiscData_int(request$field_visit_id)
       samples$field_visit_id <- rep(NA_integer_, nrow(samples))
       if (!is.na(field_visit_id)) {
-        visits <- DBI::dbGetQuery(
+        visit <- DBI::dbGetQuery(
           con,
-          "SELECT field_visit_id, location_id, sub_location_id
-           FROM field.field_visits"
+          "SELECT location_id, sub_location_id
+           FROM field.field_visits
+           WHERE field_visit_id = $1",
+          params = list(field_visit_id)
         )
-        visit_index <- match(field_visit_id, visits$field_visit_id)
-        if (is.na(visit_index)) {
+        if (!nrow(visit)) {
           stop(
             "The selected field visit is no longer available. Refresh the visit list and choose it again.",
             call. = FALSE
           )
         }
-        visit <- visits[visit_index, , drop = FALSE]
         invalid_location <- is.na(samples$location_id) |
           samples$location_id != visit$location_id[[1]]
         if (any(invalid_location)) {
@@ -5621,82 +5626,100 @@ addDiscData <- function(id, language) {
       hit
     })
 
+    import_worker <- YGwater:::mirai_worker_environment(c(
+      "addDiscData_parse_upload",
+      "addDiscData_run_mapping_save",
+      "addDiscData_run_location_create",
+      "addDiscData_run_upload"
+    ))
+    import_worker$addDiscData_negative_mdl_parameter_rules <-
+      addDiscData_negative_mdl_parameter_rules
+    import_worker$addDiscData_negative_mdl_unit_rules <-
+      addDiscData_negative_mdl_unit_rules
+
     preview_parse_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = TRUE, expr = {
-        tryCatch(
-          list(
-            ok = TRUE,
-            request = request,
-            parsed = addDiscData_parse_upload(
-              request$path,
-              request$profile,
-              negative_values_are_mdl = request$negative_values_are_mdl,
-              negative_mdl_exclusions = request$negative_mdl_exclusions
-            )
-          ),
-          error = function(e) {
-            list(ok = FALSE, message = conditionMessage(e))
-          }
-        )
-      })
+      mirai::mirai(
+        {
+          tryCatch(
+            list(
+              ok = TRUE,
+              request = request,
+              parsed = addDiscData_parse_upload(
+                request$path,
+                request$profile,
+                negative_values_are_mdl = request$negative_values_are_mdl,
+                negative_mdl_exclusions = request$negative_mdl_exclusions
+              )
+            ),
+            error = function(e) {
+              list(ok = FALSE, message = conditionMessage(e))
+            }
+          )
+        },
+        request = request,
+        addDiscData_parse_upload = import_worker$addDiscData_parse_upload,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bslib::bind_task_button("preview_file")
 
-    parameter_mapping_save_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = TRUE, expr = {
-        tryCatch(
-          addDiscData_run_mapping_save(request),
-          error = function(e) {
-            list(
-              ok = FALSE,
-              saved = FALSE,
-              request = request,
-              message = conditionMessage(e)
-            )
-          }
-        )
-      })
-    }) |>
+    save_mapping <- function(request) {
+      mirai::mirai(
+        {
+          tryCatch(
+            addDiscData_run_mapping_save(request),
+            error = function(e) {
+              list(
+                ok = FALSE,
+                saved = FALSE,
+                request = request,
+                message = conditionMessage(e)
+              )
+            }
+          )
+        },
+        request = request,
+        addDiscData_run_mapping_save = import_worker$addDiscData_run_mapping_save,
+        .compute = "YGwater_aqualink"
+      )
+    }
+    parameter_mapping_save_task <- ExtendedTask$new(save_mapping) |>
       bslib::bind_task_button("save_parameter_mappings")
 
-    location_mapping_save_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = TRUE, expr = {
-        tryCatch(
-          addDiscData_run_mapping_save(request),
-          error = function(e) {
-            list(
-              ok = FALSE,
-              saved = FALSE,
-              request = request,
-              message = conditionMessage(e)
-            )
-          }
-        )
-      })
-    }) |>
+    location_mapping_save_task <- ExtendedTask$new(save_mapping) |>
       bslib::bind_task_button("save_location_mapping")
 
     location_create_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = TRUE, expr = {
-        tryCatch(
-          addDiscData_run_location_create(request),
-          error = function(e) {
-            list(ok = FALSE, message = conditionMessage(e))
-          }
-        )
-      })
+      mirai::mirai(
+        {
+          tryCatch(
+            addDiscData_run_location_create(request),
+            error = function(e) {
+              list(ok = FALSE, message = conditionMessage(e))
+            }
+          )
+        },
+        request = request,
+        addDiscData_run_location_create = import_worker$addDiscData_run_location_create,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bslib::bind_task_button("create_new_locations")
 
     upload_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = TRUE, expr = {
-        tryCatch(
-          addDiscData_run_upload(request),
-          error = function(e) {
-            list(ok = FALSE, message = conditionMessage(e))
-          }
-        )
-      })
+      mirai::mirai(
+        {
+          tryCatch(
+            addDiscData_run_upload(request),
+            error = function(e) {
+              list(ok = FALSE, message = conditionMessage(e))
+            }
+          )
+        },
+        request = request,
+        addDiscData_run_upload = import_worker$addDiscData_run_upload,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bslib::bind_task_button("upload")
     upload_summary <- reactiveVal(data.frame())

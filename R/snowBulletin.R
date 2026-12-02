@@ -238,7 +238,9 @@ snowBulletin <- function(
       )
     },
     output_dir = save_path,
-    output_format = rmarkdown::word_document(
+    intermediates_dir = save_path,
+    output_format = officedown::rdocx_document(
+      plots = list(style = "Normal"),
       reference_docx = if (language == "french") {
         system.file(
           "rmd",
