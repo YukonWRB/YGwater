@@ -1076,79 +1076,92 @@ addImgs <- function(id, language) {
     # Define the upload ExtendedTask
     uploadAquacache <- ExtendedTask$new(
       function(df, config, upload_dir) {
-        promises::future_promise({
-          if (!is.null(upload_dir)) {
-            on.exit(
-              unlink(upload_dir, recursive = TRUE, force = TRUE),
-              add = TRUE
+        job <- mirai::mirai(
+          {
+            if (!is.null(upload_dir)) {
+              on.exit(
+                unlink(upload_dir, recursive = TRUE, force = TRUE),
+                add = TRUE
+              )
+            }
+            con <- YGwater::AquaConnect(
+              name = config$dbName,
+              host = config$dbHost,
+              port = config$dbPort,
+              username = config$dbUser,
+              password = config$dbPass,
+              silent = TRUE
             )
-          }
-          con <- AquaConnect(
-            name = config$dbName,
-            host = config$dbHost,
-            port = config$dbPort,
-            username = config$dbUser,
-            password = config$dbPass,
-            silent = TRUE
-          )
-          on.exit(DBI::dbDisconnect(con))
+            on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-          out <- list()
-          for (i in seq_len(nrow(df))) {
-            tryCatch(
-              {
-                AquaCache::insertACImage(
-                  object = df$SourceFile[i],
-                  datetime = df$Datetime[i],
-                  latitude = if (df$CoordinatesEdited[i]) df$Latitude[i],
-                  longitude = if (df$CoordinatesEdited[i]) df$Longitude[i],
-                  metadata = df$Metadata[[i]],
-                  share_with = df$Visibility[i],
-                  image_type = df$ImageType_ID[i],
-                  con = con,
-                  location = if (is.na(df$Location_ID[i])) {
-                    NULL
-                  } else {
-                    df$Location_ID[i]
-                  },
-                  tags = if (is.na(df$Tags[i])) {
-                    NULL
-                  } else {
-                    paste(df$Tags[i], collapse = ", ")
-                  },
-                  description = if (is.na(df$Notes[i])) NULL else df$Notes[i],
-                  owner = 2
-                )
-                out[[df$FileName[i]]] <- TRUE
-              },
-              error = function(e) {
-                out[[df$FileName[i]]] <<- e$message
-              }
-            ) # End of tryCatch
+            out <- stats::setNames(vector("list", nrow(df)), df$FileName)
+            for (i in seq_len(nrow(df))) {
+              out[[i]] <- tryCatch(
+                {
+                  AquaCache::insertACImage(
+                    object = df$SourceFile[i],
+                    datetime = df$Datetime[i],
+                    latitude = if (df$CoordinatesEdited[i]) df$Latitude[i],
+                    longitude = if (df$CoordinatesEdited[i]) df$Longitude[i],
+                    metadata = df$Metadata[[i]],
+                    share_with = df$Visibility[i],
+                    image_type = df$ImageType_ID[i],
+                    con = con,
+                    location = if (is.na(df$Location_ID[i])) {
+                      NULL
+                    } else {
+                      df$Location_ID[i]
+                    },
+                    tags = if (is.na(df$Tags[i])) {
+                      NULL
+                    } else {
+                      paste(df$Tags[i], collapse = ", ")
+                    },
+                    description = if (is.na(df$Notes[i])) NULL else df$Notes[i],
+                    owner = 2
+                  )
+                  TRUE
+                },
+                error = conditionMessage
+              )
+            }
+            return(out)
+          },
+          df = df,
+          config = config,
+          upload_dir = upload_dir,
+          .compute = "YGwater_aqualink"
+        )
+        promises::catch(job, function(error) {
+          if (!is.null(upload_dir)) {
+            unlink(upload_dir, recursive = TRUE, force = TRUE)
           }
-          return(out)
-        }) # End promise
+          as.list(stats::setNames(
+            rep(conditionMessage(error), nrow(df)),
+            df$FileName
+          ))
+        })
       }
     ) # End of extendedTask$new
 
     observeEvent(uploadAquacache$result(), {
-      success_count <- sum(unlist(uploadAquacache$result()))
-      failure_count <- length(uploadAquacache$result()) - success_count
+      result <- uploadAquacache$result()
+      succeeded <- vapply(result, isTRUE, logical(1))
+      success_count <- sum(succeeded)
+      failure_count <- sum(!succeeded)
 
       showModal(modalDialog(
         title = "Upload Complete",
         paste(success_count, "images uploaded successfully."),
         if (failure_count > 0) {
-          HTML(paste0(
-            failure_count,
-            " images failed to upload.<br><br>Failure messages:<br>",
-            paste(
-              unlist(uploadAquacache$result()[
-                !unlist(uploadAquacache$result())
-              ]),
-              collapse = "<br>"
-            )
-          ))
+          tagList(
+            tags$p(paste(failure_count, "images failed to upload.")),
+            tags$ul(Map(
+              function(file, message) tags$li(paste(file, message, sep = ": ")),
+              names(result)[!succeeded],
+              result[!succeeded]
+            ))
+          )
         },
         easyClose = TRUE,
         size = "xl",

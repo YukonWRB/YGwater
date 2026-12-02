@@ -182,6 +182,12 @@ YGwater_globals <- function(
   # 'Admin' side modules #####
 
   if (!public) {
+    # Shared by the location and borehole forms.
+    source(system.file(
+      "apps/aqualink/modules/admin/elevation_lookup.R",
+      package = "YGwater"
+    ))
+
     # database admin modules
     source(system.file(
       "apps/aqualink/modules/admin/locations/locationMetadata.R",
@@ -288,6 +294,10 @@ YGwater_globals <- function(
     ))
     source(system.file(
       "apps/aqualink/modules/admin/discreteData/addSampleSeries.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/discreteData/guideline_lookup.R",
       package = "YGwater"
     ))
     source(system.file(

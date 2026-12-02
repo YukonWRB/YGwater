@@ -1187,25 +1187,22 @@ addLocation <- function(id, inputs, language) {
     # Reactive values to track warnings
     warnings <- reactiveValues(lat = NULL, lon = NULL, elev = NULL)
 
-    elevation_lookup_task <- ExtendedTask$new(function(request) {
-      promises::future_promise({
-        details <- AquaCache::get_elevation(
-          lat = request$lat,
-          lon = request$lon,
-          details = TRUE
-        )
-        list(details = details, lat = request$lat, lon = request$lon)
-      })
-    }) |>
-      bslib::bind_task_button("fetch_elevation")
+    elevation_lookup <- aqualink_elevation_lookup(function() {
+      list(
+        lat = suppressWarnings(as.numeric(input$lat)),
+        lon = suppressWarnings(as.numeric(input$lon)),
+        mode = input$mode
+      )
+    })
 
     observeEvent(
       input$fetch_elevation,
       {
-        lat <- suppressWarnings(as.numeric(input$lat))
-        lon <- suppressWarnings(as.numeric(input$lon))
+        request <- elevation_lookup$coordinates()
+        lat <- request$lat
+        lon <- request$lon
         if (
-          !identical(input$mode, "add") ||
+          !identical(request$mode, "add") ||
             length(lat) != 1L ||
             length(lon) != 1L ||
             !is.finite(lat) ||
@@ -1225,22 +1222,19 @@ addLocation <- function(id, inputs, language) {
 
         fetched_elevation(NULL)
         applied_elevation(FALSE)
-        elevation_lookup_task$invoke(request = list(lat = lat, lon = lon))
+        elevation_lookup$task$invoke(request)
       },
       ignoreInit = TRUE
     )
 
     observeEvent(
-      elevation_lookup_task$result(),
+      elevation_lookup$result(),
       {
-        result <- tryCatch(
-          elevation_lookup_task$result(),
-          error = function(e) e
-        )
-        if (inherits(result, "error")) {
+        result <- elevation_lookup$result()
+        if (!is.null(result$error)) {
           fetched_elevation(NULL)
           showModal(modalDialog(
-            paste("Elevation lookup failed:", conditionMessage(result)),
+            paste("Elevation lookup failed:", result$error),
             easyClose = TRUE,
             footer = modalButton("Close")
           ))
@@ -1264,8 +1258,7 @@ addLocation <- function(id, inputs, language) {
         datum_id <- find_elevation_datum(details$vertical_datum)
         fetched_elevation(list(
           details = details,
-          lat = result$lat,
-          lon = result$lon,
+          request = result$request,
           datum_id = datum_id
         ))
         metadata_row <- function(label, value) {
@@ -1310,10 +1303,7 @@ addLocation <- function(id, inputs, language) {
       {
         estimate <- fetched_elevation()
         req(estimate)
-        if (
-          !isTRUE(all.equal(as.numeric(input$lat), estimate$lat)) ||
-            !isTRUE(all.equal(as.numeric(input$lon), estimate$lon))
-        ) {
+        if (!identical(estimate$request, elevation_lookup$coordinates())) {
           removeModal()
           showModal(modalDialog(
             "The coordinates changed after this estimate was fetched. Fetch a new estimate for the current coordinates.",
@@ -2524,8 +2514,14 @@ addLocation <- function(id, inputs, language) {
       applied_estimate <- fetched_elevation()
       estimate_applied <- isTRUE(applied_elevation()) &&
         !is.null(applied_estimate) &&
-        isTRUE(all.equal(as.numeric(input$lat), applied_estimate$lat)) &&
-        isTRUE(all.equal(as.numeric(input$lon), applied_estimate$lon)) &&
+        isTRUE(all.equal(
+          as.numeric(input$lat),
+          applied_estimate$request$lat
+        )) &&
+        isTRUE(all.equal(
+          as.numeric(input$lon),
+          applied_estimate$request$lon
+        )) &&
         isTRUE(all.equal(
           suppressWarnings(as.numeric(input$elev)),
           as.numeric(applied_estimate$details$elevation)

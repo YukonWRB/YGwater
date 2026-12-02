@@ -49,7 +49,9 @@ mirai_worker_environment <- function(
     copied <- c(copied, name)
 
     dependencies <- tryCatch(
-      codetools::findGlobals(helper, merge = FALSE)$functions,
+      # Functions passed as callbacks or selected by switch() appear as
+      # variables to codetools. Non-function bindings are skipped above.
+      codetools::findGlobals(helper),
       error = function(error) character()
     )
     pending <- unique(c(pending, setdiff(dependencies, copied)))

@@ -44,42 +44,23 @@ SWE_basin <- function(
       on.exit(DBI::dbDisconnect(con), add = TRUE)
     }
 
-    snow_id <- DBI::dbGetQuery(
-      con,
-      "SELECT media_id FROM public.media_types WHERE media_type = 'snow'"
-    )[1, 1]
-
-    samples <- DBI::dbGetQuery(
-      con,
-      paste0(
-        "SELECT s.sample_id, l.location_code AS location, s.target_datetime 
-                               FROM discrete.samples s
-                               INNER JOIN public.locations l ON l.location_id = s.location_id
-                               WHERE media_id = ",
-        snow_id,
-        " AND collection_method = 1
-                               AND target_datetime >= '",
-        year - lookback,
-        "-01-01';"
-      )
-    ) # media = 'snow', collection_method = 'observation'
-
     Meas <- DBI::dbGetQuery(
       con,
-      paste0(
-        "SELECT r.sample_id, r.result AS value
-                                   FROM discrete.results AS r
-                                   JOIN public.parameters AS p ON p.parameter_id = r.parameter_id
-                                   WHERE r.sample_id IN ('",
-        paste(samples$sample_id, collapse = "', '"),
-        "') 
-                                   AND p.parameter_id = 21"
-      )
-    ) # 21 = SWE
-    Meas <- merge(Meas, samples, by = "sample_id")
-    Meas <- Meas[, c("location", "value", "target_datetime")]
-    # Rename columns:
-    colnames(Meas) <- c("location_id", "SWE", "target_date")
+      'SELECT l.location_code AS location_id, r.result AS "SWE",
+              s.target_datetime AS target_date
+       FROM discrete.samples s
+       JOIN discrete.results r ON r.sample_id = s.sample_id
+       JOIN discrete.collection_methods cm
+         ON cm.collection_method_id = s.collection_method_id
+       JOIN public.media_types mt ON mt.media_id = s.media_id
+       JOIN public.locations l ON l.location_id = s.location_id
+       WHERE mt.media_type = \'snow\'
+         AND lower(cm.collection_method) = \'observation\'
+         AND s.target_datetime >= $1::date
+         AND r.parameter_id = 21
+       ORDER BY s.sample_id;',
+      params = list(sprintf("%04d-01-01", year - lookback))
+    )
   } else if (source == "snow") {
     ### Retrieve data from snow db
     if (is.null(con)) {

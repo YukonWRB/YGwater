@@ -1,3 +1,24 @@
+test_that("mirai helper environments include selected functions and callbacks", {
+  source <- new.env(parent = baseenv())
+  evalq(
+    {
+      adjust <- function(x) x + 1L
+      parse <- function(x) lapply(x, adjust)
+      dispatch <- function(x) {
+        parser <- switch("long", long = parse)
+        parser(x)
+      }
+    },
+    source
+  )
+  worker <- mirai_worker_environment(
+    "dispatch",
+    source_env = source,
+    parent = baseenv()
+  )
+  expect_identical(worker$dispatch(1:2), list(2L, 3L))
+})
+
 test_that("AquaLink checks, sizes and shuts down its application-wide mirai pool", {
   for (package in c("mirai", "parallelly", "future", "shiny")) {
     skip_if_not_installed(package)

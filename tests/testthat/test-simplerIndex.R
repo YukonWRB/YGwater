@@ -156,7 +156,7 @@ test_that("simplerIndex stages supported documents before background processing"
   )
   expect_match(
     module,
-    "promises::future_promise(seed = NULL, expr = {",
+    '.compute = "YGwater_aqualink"',
     fixed = TRUE
   )
   expect_match(module, "output_dir = upload_job_dir", fixed = TRUE)

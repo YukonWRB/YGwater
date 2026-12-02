@@ -773,111 +773,117 @@ addImgSeries <- function(id, language) {
         source_assignments,
         start
       ) {
-        promises::future_promise({
-          tryCatch(
-            {
-              # Make a connection
-              con <- AquaConnect(
-                name = config$dbName,
-                host = config$dbHost,
-                port = config$dbPort,
-                username = config$dbUser,
-                password = config$dbPass,
-                silent = TRUE
-              )
-              on.exit(DBI::dbDisconnect(con)) # Disconnect when done
-
-              # start a transaction
-              DBI::dbBegin(con)
-
-              df <- data.frame(
-                location_id = loc,
-                owner = owner,
-                description = if (isTruthy(description)) description else NA,
-                share_with = paste0(
-                  "{",
-                  paste(share_with, collapse = ", "),
-                  "}"
-                ),
-                active = TRUE,
-                last_img = start
-              )
-              print(df)
-
-              new_id <- DBI::dbGetQuery(
-                con,
-                "INSERT INTO files.image_series (
-                   location_id, owner, description, share_with, active, last_img
-                 ) VALUES ($1, $2, $3, $4, $5, $6)
-                 RETURNING img_series_id;",
-                params = list(
-                  df$location_id,
-                  df$owner,
-                  df$description,
-                  DBI::SQL(df$share_with),
-                  df$active,
-                  df$last_img
+        mirai::mirai(
+          {
+            tryCatch(
+              {
+                # Make a connection
+                con <- YGwater::AquaConnect(
+                  name = config$dbName,
+                  host = config$dbHost,
+                  port = config$dbPort,
+                  username = config$dbUser,
+                  password = config$dbPass,
+                  silent = TRUE
                 )
-              )[1, 1]
-              for (i in seq_len(nrow(source_assignments))) {
-                DBI::dbExecute(
-                  con,
-                  "INSERT INTO files.image_series_source_adapters (
-                     img_series_id, source_fx, source_fx_args,
-                     fetch_priority, active, note
-                   ) VALUES ($1, $2, $3::jsonb, $4, $5, $6)",
-                  params = list(
-                    new_id,
-                    source_assignments$source_fx[[i]],
-                    source_assignments$source_fx_args[[i]],
-                    source_assignments$fetch_priority[[i]],
-                    source_assignments$active[[i]],
-                    source_assignments$note[[i]]
+                on.exit(DBI::dbDisconnect(con)) # Disconnect when done
+
+                DBI::dbWithTransaction(con, {
+                  df <- data.frame(
+                    location_id = loc,
+                    owner = owner,
+                    description = if (shiny::isTruthy(description)) {
+                      description
+                    } else {
+                      NA
+                    },
+                    share_with = paste0(
+                      "{",
+                      paste(share_with, collapse = ", "),
+                      "}"
+                    ),
+                    active = TRUE,
+                    last_img = start
                   )
-                )
+
+                  new_id <- DBI::dbGetQuery(
+                    con,
+                    "INSERT INTO files.image_series (
+                       location_id, owner, description, share_with, active, last_img
+                     ) VALUES ($1, $2, $3, $4, $5, $6)
+                     RETURNING img_series_id;",
+                    params = list(
+                      df$location_id,
+                      df$owner,
+                      df$description,
+                      DBI::SQL(df$share_with),
+                      df$active,
+                      df$last_img
+                    )
+                  )[1, 1]
+                  for (i in seq_len(nrow(source_assignments))) {
+                    DBI::dbExecute(
+                      con,
+                      "INSERT INTO files.image_series_source_adapters (
+                         img_series_id, source_fx, source_fx_args,
+                         fetch_priority, active, note
+                       ) VALUES ($1, $2, $3::jsonb, $4, $5, $6)",
+                      params = list(
+                        new_id,
+                        source_assignments$source_fx[[i]],
+                        source_assignments$source_fx_args[[i]],
+                        source_assignments$fetch_priority[[i]],
+                        source_assignments$active[[i]],
+                        source_assignments$note[[i]]
+                      )
+                    )
+                  }
+
+                  # fetch images
+                  AquaCache::getNewImages(image_series_ids = new_id, con = con)
+
+                  # Find the actual earliest found image and update image_series$first_img with that datetime
+                  earliest <- DBI::dbGetQuery(
+                    con,
+                    paste0(
+                      "SELECT MIN(datetime) FROM files.images WHERE img_series_id = ",
+                      new_id
+                    )
+                  )[1, 1]
+
+                  if (is.na(earliest)) {
+                    stop("No images could be found")
+                  } else {
+                    DBI::dbExecute(
+                      con,
+                      paste0(
+                        "UPDATE files.image_series SET first_img = '",
+                        earliest,
+                        "' WHERE img_series_id = ",
+                        new_id
+                      )
+                    )
+                  }
+                })
+                "success"
+              },
+              error = function(error) {
+                paste("Error adding image series:", conditionMessage(error))
+              },
+              warning = function(warning) {
+                paste("Error adding image series:", conditionMessage(warning))
               }
-
-              # fetch images
-              AquaCache::getNewImages(image_series_ids = new_id, con = con)
-
-              # Find the actual earliest found image and update image_series$first_img with that datetime
-              earliest <- DBI::dbGetQuery(
-                con,
-                paste0(
-                  "SELECT MIN(datetime) FROM files.images WHERE img_series_id = ",
-                  new_id
-                )
-              )[1, 1]
-
-              if (is.na(earliest)) {
-                stop("No images could be found")
-              } else {
-                DBI::dbExecute(
-                  con,
-                  paste0(
-                    "UPDATE files.image_series SET first_img = '",
-                    earliest,
-                    "' WHERE img_series_id = ",
-                    new_id
-                  )
-                )
-              }
-
-              DBI::dbCommit(con)
-              return("success")
-            },
-            error = function(e) {
-              DBI::dbRollback(con)
-              DBI::dbDisconnect(con)
-              return(paste("Error adding image series:", e$message))
-            },
-            warning = function(w) {
-              DBI::dbRollback(con)
-              DBI::dbDisconnect(con)
-              return(paste("Error adding image series:", w$message))
-            }
-          ) # End of tryCatch
-        }) # End of promise
+            )
+          },
+          config = config,
+          loc = loc,
+          share_with = share_with,
+          owner = owner,
+          description = description,
+          source_assignments = source_assignments,
+          start = start,
+          .compute = "YGwater_aqualink"
+        )
       } # End of extendedTask$new
     ) |>
       bslib::bind_task_button("add_series")
