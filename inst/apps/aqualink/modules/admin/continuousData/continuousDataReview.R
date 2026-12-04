@@ -131,8 +131,13 @@ continuousDataReviewUI <- function(id) {
               ),
               checkboxInput(
                 ns("show_field_readings"),
-                "Show field visit readings",
+                "Show field readings",
                 value = TRUE
+              ),
+              checkboxInput(
+                ns("show_lab_readings"),
+                "Show laboratory readings",
+                value = FALSE
               ),
               checkboxInput(
                 ns("show_instrument_events"),
@@ -571,25 +576,20 @@ continuousDataReview <- function(id, language) {
     ts_meta <- reactive({
       dbGetQueryDT(
         session$userData$AquaCache,
-        paste(
-          "SELECT",
-          "  tm.timeseries_id,",
-          "  ts.location_id,",
-          "  ts.sub_location_id,",
-          "  ts.parameter_id,",
-          "  ts.media_id,",
-          "  tm.location_name AS location,",
-          "  tm.parameter_name AS parameter,",
-          "  tm.media_type AS media,",
-          "  tm.aggregation_type AS aggregation,",
-          "  tm.recording_rate,",
-          "  tm.start_datetime,",
-          "  tm.end_datetime,",
-          "  tm.note",
-          "FROM continuous.timeseries_metadata_en AS tm",
-          "INNER JOIN continuous.timeseries AS ts",
-          "  ON ts.timeseries_id = tm.timeseries_id"
-        )
+        "SELECT tm.timeseries_id,
+                ts.location_id,
+                ts.sub_location_id,
+                ts.parameter_id,
+                tm.location_name AS location,
+                tm.parameter_name AS parameter,
+                tm.media_type AS media,
+                tm.aggregation_type AS aggregation,
+                tm.recording_rate,
+                tm.start_datetime,
+                tm.end_datetime
+         FROM continuous.timeseries_metadata_en AS tm
+         INNER JOIN continuous.timeseries AS ts
+           ON ts.timeseries_id = tm.timeseries_id"
       )
     })
 
@@ -602,6 +602,7 @@ continuousDataReview <- function(id, language) {
           selection = 'none'
         ))
       }
+      df$location <- as.factor(df$location)
       df$recording_rate <- as.factor(df$recording_rate)
       df$media <- as.factor(df$media)
       df$aggregation <- as.factor(df$aggregation)
@@ -839,13 +840,13 @@ continuousDataReview <- function(id, language) {
         if (!is.na(meta_row$start_datetime[[1]])) {
           ts_start <- as.POSIXct(meta_row$start_datetime[[1]], tz = "UTC")
           if (!is.na(ts_start) && view_start < ts_start) {
-            view_start <- ts_start
+            view_start <- min(ts_start, rng$start)
           }
         }
         if (!is.na(meta_row$end_datetime[[1]])) {
           ts_end <- as.POSIXct(meta_row$end_datetime[[1]], tz = "UTC")
           if (!is.na(ts_end) && view_end > ts_end) {
-            view_end <- ts_end
+            view_end <- max(ts_end, rng$end)
           }
         }
       }
@@ -1124,8 +1125,10 @@ continuousDataReview <- function(id, language) {
       df
     })
 
-    field_readings <- reactive({
-      if (is.null(selected_ts()) || !isTRUE(input$show_field_readings)) {
+    discrete_readings <- reactive({
+      show_field <- isTRUE(input$show_field_readings)
+      show_lab <- isTRUE(input$show_lab_readings)
+      if (is.null(selected_ts()) || !(show_field || show_lab)) {
         return(data.frame())
       }
       rng <- plot_range()
@@ -1134,25 +1137,32 @@ continuousDataReview <- function(id, language) {
       }
       df <- safe_query(DBI::dbGetQuery(
         session$userData$AquaCache,
-        "SELECT s.sample_id AS record_id,
-                s.field_visit_id,
-                s.datetime,
+        "SELECT s.datetime,
                 r.result::numeric AS value,
-                COALESCE(NULLIF(s.note, ''), 'Field visit reading') AS note
+                CASE rt.result_type
+                  WHEN 'field' THEN 'Field reading'
+                  ELSE 'Laboratory reading'
+                END AS reading_type,
+                COALESCE(NULLIF(r.note, ''), NULLIF(s.note, '')) AS note
          FROM discrete.samples AS s
          INNER JOIN discrete.results AS r
            ON r.sample_id = s.sample_id
+         INNER JOIN discrete.result_types AS rt
+           ON rt.result_type_id = r.result_type_id
          INNER JOIN continuous.timeseries AS ts
            ON ts.timeseries_id = $1
-         WHERE s.field_visit_id IS NOT NULL
-           AND s.location_id = ts.location_id
+         LEFT JOIN public.locations_z AS z
+           ON z.z_id = ts.z_id
+         WHERE s.location_id = ts.location_id
            AND s.sub_location_id IS NOT DISTINCT FROM ts.sub_location_id
-           AND s.media_id = ts.media_id
+           AND (ts.z_id IS NULL OR s.depth_height_m = z.z_meters)
            AND r.parameter_id = ts.parameter_id
            AND s.datetime BETWEEN $2 AND $3
            AND r.result IS NOT NULL
-         ORDER BY s.datetime",
-        params = list(selected_ts(), rng$start, rng$end)
+           AND (($4 AND rt.result_type = 'field')
+             OR ($5 AND rt.result_type = 'lab'))
+         ORDER BY s.datetime, r.result_id",
+        params = list(selected_ts(), rng$start, rng$end, show_field, show_lab)
       ))
       if (nrow(df)) {
         df$datetime <- as.POSIXct(df$datetime, tz = "UTC")
@@ -1170,27 +1180,23 @@ continuousDataReview <- function(id, language) {
       }
       df <- safe_query(DBI::dbGetQuery(
         session$userData$AquaCache,
-        "WITH deployments AS (
-           SELECT DISTINCT
-                  lmi.metadata_id,
-                  lmi.instrument_id,
-                  lmi.start_datetime,
-                  lmi.end_datetime
-           FROM public.locations_metadata_instruments AS lmi
-           WHERE EXISTS (
-             SELECT 1
-             FROM public.locations_metadata_instrument_timeseries AS lmit
-             WHERE lmit.metadata_id = lmi.metadata_id
-               AND lmit.timeseries_id = $1
-           )
-           OR EXISTS (
-             SELECT 1
-             FROM public.locations_metadata_instrument_connections AS c
-             INNER JOIN public.locations_metadata_instrument_connection_signals AS s
-               ON s.connection_id = c.connection_id
-             WHERE c.instrument_metadata_id = lmi.metadata_id
-               AND s.timeseries_id = $1
-           )
+        "WITH associations AS (
+           SELECT lmi.metadata_id, lmi.instrument_id, lmi.start_datetime, lmi.end_datetime
+           FROM public.locations_metadata_instrument_timeseries AS lmit
+           INNER JOIN public.locations_metadata_instruments AS lmi
+             ON lmi.metadata_id = lmit.metadata_id
+           WHERE lmit.timeseries_id = $1
+           UNION
+           SELECT lmi.metadata_id, lmi.instrument_id,
+                  GREATEST(lmi.start_datetime, link.start_datetime),
+                  -- LEAST uses the finite end when only one bound is NULL.
+                  LEAST(lmi.end_datetime, link.end_datetime)
+           FROM public.locations_metadata_instrument_connection_signals AS s
+           INNER JOIN public.locations_metadata_instrument_connections AS link
+             ON link.connection_id = s.connection_id
+           INNER JOIN public.locations_metadata_instruments AS lmi
+             ON lmi.metadata_id = link.instrument_metadata_id
+           WHERE s.timeseries_id = $1
          )
          SELECT c.calibration_id AS record_id,
                 c.obs_datetime AS datetime,
@@ -1205,11 +1211,33 @@ continuousDataReview <- function(id, language) {
                 STRING_AGG(DISTINCT parts.component, ', ' ORDER BY parts.component)
                   AS components
          FROM instruments.calibrations AS c
-         INNER JOIN deployments AS d
-           ON c.sensor_holder_instrument_id = d.instrument_id
-              OR c.handheld_meter_instrument_id = d.instrument_id
+         INNER JOIN associations AS a
+           ON (c.sensor_holder_instrument_id = a.instrument_id
+               OR c.handheld_meter_instrument_id = a.instrument_id)
+          AND c.obs_datetime >= a.start_datetime - INTERVAL '168 hours'
+          AND (a.end_datetime IS NULL
+               OR c.obs_datetime <= a.end_datetime + INTERVAL '168 hours')
+         INNER JOIN LATERAL (
+           -- Prefer the active deployment, then the closest deployment boundary.
+           -- Equal-distance deployments leave the event unassigned.
+           SELECT MIN(nearest.metadata_id) AS metadata_id
+           FROM (
+             SELECT d.metadata_id
+             FROM public.locations_metadata_instruments AS d
+             WHERE d.instrument_id = a.instrument_id
+               AND d.start_datetime <= c.obs_datetime + INTERVAL '168 hours'
+               AND (d.end_datetime IS NULL
+                    OR d.end_datetime >= c.obs_datetime - INTERVAL '168 hours')
+             ORDER BY (c.obs_datetime >= d.start_datetime
+                       AND (d.end_datetime IS NULL OR c.obs_datetime < d.end_datetime)) DESC,
+                      GREATEST(d.start_datetime - c.obs_datetime,
+                               c.obs_datetime - d.end_datetime)
+             FETCH FIRST 1 ROW WITH TIES
+           ) AS nearest
+           HAVING COUNT(*) = 1
+         ) AS deployment ON deployment.metadata_id = a.metadata_id
          LEFT JOIN instruments.instruments AS i
-           ON i.instrument_id = d.instrument_id
+           ON i.instrument_id = a.instrument_id
          LEFT JOIN LATERAL (
            SELECT 'temperature' AS component, FALSE AS check_only
            FROM instruments.calibrate_temperature AS x
@@ -1241,8 +1269,6 @@ continuousDataReview <- function(id, language) {
          ) AS parts ON TRUE
          WHERE c.complete IS TRUE
            AND c.obs_datetime BETWEEN $2 AND $3
-           AND d.start_datetime <= $3
-           AND (d.end_datetime IS NULL OR d.end_datetime >= $2)
          GROUP BY c.calibration_id, c.obs_datetime, c.purpose,
                   i.serial_no, i.asset_tag, c.sensor_holder_instrument_id
          ORDER BY c.obs_datetime",
@@ -2659,13 +2685,17 @@ continuousDataReview <- function(id, language) {
         add_interval_events(field_visits(), "Field visit")
       )
 
-      readings <- field_readings()
+      readings <- discrete_readings()
       if (!is.null(readings) && nrow(readings)) {
         out <- rbind(
           out,
           data.frame(
-            Source = "Field reading",
-            Description = readings$note,
+            Source = readings$reading_type,
+            Description = ifelse(
+              is.na(readings$note),
+              readings$reading_type,
+              readings$note
+            ),
             start_dt = readings$datetime,
             end_dt = as.POSIXct(NA, tz = "UTC"),
             stringsAsFactors = FALSE
@@ -3156,8 +3186,10 @@ continuousDataReview <- function(id, language) {
       req(view_rng)
       df <- ts_data()
       plot_source <- ns("ts_plot")
+      readings <- discrete_readings()
+      events <- instrument_events()
 
-      if (!nrow(df)) {
+      if (!nrow(df) && !nrow(readings) && !nrow(events)) {
         empty_plot <- plotly::plotly_empty(
           type = "scatter",
           mode = "lines",
@@ -3175,15 +3207,11 @@ continuousDataReview <- function(id, language) {
         return(add_plot_area_click_handler(empty_plot))
       }
 
-      readings <- field_readings()
-      events <- instrument_events()
       visits <- field_visits()
       assignments_list <- assignments()
       y_vals <- c(df$value_raw, df$value_corrected, readings$value)
-      y_range <- range(y_vals, na.rm = TRUE)
-      if (!all(is.finite(y_range))) {
-        y_range <- c(0, 1)
-      }
+      y_vals <- y_vals[is.finite(y_vals)]
+      y_range <- if (length(y_vals)) range(y_vals) else c(0, 1)
       if (diff(y_range) == 0) {
         y_range <- y_range + c(-0.5, 0.5)
       }
@@ -3296,38 +3324,49 @@ continuousDataReview <- function(id, language) {
           text = ~ paste0("Raw: ", round(value_raw, 4), " (", datetime, ")")
         )
       }
-      p <- plotly::add_lines(
-        p,
-        data = df,
-        x = ~datetime,
-        y = ~value_corrected,
-        name = "Corrected",
-        line = list(color = "#0072B2"),
-        hoverinfo = "text",
-        text = ~ paste0(
-          "Corrected: ",
-          round(value_corrected, 4),
-          " (",
-          datetime,
-          ")"
+      if (nrow(df)) {
+        p <- plotly::add_lines(
+          p,
+          data = df,
+          x = ~datetime,
+          y = ~value_corrected,
+          name = "Corrected",
+          line = list(color = "#0072B2"),
+          hoverinfo = "text",
+          text = ~ paste0(
+            "Corrected: ",
+            round(value_corrected, 4),
+            " (",
+            datetime,
+            ")"
+          )
         )
-      )
+      }
 
-      if (isTRUE(input$show_field_readings) && nrow(readings)) {
+      reading_types <- intersect(
+        c("Field reading", "Laboratory reading"),
+        readings$reading_type
+      )
+      for (reading_type in reading_types) {
+        is_field <- reading_type == "Field reading"
         p <- plotly::add_markers(
           p,
-          data = readings,
+          data = readings[
+            readings$reading_type == reading_type,
+            ,
+            drop = FALSE
+          ],
           x = ~datetime,
           y = ~value,
-          name = "Field readings",
+          name = paste0(reading_type, "s"),
           marker = list(
-            symbol = "diamond",
+            symbol = if (is_field) "diamond" else "square",
             size = 9,
-            color = "#D55E00",
+            color = if (is_field) "#D55E00" else "#7551A6",
             line = list(width = 1, color = "#FFFFFF")
           ),
           hoverinfo = "text",
-          text = ~ paste0("Field reading: ", value, " (", datetime, ")")
+          text = ~ paste0(reading_type, ": ", value, " (", datetime, ")")
         )
       }
 

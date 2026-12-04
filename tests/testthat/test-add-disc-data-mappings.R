@@ -238,11 +238,11 @@ test_that("source-specific result-flag mappings use typed detection limits", {
     source_parameter_code = "Aluminum, dissolved",
     source_parameter_name = "Aluminum, dissolved",
     source_unit = "ug/L",
-    result_raw = "10",
-    result_flag = "ND",
-    result_flag_column = "Qual",
-    reporting_detection_limit = 20,
-    note = "Source note"
+    result_raw = c("10", "11", "12"),
+    result_flag = c("ND", " nd ", "ND"),
+    result_flag_column = c("Qual", " qual ", "Other"),
+    reporting_detection_limit = c(20, 45, 60),
+    note = c("Source note", NA, NA)
   )
   env$addDiscData_fetch_mappings <- function(...) {
     data.frame(
@@ -260,29 +260,36 @@ test_that("source-specific result-flag mappings use typed detection limits", {
   }
   env$addDiscData_fetch_result_flag_mappings <- function(...) {
     data.frame(
-      import_result_flag_mapping_id = 1L,
-      source_flag_column = "Qual",
+      import_result_flag_mapping_id = 1:2,
+      source_flag_column = c("Qual", NA),
       source_flag_value = "ND",
-      result_condition_id = 1L,
-      result_condition_value_source = "reporting_detection_limit",
+      result_condition_id = c(1L, NA_integer_),
+      result_condition_value_source = c("reporting_detection_limit", "none"),
       result_condition_value_literal = NA_real_,
-      result_action = "set_result_null",
-      note_template = "Not detected by the laboratory.",
+      result_action = c("set_result_null", "note_only"),
+      note_template = c("Not detected by the laboratory.", "Generic flag."),
       priority = 10L,
-      profile_specific = TRUE
+      profile_specific = c(TRUE, FALSE)
     )
   }
 
   mapped <- env$addDiscData_apply_mappings(rows, con = NULL)
   mapped_again <- env$addDiscData_apply_mappings(mapped, con = NULL)
 
-  expect_true(is.na(mapped$result))
-  expect_identical(mapped$result_condition_id, 1L)
-  expect_equal(mapped$result_condition_value, 0.02)
-  expect_identical(mapped$result_flag_action, "set_result_null")
+  expect_equal(mapped$result, c(NA_real_, NA_real_, 0.012))
+  expect_identical(mapped$result_condition_id, c(1L, 1L, NA_integer_))
+  expect_equal(mapped$result_condition_value, c(0.02, 0.045, NA_real_))
+  expect_identical(
+    mapped$result_flag_action,
+    c("set_result_null", "set_result_null", "note_only")
+  )
   expect_identical(
     mapped$note,
-    "Source note; Not detected by the laboratory."
+    c(
+      "Source note; Not detected by the laboratory.",
+      "Not detected by the laboratory.",
+      "Generic flag."
+    )
   )
   expect_identical(mapped_again$note, mapped$note)
 })

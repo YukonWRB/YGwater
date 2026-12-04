@@ -1799,10 +1799,65 @@ importSetup <- function(id, language) {
       shinyjs::disable("new_source")
     }
 
+    profile_preprocessor <- reactive({
+      addDiscData_preprocessor(input$new_profile_preprocessor)
+    })
+    output$new_profile_preprocessor_instructions <- renderUI({
+      addDiscData_preprocessor_instructions(profile_preprocessor())
+    })
+    profile_parser_family <- reactive({
+      if (is.null(profile_preprocessor())) {
+        addDiscData_first(input$new_profile_parser_family, "long")
+      } else {
+        "long"
+      }
+    })
+    profile_processed_example <- reactive({
+      adapter <- profile_preprocessor()
+      file <- input$new_profile_example_file
+      if (is.null(adapter) || is.null(file)) {
+        return(NULL)
+      }
+      adapter$read(file$datapath)
+    })
+    output$new_profile_processed_download <- renderUI({
+      processed <- tryCatch(profile_processed_example(), error = function(e) {
+        NULL
+      })
+      req(!is.null(processed))
+      downloadButton(
+        ns("download_profile_processed_example"),
+        "Download preprocessed Excel file"
+      )
+    })
+    output$download_profile_processed_example <- downloadHandler(
+      filename = function() {
+        name <- req(input$new_profile_example_file$name[[1L]])
+        paste0(tools::file_path_sans_ext(basename(name)), "-preprocessed.xlsx")
+      },
+      content = function(file) {
+        processed <- profile_processed_example()
+        req(!is.null(processed))
+        openxlsx::write.xlsx(
+          processed$rows,
+          file = file,
+          sheetName = "Preprocessed",
+          firstRow = TRUE,
+          withFilter = nrow(processed$rows) > 0L
+        )
+      },
+      contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
     profile_example_rows <- reactive({
       file <- input$new_profile_example_file
       if (is.null(file)) {
         return(NULL)
+      }
+      if (!is.null(profile_preprocessor())) {
+        return(as.data.frame(utils::head(
+          profile_processed_example()$rows,
+          50L
+        )))
       }
       sheets <- readxl::excel_sheets(file$datapath)
       sheet <- addDiscData_first(input$new_profile_sheet, "")
@@ -1824,47 +1879,59 @@ importSetup <- function(id, language) {
         check.names = FALSE
       )
     })
-    observeEvent(input$new_profile_example_file, {
-      tryCatch(
-        {
-          sheets <- readxl::excel_sheets(
-            input$new_profile_example_file$datapath
-          )
-          selected <- addDiscData_first(input$new_profile_sheet, "")
-          if (!selected %in% sheets) {
-            recommended <- intersect(c("Detailed Report", "Samples"), sheets)
-            selected <- if (length(recommended)) {
-              recommended[[1]]
-            } else {
-              sheets[[1]]
-            }
-          }
-          updateSelectizeInput(
-            session,
-            "new_profile_sheet",
-            choices = sheets,
-            selected = selected
-          )
-          new_profile_suggestion(NULL)
-          new_profile_trial(NULL)
-        },
-        error = function(e) {
-          showNotification(conditionMessage(e), type = "error")
+    observeEvent(
+      list(input$new_profile_example_file, input$new_profile_preprocessor),
+      {
+        new_profile_suggestion(NULL)
+        new_profile_trial(NULL)
+        if (is.null(input$new_profile_example_file)) {
+          return()
         }
-      )
-    })
+        tryCatch(
+          {
+            if (!is.null(profile_preprocessor())) {
+              profile_processed_example()
+              return()
+            }
+            sheets <- readxl::excel_sheets(
+              input$new_profile_example_file$datapath
+            )
+            selected <- addDiscData_first(input$new_profile_sheet, "")
+            if (!selected %in% sheets) {
+              recommended <- intersect(c("Detailed Report", "Samples"), sheets)
+              selected <- if (length(recommended)) {
+                recommended[[1]]
+              } else {
+                sheets[[1]]
+              }
+            }
+            updateSelectizeInput(
+              session,
+              "new_profile_sheet",
+              choices = sheets,
+              selected = selected
+            )
+          },
+          error = function(e) {
+            showNotification(conditionMessage(e), type = "error")
+          }
+        )
+      }
+    )
     output$new_profile_example_preview <- DT::renderDT(
       {
         raw <- profile_example_rows()
         req(!is.null(raw))
-        names(raw) <- openxlsx::int2col(seq_len(ncol(raw)))
-        display <- data.frame(
-          `Worksheet row` = seq_len(nrow(raw)),
-          raw,
-          check.names = FALSE
-        )
+        if (is.null(profile_preprocessor())) {
+          names(raw) <- openxlsx::int2col(seq_len(ncol(raw)))
+          raw <- data.frame(
+            `Worksheet row` = seq_len(nrow(raw)),
+            raw,
+            check.names = FALSE
+          )
+        }
         DT::datatable(
-          display,
+          raw,
           rownames = FALSE,
           selection = "none",
           options = list(pageLength = 8, lengthChange = FALSE, scrollX = TRUE)
@@ -1873,6 +1940,7 @@ importSetup <- function(id, language) {
       server = FALSE
     )
     observeEvent(input$suggest_profile_layout, {
+      req(is.null(profile_preprocessor()))
       tryCatch(
         {
           raw <- profile_example_rows()
@@ -1925,6 +1993,8 @@ importSetup <- function(id, language) {
     }
     profile_layout_example <- function() {
       profile <- new_profile_template()
+      adapter <- profile_preprocessor()
+      parser_family <- profile_parser_family()
       if (is.null(profile)) {
         profile <- data.frame(
           source_code = "",
@@ -1944,8 +2014,16 @@ importSetup <- function(id, language) {
         input$new_profile_timezone,
         "America/Whitehorse"
       )
-      profile$header_row <- addDiscData_int(input$new_profile_header_row, 1L)
-      profile$sheet_name <- addDiscData_first(input$new_profile_sheet, "")
+      profile$header_row <- if (is.null(adapter)) {
+        addDiscData_int(input$new_profile_header_row, 1L)
+      } else {
+        1L
+      }
+      profile$sheet_name <- if (is.null(adapter)) {
+        addDiscData_first(input$new_profile_sheet, "")
+      } else {
+        ""
+      }
       profile$sheet_strategy <- if (nzchar(profile$sheet_name)) {
         "name"
       } else {
@@ -1953,14 +2031,15 @@ importSetup <- function(id, language) {
       }
       profile$column_map <- I(list(addDiscData_profile_column_map(
         input,
-        input$new_profile_parser_family
+        parser_family
       )))
       validation_rules <- addDiscData_profile_value(
         profile,
         "validation_rules",
         list()
       )
-      validation_rules$parser_family <- input$new_profile_parser_family
+      validation_rules$parser_family <- parser_family
+      validation_rules$preprocessor_id <- adapter$id
       validation_rules$result_text_values <-
         importSetup_parse_result_text_values(
           input$new_profile_result_text_values
@@ -1973,12 +2052,13 @@ importSetup <- function(id, language) {
       tryCatch(
         {
           if (is.null(input$new_profile_example_file)) {
-            stop("Choose an example workbook first.")
+            stop("Choose an example file first.")
           }
           profile <- profile_layout_example()
           parsed <- addDiscData_parse_upload(
             input$new_profile_example_file$datapath,
-            profile
+            profile,
+            preprocessed = profile_processed_example()
           )
           if (!nrow(parsed)) {
             stop(
@@ -2027,6 +2107,7 @@ importSetup <- function(id, language) {
           nrow(rows),
           missing_dates
         ),
+        addDiscData_preprocessor_omissions(attr(rows, "analyte_exclusions")),
         tags$p(
           "These are source values before parameter and location mappings. Review the field locations below; saving the format makes it available for file previews."
         )
@@ -2052,7 +2133,7 @@ importSetup <- function(id, language) {
           drop = FALSE
         ]
         names(rows) <- c(
-          "Worksheet row",
+          "Source row",
           "Sample",
           "Source location",
           "Sample date/time (UTC)",
@@ -2071,13 +2152,19 @@ importSetup <- function(id, language) {
     )
 
     output$new_profile_mapping_fields <- renderUI({
-      parser_family <- addDiscData_first(
-        input$new_profile_parser_family,
-        "long"
-      )
+      adapter <- profile_preprocessor()
+      parser_family <- profile_parser_family()
       specs <- addDiscData_profile_column_specs(parser_family)
       profile <- new_profile_template()
       column_map <- addDiscData_profile_value(profile, "column_map", list())
+      saved_adapter <- addDiscData_profile_value(
+        profile,
+        "validation_rules",
+        list()
+      )$preprocessor_id
+      if (!identical(saved_adapter, adapter$id)) {
+        column_map <- adapter$column_map
+      }
       if (
         identical(parser_family, "transposed") &&
           !addDiscData_present(addDiscData_first(
@@ -2096,12 +2183,21 @@ importSetup <- function(id, language) {
       }
       raw <- tryCatch(profile_example_rows(), error = function(e) NULL)
       header_row <- addDiscData_int(input$new_profile_header_row, 1L)
-      headers <- if (!is.null(raw) && header_row <= nrow(raw)) {
+      headers <- if (!is.null(adapter)) {
+        names(raw)
+      } else if (!is.null(raw) && header_row <= nrow(raw)) {
         as.character(unlist(raw[header_row, ], use.names = FALSE))
       } else {
         character()
       }
       header_choices <- unique(headers[addDiscData_present(headers)])
+      if (
+        !is.null(adapter) &&
+          !is.null(raw) &&
+          !identical(saved_adapter, adapter$id)
+      ) {
+        column_map <- lapply(column_map, intersect, y = header_choices)
+      }
       match_choices <- header_choices
       if (identical(parser_family, "transposed") && !is.null(raw)) {
         first_sample_column <- addDiscData_int(
@@ -2159,7 +2255,7 @@ importSetup <- function(id, language) {
             ns(paste0("new_profile_col_", name)),
             specs[[name]][[1]],
             choices = c(
-              "Not in this workbook" = "",
+              "Not used" = "",
               stats::setNames(
                 unique(c(header_choices, value)),
                 unique(c(header_choices, value))
@@ -2173,14 +2269,18 @@ importSetup <- function(id, language) {
       })
       tagList(
         tags$h5(
-          if (identical(parser_family, "transposed")) {
+          if (!is.null(adapter)) {
+            "Processed source columns"
+          } else if (identical(parser_family, "transposed")) {
             "Source rows and columns"
           } else {
             "Source columns and layout"
           }
         ),
         helpText(
-          if (identical(parser_family, "transposed")) {
+          if (!is.null(adapter)) {
+            "Choose headings from the processed example file. Optional fields can be left blank."
+          } else if (identical(parser_family, "transposed")) {
             "Enter the worksheet row number (starting at 1) for each sample detail and the first analyte/result row. Enter the worksheet column number (starting at 1) for the parameter name, code, unit, and first sample."
           } else {
             "Choose headings from the example worksheet, or type a heading when no example is uploaded above. Optional fields can be left blank."
@@ -2455,6 +2555,31 @@ importSetup <- function(id, language) {
       new_profile_mode(mode)
       new_profile_suggestion(NULL)
       new_profile_trial(NULL)
+      adapters <- addDiscData_preprocessors()
+      preprocessor_choices <- c(
+        "None" = "",
+        stats::setNames(
+          names(adapters),
+          vapply(adapters, `[[`, character(1), "label")
+        )
+      )
+      saved_preprocessor <- addDiscData_first(
+        addDiscData_profile_value(
+          profile,
+          "validation_rules",
+          list()
+        )$preprocessor_id,
+        ""
+      )
+      if (!saved_preprocessor %in% preprocessor_choices) {
+        preprocessor_choices <- c(
+          preprocessor_choices,
+          stats::setNames(
+            saved_preprocessor,
+            paste("Unavailable:", saved_preprocessor)
+          )
+        )
+      }
       suggested_code <- if (edit) {
         profile$profile_code[[1]]
       } else if (copy) {
@@ -2536,51 +2661,85 @@ importSetup <- function(id, language) {
             )
           )
         ),
-        tags$h5("2. Check an example workbook"),
+        tags$h5("2. Check an example file"),
+        selectInput(
+          ns("new_profile_preprocessor"),
+          "Preprocessor",
+          choices = preprocessor_choices,
+          selected = saved_preprocessor
+        ),
+        uiOutput(ns("new_profile_preprocessor_instructions")),
         fileInput(
           ns("new_profile_example_file"),
           label = tooltip(
             trigger = list(
-              "Example workbook",
+              "Example file",
               bsicons::bs_icon("info-circle-fill")
             ),
-            "Used to help choose worksheet fields and test this format. Data is only saved when you upload it from Add discrete data."
+            "Used to choose source fields and test this format. Data is saved when you upload it from Add discrete data."
           ),
-          accept = c(".xls", ".xlsx"),
+          accept = c(
+            ".xls",
+            ".xlsx",
+            unique(unlist(lapply(adapters, `[[`, "extensions")))
+          ),
           placeholder = "Optional"
         ),
+        conditionalPanel(
+          condition = "input.new_profile_preprocessor === ''",
+          ns = ns,
+          fluidRow(
+            column(
+              4,
+              selectInput(
+                ns("new_profile_parser_family"),
+                "Workbook layout",
+                choices = c(
+                  "Long table — one result per row" = "long",
+                  "Transposed table — one sample per column, one row per analyte" = "transposed",
+                  "Wide table — one sample per row, analytes in columns" = "wide",
+                  "XLR Detailed Report — lab export" = "xlr"
+                ),
+                selected = if (copy || edit) {
+                  addDiscData_parser_family(profile)
+                } else {
+                  "long"
+                }
+              )
+            ),
+            column(
+              4,
+              selectizeInput(
+                ns("new_profile_sheet"),
+                "Worksheet containing sample results",
+                choices = c(
+                  "First worksheet" = "",
+                  addDiscData_profile_value(profile, "sheet_name", "")
+                ),
+                selected = addDiscData_profile_value(profile, "sheet_name", ""),
+                options = list(create = TRUE)
+              )
+            )
+          ),
+          numericInput(
+            ns("new_profile_header_row"),
+            "Column heading row (long, transposed, or wide table)",
+            value = addDiscData_int(
+              addDiscData_profile_value(profile, "header_row", 1L),
+              1L
+            ),
+            min = 1,
+            step = 1
+          ),
+          helpText(
+            "Choose the worksheet with the results. The heading row supplies column names for long, transposed, and wide tables. The XLR parser finds its report header automatically."
+          ),
+          actionButton(
+            ns("suggest_profile_layout"),
+            "Suggest layout and field locations from example"
+          )
+        ),
         fluidRow(
-          column(
-            4,
-            selectInput(
-              ns("new_profile_parser_family"),
-              "Workbook layout",
-              choices = c(
-                "Long table — one result per row" = "long",
-                "Transposed table — one sample per column, one row per analyte" = "transposed",
-                "Wide table — one sample per row, analytes in columns" = "wide",
-                "XLR Detailed Report — lab export" = "xlr"
-              ),
-              selected = if (copy || edit) {
-                addDiscData_parser_family(profile)
-              } else {
-                "long"
-              }
-            )
-          ),
-          column(
-            4,
-            selectizeInput(
-              ns("new_profile_sheet"),
-              "Worksheet containing sample results",
-              choices = c(
-                "First worksheet" = "",
-                addDiscData_profile_value(profile, "sheet_name", "")
-              ),
-              selected = addDiscData_profile_value(profile, "sheet_name", ""),
-              options = list(create = TRUE)
-            )
-          ),
           column(
             4,
             selectizeInput(
@@ -2590,39 +2749,19 @@ importSetup <- function(id, language) {
               selected = profile_timezone
             ),
             helpText(
-              "This offset is used to convert the workbook's sample times to UTC. Yukon local time is UTC-07:00."
+              "This offset is used to convert the source sample times to UTC. Yukon local time is UTC-07:00."
             )
           )
         ),
-        fluidRow(
-          column(
-            4,
-            numericInput(
-              ns("new_profile_header_row"),
-              "Column heading row (long, transposed, or wide table)",
-              value = addDiscData_int(
-                addDiscData_profile_value(profile, "header_row", 1L),
-                1L
-              ),
-              min = 1,
-              step = 1
-            )
-          )
-        ),
-        helpText(
-          "Choose the worksheet with the results, then inspect its row and column labels below. The heading row supplies column names for long, transposed, and wide tables. The XLR parser finds its report header automatically."
-        ),
-        actionButton(
-          ns("suggest_profile_layout"),
-          "Suggest layout and field locations from example"
-        ),
+        uiOutput(ns("new_profile_processed_download")),
         tags$details(
-          tags$summary("Inspect example worksheet (first 50 rows)"),
+          tags$summary("Inspect example (first 50 rows)"),
           DT::DTOutput(ns("new_profile_example_preview"))
         ),
         tags$h5("3. Choose source fields and defaults"),
-        helpText(
-          "Choose the layout from the worksheet's shape, not from the lab name. ",
+        conditionalPanel(
+          condition = "input.new_profile_preprocessor === ''",
+          ns = ns,
           tags$a(
             "Open the visual workbook layout guide",
             href = "html/discrete-workbook-layouts.html",
@@ -2720,10 +2859,8 @@ importSetup <- function(id, language) {
               "That lab/source already has a workbook format with this code."
             )
           }
-          parser_family <- addDiscData_first(
-            input$new_profile_parser_family,
-            "long"
-          )
+          adapter <- profile_preprocessor()
+          parser_family <- profile_parser_family()
           if (!(parser_family %in% c("long", "transposed", "xlr", "wide"))) {
             stop("Select a supported workbook layout.")
           }
@@ -2731,10 +2868,11 @@ importSetup <- function(id, language) {
             addDiscData_profile_value(profile, "header_row", 1L),
             1L
           )
-          header_row <- addDiscData_int(
-            input$new_profile_header_row,
-            header_row_default
-          )
+          header_row <- if (is.null(adapter)) {
+            addDiscData_int(input$new_profile_header_row, header_row_default)
+          } else {
+            1L
+          }
           if (is.na(header_row) || header_row < 1L) {
             stop("Column header row must be 1 or greater.")
           }
@@ -2796,6 +2934,7 @@ importSetup <- function(id, language) {
             list()
           )
           validation_rules$parser_family <- parser_family
+          validation_rules$preprocessor_id <- adapter$id
           result_text_values <- importSetup_parse_result_text_values(
             input$new_profile_result_text_values
           )
@@ -2809,7 +2948,8 @@ importSetup <- function(id, language) {
           if (!is.null(input$new_profile_example_file)) {
             parsed <- addDiscData_parse_upload(
               input$new_profile_example_file$datapath,
-              profile_layout_example()
+              profile_layout_example(),
+              preprocessed = profile_processed_example()
             )
             if (!nrow(parsed)) {
               stop(
@@ -2837,7 +2977,11 @@ importSetup <- function(id, language) {
                 input$new_profile_description,
                 ""
               )),
-              file_type = if (!is.null(input$new_profile_example_file)) {
+              # With preprocessing, file_type describes the long table passed to
+              # the parser. The adapter declares the accepted upload extensions.
+              file_type = if (!is.null(adapter)) {
+                "csv"
+              } else if (!is.null(input$new_profile_example_file)) {
                 tolower(tools::file_ext(input$new_profile_example_file$name))
               } else {
                 addDiscData_profile_value(profile, "file_type", "xlsx")
@@ -2848,16 +2992,20 @@ importSetup <- function(id, language) {
                 "long"
               },
               sheet_strategy = if (
-                nzchar(trimws(addDiscData_first(input$new_profile_sheet, "")))
+                is.null(adapter) &&
+                  nzchar(trimws(
+                    addDiscData_first(input$new_profile_sheet, "")
+                  ))
               ) {
                 "name"
               } else {
                 "first"
               },
-              sheet_name = trimws(addDiscData_first(
-                input$new_profile_sheet,
+              sheet_name = if (is.null(adapter)) {
+                trimws(addDiscData_first(input$new_profile_sheet, ""))
+              } else {
                 ""
-              )),
+              },
               sheet_index = addDiscData_profile_value(profile, "sheet_index"),
               header_row = header_row,
               units_row = addDiscData_profile_value(profile, "units_row"),

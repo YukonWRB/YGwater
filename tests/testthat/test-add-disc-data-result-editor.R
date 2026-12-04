@@ -516,8 +516,9 @@ test_that("empty result tables retain headers with review values first", {
   display <- do.call(fixture$env$addDiscData_result_display, args)
   expect_equal(nrow(display), 0L)
   expect_identical(
-    names(display)[1:5],
+    names(display)[1:6],
     c(
+      "Row",
       "Parameter",
       "Result value",
       "Result condition",
@@ -552,6 +553,7 @@ test_that("simplified result columns still edit the right value and retain prove
   shiny::testServer(fixture$server, {
     session$setInputs(sample_location_summary_rows_selected = 1L)
     display <- result_display()
+    expect_identical(display$Row, 1:3)
     expect_identical(
       display$Parameter,
       c("Analyte", "Analyte", "Unmapped: Unmapped")
