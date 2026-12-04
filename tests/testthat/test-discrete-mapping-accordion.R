@@ -130,7 +130,10 @@ discrete_mapping_panels_fixture <- function() {
   }
   statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
   wanted <- c(
+    "refreshed_parameters",
+    "params",
     "mapping_rows",
+    "mapping_summary",
     "selected_mapping_row",
     "selected_parameter_mapping",
     "mapping_editor",
@@ -143,8 +146,10 @@ discrete_mapping_panels_fixture <- function() {
   env$panel_expressions <- Filter(
     function(x) {
       is.call(x) &&
-        identical(x[[1]], quote(`<-`)) &&
-        tail(as.character(x[[2]]), 1L) %in% wanted
+        ((identical(x[[1]], quote(`<-`)) &&
+          tail(as.character(x[[2]]), 1L) %in% wanted) ||
+          (identical(x[[1]], quote(observeEvent)) &&
+            identical(x[[2]], quote(input$refresh_parameters))))
     },
     statements
   )
@@ -178,14 +183,19 @@ discrete_mapping_panels_fixture <- function() {
     selected_profile <- function() {
       data.frame(source_code = "LAB", profile_code = "workbook")
     }
-    params <- function() {
-      data.frame(
-        parameter_id = 1L,
-        param_name = "Acenaphthene",
-        unit_liquid = "mg/L",
-        unit_solid = NA_character_,
-        unit_gas = NA_character_
-      )
+    database_parameters <- reactiveVal(data.frame(
+      parameter_id = 1L,
+      param_name = "Acenaphthene",
+      unit_liquid = "mg/L",
+      unit_solid = NA_character_,
+      unit_gas = NA_character_
+    ))
+    read_parameters <- function() {
+      catalogue <- isolate(database_parameters())
+      if (inherits(catalogue, "error")) {
+        stop(catalogue)
+      }
+      catalogue
     }
     matrix_states <- data.frame(
       matrix_state_id = 1L,
@@ -204,7 +214,16 @@ discrete_mapping_panels_fixture <- function() {
       reporting_basis_id = 1L,
       reporting_basis = "As reported"
     )
-    chemistry_catalogues <- list()
+    chemistry_catalogues <- list(
+      result_speciations = data.frame(
+        result_speciation_id = integer(),
+        result_speciation = character()
+      ),
+      result_targets = data.frame(
+        result_target_id = integer(),
+        result_target = character()
+      )
+    )
     protocols_methods <- function() {
       data.frame(protocol_method_id = 21L, protocol_name = "EPA 8270")
     }
@@ -219,6 +238,58 @@ discrete_mapping_panels_fixture <- function() {
   environment(server) <- env
   list(env = env, server = server)
 }
+
+test_that("refreshing the parameter picker preserves the import preview and mapping draft", {
+  fixture <- discrete_mapping_panels_fixture()
+  updates <- list()
+  notifications <- list()
+  fixture$env$updateSelectizeInput <- function(
+    session,
+    inputId,
+    choices,
+    selected
+  ) {
+    updates[[inputId]] <<- list(choices = choices, selected = selected)
+  }
+  fixture$env$showNotification <- function(ui, type) {
+    notifications[[type]] <<- ui
+  }
+  shiny::testServer(fixture$server, {
+    data$df$sample_note <- "Edited sample note"
+    data$df$note <- "Edited result note"
+    data$preview_base <- fixture$env$initial_rows
+    data$preview_is_stale <- FALSE
+    before <- reactiveValuesToList(data)
+    session$setInputs(
+      mapping_summary_rows_selected = 1L,
+      mapping_parameter = "1",
+      mapping_conversion = 0.25
+    )
+    summary_before <- output$mapping_summary
+    editor_before <- output$mapping_editor$html
+    new_parameter <- database_parameters()
+    new_parameter$parameter_id <- 2L
+    new_parameter$param_name <- "Newly created parameter"
+    database_parameters(rbind(database_parameters(), new_parameter))
+    expect_identical(params()$parameter_id, 1L)
+
+    session$setInputs(refresh_parameters = 1L)
+    expect_identical(params()$parameter_id, c(1L, 2L))
+    choices <- updates$mapping_parameter$choices
+    expect_match(names(choices[choices == "2"]), "Newly created parameter")
+    expect_identical(updates$mapping_parameter$selected, "1")
+    expect_identical(input$mapping_conversion, 0.25)
+    expect_identical(output$mapping_summary, summary_before)
+    expect_identical(output$mapping_editor$html, editor_before)
+    expect_identical(reactiveValuesToList(data), before)
+
+    database_parameters(simpleError("Connection unavailable"))
+    session$setInputs(refresh_parameters = 2L)
+    expect_match(notifications$error, "Connection unavailable")
+    expect_identical(params()$parameter_id, c(1L, 2L))
+    expect_identical(reactiveValuesToList(data), before)
+  })
+})
 
 test_that("each mapping table can show unresolved or already mapped values", {
   fixture <- discrete_mapping_panels_fixture()
@@ -404,7 +475,10 @@ test_that("saving one method overrides a broader workbook mapping for that metho
   refreshed <- env$addDiscData_apply_mappings(rows, NULL, "xlr")
   expect_identical(refreshed$parameter_mapping_id, c(3L, 1L, NA_integer_))
   expect_equal(refreshed$result, c(0.002, 2, 2))
-  expect_identical(refreshed$protocol_method_id, c(21L, NA_integer_, NA_integer_))
+  expect_identical(
+    refreshed$protocol_method_id,
+    c(21L, NA_integer_, NA_integer_)
+  )
 })
 
 test_that("flag selection renders from preview metadata without a connection", {

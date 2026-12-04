@@ -180,7 +180,7 @@ addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
       value
     })
     key <- do.call(paste, c(values, sep = "\r"))
-    occurrence <- ave(seq_along(key), key, FUN = seq_along)
+    occurrence <- data.table::rowid(key)
     paste(key, occurrence, sep = "\r")
   }
 
@@ -264,41 +264,50 @@ addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
     ),
     intersect(names(current), names(previous))
   )
-  rows_to_keep <- integer()
-
-  for (i in seq_len(nrow(current))) {
-    old_i <- previous_index[[i]]
-    new_i <- recalculated_index[[i]]
-    if (is.na(old_i)) {
-      rows_to_keep <- c(rows_to_keep, i)
+  keep <- is.na(previous_index)
+  matched <- which(!keep)
+  for (name in edit_columns) {
+    edited <- current[[name]][matched]
+    original <- previous[[name]][previous_index[matched]]
+    if (identical(edited, original)) {
       next
     }
 
-    changed <- edit_columns[vapply(
-      edit_columns,
-      function(name) {
+    # Most cells are untouched. Compare those in bulk and keep the original
+    # scalar comparison for differences, including numeric and time tolerances.
+    comparable <- typeof(edited) == typeof(original) &&
+      ((is.atomic(edited) && is.vector(edited) && is.vector(original)) ||
+        (inherits(edited, "POSIXct") &&
+          identical(attributes(edited), attributes(original))))
+    candidates <- if (comparable) {
+      equal <- edited == original
+      which(!(equal %in% TRUE | (is.na(edited) & is.na(original))))
+    } else {
+      seq_along(matched)
+    }
+    changed <- matched[candidates[vapply(
+      candidates,
+      function(i) {
         !isTRUE(all.equal(
-          current[[name]][i],
-          previous[[name]][old_i],
+          edited[i],
+          original[i],
           check.attributes = FALSE
         ))
       },
       logical(1)
-    )]
-    if (!length(changed)) {
-      next
-    }
-    if (is.na(new_i)) {
-      rows_to_keep <- c(rows_to_keep, i)
-      next
-    }
-    for (name in changed) {
-      recalculated[[name]][new_i] <- current[[name]][i]
+    )]]
+    new_index <- recalculated_index[changed]
+    missing <- is.na(new_index)
+    keep[changed[missing]] <- TRUE
+    if (any(!missing)) {
+      recalculated[[name]][new_index[!missing]] <- current[[name]][changed[
+        !missing
+      ]]
     }
   }
 
-  if (length(rows_to_keep)) {
-    preserved <- current[rows_to_keep, names(recalculated), drop = FALSE]
+  if (any(keep)) {
+    preserved <- current[keep, names(recalculated), drop = FALSE]
     recalculated <- data.table::rbindlist(
       list(recalculated, preserved),
       fill = TRUE,
@@ -446,7 +455,11 @@ addDiscData_profile_column_specs <- function(parser_family) {
   if (identical(parser_family, "long")) {
     specs <- append(
       specs,
-      list(parameter_code = c("Parameter code column", "text")),
+      list(
+        parameter_code = c("Parameter code column", "text"),
+        source_sample_id = c("Source sample key column (optional)", "text"),
+        sample_comment = c("Sample comment column (optional)", "text")
+      ),
       after = 6L
     )
   }
@@ -478,6 +491,60 @@ addDiscData_profile_column_map <- function(input, parser_family) {
   ]
 }
 
+# Only adapter files distributed with AquaLink are discovered. Each file
+# returns its own descriptor, so new adapters do not require a central list.
+addDiscData_preprocessor_directory <- system.file(
+  "apps/aqualink/modules/admin/discreteData/preprocess",
+  package = "YGwater"
+)
+
+addDiscData_preprocessors <- function() {
+  if (!nzchar(addDiscData_preprocessor_directory)) {
+    return(list())
+  }
+  files <- list.files(
+    addDiscData_preprocessor_directory,
+    pattern = "^[a-z][a-z0-9_]*[.]R$",
+    full.names = TRUE
+  )
+  adapters <- lapply(files, function(file) {
+    base::source(
+      file,
+      local = new.env(parent = baseenv()),
+      encoding = "UTF-8"
+    )$value
+  })
+  ids <- vapply(adapters, `[[`, character(1), "id")
+  if (any(!nzchar(ids)) || anyDuplicated(ids)) {
+    stop(
+      "AquaLink preprocessor IDs must be nonempty and unique.",
+      call. = FALSE
+    )
+  }
+  stats::setNames(adapters, ids)
+}
+
+addDiscData_preprocessor <- function(id) {
+  id <- addDiscData_first(id, "")
+  if (!nzchar(id)) {
+    return(NULL)
+  }
+  adapter <- addDiscData_preprocessors()[[id]]
+  if (is.null(adapter)) {
+    stop(
+      "This AquaLink installation has no preprocessor named ",
+      id,
+      ".",
+      call. = FALSE
+    )
+  }
+  adapter
+}
+
+addDiscData_preprocessor_instructions <- function(adapter) {
+  tagList(lapply(adapter$instructions, helpText))
+}
+
 addDiscData_parser_family <- function(profile) {
   validation_rules <- addDiscData_profile_value(
     profile,
@@ -485,6 +552,9 @@ addDiscData_parser_family <- function(profile) {
     list()
   )
   configured <- validation_rules$parser_family
+  if (nzchar(addDiscData_first(validation_rules$preprocessor_id, ""))) {
+    return("long")
+  }
   if (
     length(configured) == 1L &&
       configured %in% c("long", "transposed", "xlr", "wide")
@@ -1383,7 +1453,6 @@ addDiscData_parse_als_eqwin <- function(
   negative_values_are_mdl = FALSE,
   negative_mdl_exclusions = addDiscData_negative_mdl_defaults()
 ) {
-  cmap <- profile$column_map[[1]]
   sheet <- addDiscData_excel_sheet(path, profile)
   header_row <- addDiscData_int(
     addDiscData_profile_value(profile, "header_row", 1L),
@@ -1401,7 +1470,27 @@ addDiscData_parse_als_eqwin <- function(
   ) |>
     as.data.frame(check.names = FALSE)
   addDiscData_clean_colnames(x)
+  addDiscData_parse_long_rows(
+    x,
+    profile,
+    seq_len(nrow(x)) + header_row,
+    negative_values_are_mdl,
+    negative_mdl_exclusions
+  )
+}
 
+addDiscData_parse_long_rows <- function(
+  x,
+  profile,
+  source_row_number,
+  negative_values_are_mdl,
+  negative_mdl_exclusions
+) {
+  if (!nrow(x)) {
+    return(addDiscData_empty_table())
+  }
+  x <- as.data.frame(x, check.names = FALSE)
+  cmap <- profile$column_map[[1]]
   result_raw <- addDiscData_col(x, cmap$result)
   out <- addDiscData_common_rows(
     source_code = profile$source_code[[1]],
@@ -1409,7 +1498,10 @@ addDiscData_parse_als_eqwin <- function(
     source_location_name = addDiscData_col(x, cmap$station_code),
     sample_date = addDiscData_col(x, cmap$sample_date),
     sample_time = addDiscData_col(x, cmap$sample_time),
-    source_sample_id = addDiscData_col(x, cmap$lab_sample_id),
+    source_sample_id = addDiscData_col(
+      x,
+      addDiscData_first(cmap$source_sample_id, cmap$lab_sample_id)
+    ),
     lab_report_no = addDiscData_col(x, cmap$lab_report_no),
     source_parameter_code = addDiscData_col(x, cmap$parameter_code),
     source_parameter_name = addDiscData_col(x, cmap$parameter_name),
@@ -1430,10 +1522,18 @@ addDiscData_parse_als_eqwin <- function(
     ),
     note = addDiscData_col(x, cmap$result_comment),
     analysis_datetime = addDiscData_col(x, cmap$analysis_datetime),
-    source_row_number = seq_len(nrow(x)) + header_row,
+    source_row_number = source_row_number,
     negative_values_are_mdl = negative_values_are_mdl,
     negative_mdl_exclusions = negative_mdl_exclusions
   )
+  out$lab_sample_no <- addDiscData_optional_text(addDiscData_col(
+    x,
+    cmap$lab_sample_id
+  ))
+  out$sample_note <- addDiscData_optional_text(addDiscData_col(
+    x,
+    cmap$sample_comment
+  ))
   out$source_matching_values <- addDiscData_source_matching_values(
     x,
     cmap$match_columns
@@ -2135,21 +2235,63 @@ addDiscData_parse_upload <- function(
   path,
   profile,
   negative_values_are_mdl = FALSE,
-  negative_mdl_exclusions = addDiscData_negative_mdl_defaults()
+  negative_mdl_exclusions = addDiscData_negative_mdl_defaults(),
+  preprocessed = NULL
 ) {
-  parser_family <- addDiscData_parser_family(profile)
-  parser <- switch(
-    parser_family,
-    long = addDiscData_parse_als_eqwin,
-    transposed = addDiscData_parse_als_samples,
-    xlr = addDiscData_parse_als_xlr,
-    wide = addDiscData_parse_wide,
-    stop("Unsupported workbook layout: ", parser_family, call. = FALSE)
-  )
   # Keep all source rows until layout detection is complete. Filter by the
   # original name before converting text results or mapping database parameters.
   attr(profile, "defer_result_text") <- TRUE
-  out <- parser(path, profile, negative_values_are_mdl, negative_mdl_exclusions)
+  adapter <- addDiscData_preprocessor(
+    addDiscData_profile_value(
+      profile,
+      "validation_rules",
+      list()
+    )$preprocessor_id
+  )
+  preprocessing <- NULL
+  if (is.null(adapter)) {
+    parser_family <- addDiscData_parser_family(profile)
+    parser <- switch(
+      parser_family,
+      long = addDiscData_parse_als_eqwin,
+      transposed = addDiscData_parse_als_samples,
+      xlr = addDiscData_parse_als_xlr,
+      wide = addDiscData_parse_wide,
+      stop("Unsupported workbook layout: ", parser_family, call. = FALSE)
+    )
+    out <- parser(
+      path,
+      profile,
+      negative_values_are_mdl,
+      negative_mdl_exclusions
+    )
+  } else {
+    prepared <- if (is.null(preprocessed)) adapter$read(path) else preprocessed
+    required <- unlist(profile$column_map[[1]], use.names = FALSE)
+    missing <- setdiff(
+      required[addDiscData_present(required)],
+      names(prepared$rows)
+    )
+    if (length(missing)) {
+      stop(
+        "Configured fields are missing from the processed file: ",
+        paste(missing, collapse = ", "),
+        call. = FALSE
+      )
+    }
+    out <- addDiscData_parse_long_rows(
+      prepared$rows,
+      profile,
+      prepared$source_row_number,
+      negative_values_are_mdl,
+      negative_mdl_exclusions
+    )
+    preprocessing <- list(
+      id = adapter$id,
+      version = adapter$version,
+      omitted = prepared$omitted
+    )
+  }
   exclusions <- addDiscData_profile_value(
     profile,
     "excluded_analytes",
@@ -2188,9 +2330,21 @@ addDiscData_parse_upload <- function(
     found = found,
     excluded = sum(excluded),
     retained = nrow(out),
-    details = details
+    details = details,
+    preprocessing = preprocessing
   )
   out
+}
+
+addDiscData_preprocessor_omissions <- function(report) {
+  omitted <- report$preprocessing$omitted
+  if (length(omitted)) {
+    tags$p(sprintf(
+      "%s result rows are outside this preprocessor's import scope and remain in the original file (%s).",
+      sum(omitted),
+      paste(sprintf("%s (%s)", names(omitted), omitted), collapse = ", ")
+    ))
+  }
 }
 
 addDiscData_clean_location_text <- function(x) {
@@ -2488,56 +2642,55 @@ addDiscData_fetch_result_flag_mappings <- function(
 
 addDiscData_apply_result_flag_mapping <- function(rows, row, mapping) {
   action <- as.character(mapping$result_action[[1]])
-  rows$result_flag_action[[row]] <- action
+  rows$result_flag_action[row] <- action
   if (action != "note_only") {
-    old_condition <- rows$result_condition_id[[row]]
-    condition <- addDiscData_int(
-      mapping$result_condition_id[[1]],
+    old_condition <- rows$result_condition_id[row]
+    condition <- addDiscData_int(mapping$result_condition_id[[1]])
+    condition <- if (is.na(condition)) {
       old_condition
-    )
+    } else {
+      rep(condition, length(row))
+    }
     threshold <- switch(
       as.character(mapping$result_condition_value_source[[1]]),
-      result = if (!is.na(rows$result[[row]])) {
-        rows$result[[row]]
-      } else {
-        rows$result_condition_value[[row]]
+      result = {
+        value <- rows$result[row]
+        missing <- is.na(value)
+        value[missing] <- rows$result_condition_value[row[missing]]
+        value
       },
-      method_detection_limit = rows$source_method_detection_limit[[row]] *
-        rows$conversion[[row]] +
-        rows$result_offset[[row]],
-      reporting_detection_limit = rows$source_reporting_detection_limit[[row]] *
-        rows$conversion[[row]] +
-        rows$result_offset[[row]],
-      literal = suppressWarnings(as.numeric(mapping$result_condition_value_literal[[
-        1
-      ]])),
-      none = if (identical(condition, old_condition)) {
-        rows$result_condition_value[[row]]
-      } else {
-        NA_real_
+      method_detection_limit = rows$source_method_detection_limit[row] *
+        rows$conversion[row] +
+        rows$result_offset[row],
+      reporting_detection_limit = rows$source_reporting_detection_limit[row] *
+        rows$conversion[row] +
+        rows$result_offset[row],
+      literal = addDiscData_num(mapping$result_condition_value_literal[[1]]),
+      none = {
+        unchanged <- typeof(condition) == typeof(old_condition) &
+          ((condition == old_condition) %in%
+            TRUE |
+            (is.na(condition) & is.na(old_condition)))
+        value <- rows$result_condition_value[row]
+        value[!unchanged] <- NA_real_
+        value
       },
       NA_real_
     )
-    rows$result_condition_id[[row]] <- condition
-    rows$result_condition_value[[row]] <- if (
-      length(threshold) && is.finite(threshold)
-    ) {
-      threshold
-    } else {
-      NA_real_
-    }
+    threshold[!is.finite(threshold)] <- NA_real_
+    rows$result_condition_id[row] <- condition
+    rows$result_condition_value[row] <- threshold
     if (action %in% c("set_result_null", "skip_result")) {
-      rows$result[[row]] <- NA_real_
+      rows$result[row] <- NA_real_
     }
   }
   note_template <- trimws(as.character(mapping$note_template[[1]]))
   if (addDiscData_present(note_template)) {
-    current_note <- trimws(as.character(rows$note[[row]]))
-    rows$note[[row]] <- if (addDiscData_present(current_note)) {
-      paste(current_note, note_template, sep = "; ")
-    } else {
-      note_template
-    }
+    notes <- trimws(as.character(rows$note[row]))
+    has_note <- addDiscData_present(notes)
+    notes[has_note] <- paste(notes[has_note], note_template, sep = "; ")
+    notes[!has_note] <- note_template
+    rows$note[row] <- notes
   }
   rows
 }
@@ -2769,72 +2922,78 @@ addDiscData_apply_mappings <- function(rows, con, profile_code = NULL) {
       rows[hit_rows, , drop = FALSE],
       mappings
     )
-    for (k in seq_along(hit_rows)) {
-      i <- hit_rows[[k]]
-      index <- mapping_indices[[k]]
-      if (is.na(index)) {
-        next
+    mapped <- !is.na(mapping_indices)
+    if (any(mapped)) {
+      mapped_rows <- hit_rows[mapped]
+      indices <- mapping_indices[mapped]
+      # Assign the resolved mappings by column. Some mapped fields may clear
+      # a workbook value, while others override its default only when set.
+      assigned_ids <- c(
+        parameter_mapping_id = "import_mapping_id",
+        parameter_id = "parameter_id",
+        sample_fraction_id = "sample_fraction_id"
+      )
+      for (field in names(assigned_ids)) {
+        values <- suppressWarnings(as.integer(mappings[[assigned_ids[[
+          field
+        ]]]]))
+        rows[[field]][mapped_rows] <- values[indices]
       }
-      hit <- mappings[index, , drop = FALSE]
-      rows$parameter_mapping_id[[i]] <- addDiscData_int(hit$import_mapping_id)
-      rows$parameter_id[[i]] <- addDiscData_int(hit$parameter_id[[1]])
-      rows$protocol_method_id[[i]] <- addDiscData_int(
-        hit$protocol_method_id,
-        rows$protocol_method_id[[i]]
-      )
-      rows$result_type_id[[i]] <- addDiscData_int(
-        hit$result_type_id[[1]],
-        rows$result_type_id[[i]]
-      )
-      rows$sample_fraction_id[[i]] <- addDiscData_int(hit$sample_fraction_id[[
-        1
-      ]])
-      rows$result_value_type_id[[i]] <- addDiscData_int(
-        hit$result_value_type_id[[1]],
-        rows$result_value_type_id[[i]]
-      )
-      rows$reporting_basis_id[[
-        i
-      ]] <- addDiscData_int(
-        hit$reporting_basis_id[[1]],
-        rows$reporting_basis_id[[i]]
-      )
-      for (field in c(
-        "result_speciation_id",
-        "result_target_id",
-        "endpoint_mode",
-        "endpoint_ph",
-        "analysis_conditions"
+      for (field in intersect(
+        c(
+          "protocol_method_id",
+          "result_type_id",
+          "result_value_type_id",
+          "reporting_basis_id",
+          "matrix_state_id"
+        ),
+        names(mappings)
       )) {
-        if (field %in% names(hit)) {
-          value <- hit[[field]][[1]]
-          if (field == "analysis_conditions") {
-            if (
-              !identical(AquaCache::normalizeAnalysisConditions(value), "{}")
-            ) {
-              rows[[field]][[i]] <- value
-            }
-          } else if (!is.na(value)) {
-            rows[[field]][[i]] <- value
-          }
-        }
+        values <- suppressWarnings(as.integer(mappings[[field]]))[indices]
+        set <- !is.na(values)
+        rows[[field]][mapped_rows[set]] <- values[set]
       }
-      rows$matrix_state_id[[i]] <- addDiscData_int(
-        hit$matrix_state_id[[1]],
-        rows$matrix_state_id[[i]]
-      )
-      conversion <- addDiscData_num(hit$conversion[[1]], 1)
-      result_offset <- addDiscData_num(hit$result_offset[[1]], 0)
-      rows$conversion[[i]] <- conversion
-      rows$result_offset[[i]] <- result_offset
-      if (!is.na(rows$result[[i]])) {
-        rows$result[[i]] <- rows$result[[i]] * conversion + result_offset
+      for (field in intersect(
+        c(
+          "result_speciation_id",
+          "result_target_id",
+          "endpoint_mode",
+          "endpoint_ph"
+        ),
+        names(mappings)
+      )) {
+        values <- mappings[[field]][indices]
+        set <- !is.na(values)
+        rows[[field]][mapped_rows[set]] <- values[set]
       }
-      if (!is.na(rows$result_condition_value[[i]])) {
-        rows$result_condition_value[[i]] <-
-          rows$result_condition_value[[i]] * conversion + result_offset
+      if ("analysis_conditions" %in% names(mappings)) {
+        values <- mappings$analysis_conditions[indices]
+        distinct <- unique(values)
+        nonempty <- vapply(
+          distinct,
+          function(value) {
+            !identical(AquaCache::normalizeAnalysisConditions(value), "{}")
+          },
+          logical(1)
+        )
+        set <- nonempty[match(values, distinct)]
+        rows$analysis_conditions[mapped_rows[set]] <- values[set]
       }
-      rows$mapping_status[[i]] <- "mapped"
+      conversion <- suppressWarnings(as.numeric(mappings$conversion))[indices]
+      result_offset <- suppressWarnings(as.numeric(mappings$result_offset))[
+        indices
+      ]
+      conversion[is.na(conversion)] <- 1
+      result_offset[is.na(result_offset)] <- 0
+      rows$conversion[mapped_rows] <- conversion
+      rows$result_offset[mapped_rows] <- result_offset
+      for (field in c("result", "result_condition_value")) {
+        values <- rows[[field]][mapped_rows]
+        set <- !is.na(values)
+        rows[[field]][mapped_rows[set]] <-
+          values[set] * conversion[set] + result_offset[set]
+      }
+      rows$mapping_status[mapped_rows] <- "mapped"
     }
 
     result_flag_mappings <- addDiscData_fetch_result_flag_mappings(
@@ -2848,13 +3007,19 @@ addDiscData_apply_mappings <- function(rows, con, profile_code = NULL) {
     result_flag_rows <- hit_rows[
       addDiscData_present(rows$source_result_flag[hit_rows])
     ]
-    for (i in result_flag_rows) {
-      value_key <- tolower(trimws(rows$source_result_flag[[i]]))
-      column_key <- tolower(trimws(rows$source_result_flag_column[[i]]))
-      mapped_value <- tolower(trimws(result_flag_mappings$source_flag_value))
-      mapped_column <- tolower(trimws(result_flag_mappings$source_flag_column))
+    # Select the winning rule once per flag and column, then apply it to all
+    # matching results. Detection limits still come from each individual row.
+    flags <- data.table::data.table(
+      index = result_flag_rows,
+      flag = tolower(trimws(rows$source_result_flag[result_flag_rows])),
+      column = tolower(trimws(rows$source_result_flag_column[result_flag_rows]))
+    )[, .(indices = list(index)), by = c("flag", "column")]
+    mapped_value <- tolower(trimws(result_flag_mappings$source_flag_value))
+    mapped_column <- tolower(trimws(result_flag_mappings$source_flag_column))
+    for (i in seq_len(nrow(flags))) {
+      column_key <- flags$column[[i]]
       hit <- which(
-        mapped_value == value_key &
+        mapped_value == flags$flag[[i]] &
           (is.na(result_flag_mappings$source_flag_column) |
             !nzchar(mapped_column) |
             mapped_column == column_key)
@@ -2876,7 +3041,11 @@ addDiscData_apply_mappings <- function(rows, con, profile_code = NULL) {
         ,
         drop = FALSE
       ]
-      rows <- addDiscData_apply_result_flag_mapping(rows, i, candidates[1, ])
+      rows <- addDiscData_apply_result_flag_mapping(
+        rows,
+        flags$indices[[i]],
+        candidates[1, ]
+      )
     }
   }
   rows
@@ -3265,6 +3434,18 @@ addDiscData_run_location_create <- function(request) {
   )
 }
 
+addDiscData_preview_result_indices <- function(rows) {
+  which(!(rows$source_code %in% "YGwater-manual" & is.na(rows$parameter_id)))
+}
+
+addDiscData_preview_row_label <- function(rows) {
+  rows <- sort(unique(rows))
+  paste(
+    if (length(rows) == 1L) "row" else "rows",
+    paste(rows, collapse = ", ")
+  )
+}
+
 # Plan a partial upload without changing the preview. Unassigned workbook
 # results and explicitly skipped flags can be omitted; malformed mapped results
 # remain in the plan and must pass the ordinary scientific/sample validation.
@@ -3315,6 +3496,7 @@ addDiscData_upload_plan <- function(rows, sample_key = NULL) {
   ])
   list(
     df = as.data.frame(rows[keep]),
+    preview_indices = which(keep),
     omissions = as.data.frame(omissions),
     total_results = sum(!shells),
     included_results = sum(keep),
@@ -3346,12 +3528,19 @@ addDiscData_mapping_snapshot <- function(
       )
     }
   }
-  AquaCache::getImportConfigurationSnapshot(
+  snapshot <- AquaCache::getImportConfigurationSnapshot(
     con,
     source_code = profile$source_code[[1]],
     profile_code = profile$profile_code[[1]],
     options = options
   )
+  adapter <- addDiscData_preprocessor(
+    snapshot$profile$validation_rules$preprocessor_id
+  )
+  if (!is.null(adapter)) {
+    snapshot$preprocessor <- list(id = adapter$id, version = adapter$version)
+  }
+  snapshot
 }
 
 # Read the parser and its configuration snapshot together. The UI's profile
@@ -4173,6 +4362,7 @@ addDiscData_result_display <- function(
   file_rows <- !rows$source_code %in% "YGwater-manual"
   source_result[!file_rows] <- ""
   out <- data.frame(
+    Row = seq_len(nrow(rows)),
     `Source unit` = ifelse(file_rows, rows$source_unit, ""),
     `Source result` = source_result,
     `Source result flag` = ifelse(file_rows, rows$source_result_flag, ""),
@@ -4269,6 +4459,7 @@ addDiscData_result_display <- function(
   out[is.na(out)] <- ""
   # Keep the values being reviewed beside their source result and unit.
   leading <- c(
+    "Row",
     "Parameter",
     "Result value",
     "Result condition",
@@ -4429,9 +4620,18 @@ addDiscDataUI <- function(id) {
                     fileInput(
                       ns("file"),
                       "Upload file with samples/results",
-                      accept = c(".csv", ".xls", ".xlsx"),
+                      accept = c(
+                        ".csv",
+                        ".xls",
+                        ".xlsx",
+                        unique(unlist(lapply(
+                          addDiscData_preprocessors(),
+                          `[[`,
+                          "extensions"
+                        )))
+                      ),
                       width = "100%",
-                      placeholder = ".csv, .xls, .xlsx"
+                      placeholder = "Choose a file"
                     )
                   ),
                   column(
@@ -4471,6 +4671,7 @@ addDiscDataUI <- function(id) {
                   )
                 ),
                 uiOutput(ns("import_profile_status")),
+                uiOutput(ns("import_preprocessor_instructions")),
                 fluidRow(
                   column(
                     6,
@@ -4532,6 +4733,10 @@ addDiscDataUI <- function(id) {
                       ns("show_all_mappings"),
                       "Show already mapped parameters",
                       value = FALSE
+                    ),
+                    actionButton(
+                      ns("refresh_parameters"),
+                      "Refresh AquaCache parameters"
                     ),
                     DT::DTOutput(ns("mapping_summary")),
                     uiOutput(ns("mapping_editor")),
@@ -4962,7 +5167,7 @@ addDiscData <- function(id, language) {
       shinyjs::disable("upload")
     }
 
-    params <- reactive({
+    read_parameters <- function() {
       dbGetQueryDT(
         con,
         "SELECT p.parameter_id,
@@ -4980,6 +5185,11 @@ addDiscData <- function(id, language) {
            LEFT JOIN public.units una ON una.unit_id = p.not_applicable_unit_id
           ORDER BY p.param_name"
       )
+    }
+    refreshed_parameters <- reactiveVal(NULL)
+    params <- reactive({
+      catalogue <- refreshed_parameters()
+      if (is.null(catalogue)) read_parameters() else catalogue
     })
     result_types <- DBI::dbGetQuery(
       con,
@@ -5626,6 +5836,18 @@ addDiscData <- function(id, language) {
       hit
     })
 
+    output$import_preprocessor_instructions <- renderUI({
+      profile <- selected_profile()
+      adapter <- addDiscData_preprocessor(
+        addDiscData_profile_value(
+          profile,
+          "validation_rules",
+          list()
+        )$preprocessor_id
+      )
+      addDiscData_preprocessor_instructions(adapter)
+    })
+
     import_worker <- YGwater:::mirai_worker_environment(c(
       "addDiscData_parse_upload",
       "addDiscData_run_mapping_save",
@@ -5636,6 +5858,8 @@ addDiscData <- function(id, language) {
       addDiscData_negative_mdl_parameter_rules
     import_worker$addDiscData_negative_mdl_unit_rules <-
       addDiscData_negative_mdl_unit_rules
+    import_worker$addDiscData_preprocessor_directory <-
+      addDiscData_preprocessor_directory
 
     preview_parse_task <- ExtendedTask$new(function(request) {
       mirai::mirai(
@@ -5777,6 +6001,16 @@ addDiscData <- function(id, language) {
         )
       }
       exclusion_report <- attr(parsed, "analyte_exclusions")
+      if (
+        !identical(
+          snapshot$preprocessor,
+          exclusion_report$preprocessing[c("id", "version")]
+        )
+      ) {
+        stop(
+          "The preprocessor version changed during the preview. Parse the file again."
+        )
+      }
       location_mappings <- AquaCache::getImportLocationMappings(
         con = con,
         source_code = profile$source_code[[1]],
@@ -6474,21 +6708,24 @@ addDiscData <- function(id, language) {
     output$analyte_exclusions <- renderUI({
       report <- data$analyte_exclusions
       req(!is.null(report))
-      tags$details(
-        tags$summary(sprintf(
-          "%s analyte rows found; %s excluded; %s retained",
-          report$found,
-          report$excluded,
-          report$retained
-        )),
-        tags$p("Exclusions match the source's configured analyte names."),
-        tags$ul(lapply(seq_len(nrow(report$details)), function(i) {
-          tags$li(sprintf(
-            "%s (%s rows): source exclusion list",
-            report$details$analyte[[i]],
-            report$details$rows[[i]]
-          ))
-        }))
+      tagList(
+        addDiscData_preprocessor_omissions(report),
+        tags$details(
+          tags$summary(sprintf(
+            "%s analyte rows found; %s excluded; %s retained",
+            report$found,
+            report$excluded,
+            report$retained
+          )),
+          tags$p("Exclusions match the source's configured analyte names."),
+          tags$ul(lapply(seq_len(nrow(report$details)), function(i) {
+            tags$li(sprintf(
+              "%s (%s rows): source exclusion list",
+              report$details$analyte[[i]],
+              report$details$rows[[i]]
+            ))
+          }))
+        )
       )
     })
 
@@ -7864,6 +8101,7 @@ addDiscData <- function(id, language) {
           character(1)
         )
         summary <- data.frame(
+          Row = seq_len(nrow(df)),
           `Source sample` = df$source_sample_id,
           `Source location` = df$source_location_name,
           `Destination sample` = ifelse(
@@ -8640,7 +8878,9 @@ addDiscData <- function(id, language) {
             options = list(dom = "t")
           ))
         }
-        parameter_index <- match(df$parameter_id, params()$parameter_id)
+        # Refreshing choices must not redraw the table and clear its selection.
+        parameter_rows <- isolate(params())
+        parameter_index <- match(df$parameter_id, parameter_rows$parameter_id)
         fraction_index <- match(
           df$sample_fraction_id,
           sample_fractions$sample_fraction_id
@@ -8679,9 +8919,9 @@ addDiscData <- function(id, language) {
             addDiscData_source_conditions_label,
             character(1)
           ),
-          `AquaCache parameter` = params()$param_name[parameter_index],
+          `AquaCache parameter` = parameter_rows$param_name[parameter_index],
           `Target unit` = addDiscData_target_unit(
-            params(),
+            parameter_rows,
             df$parameter_id,
             df$matrix_state_id,
             matrix_states
@@ -8856,7 +9096,7 @@ addDiscData <- function(id, language) {
             selectizeInput(
               ns("mapping_parameter"),
               "AquaCache parameter and target units",
-              choices = addDiscData_parameter_choices(params()),
+              choices = addDiscData_parameter_choices(isolate(params())),
               selected = selected_value(row$parameter_id[[1]]),
               options = list(placeholder = "Select AquaCache parameter")
             )
@@ -8964,6 +9204,38 @@ addDiscData <- function(id, language) {
             tags$strong(textOutput(ns("mapping_target_unit"), inline = TRUE))
           )
         )
+      )
+    })
+
+    observeEvent(input$refresh_parameters, {
+      catalogue <- tryCatch(read_parameters(), error = identity)
+      if (inherits(catalogue, "error")) {
+        showNotification(
+          paste(
+            "Could not refresh AquaCache parameters.",
+            conditionMessage(catalogue)
+          ),
+          type = "error"
+        )
+        return()
+      }
+      refreshed_parameters(catalogue)
+      if (!is.null(selected_mapping_row())) {
+        choices <- addDiscData_parameter_choices(catalogue)
+        selected <- intersect(
+          as.character(input$mapping_parameter),
+          unname(choices)
+        )
+        updateSelectizeInput(
+          session,
+          "mapping_parameter",
+          choices = choices,
+          selected = selected
+        )
+      }
+      showNotification(
+        "AquaCache parameter choices refreshed.",
+        type = "message"
       )
     })
 
@@ -10545,14 +10817,9 @@ addDiscData <- function(id, language) {
     # Use the same row indices for display, selection, and cell edits.
     # Manual sample shells carry collection metadata, not result data.
     selected_result_rows <- reactive({
-      key <- selected_sample_key()
-      which(
-        data$df$sample_key %in%
-          key &
-          !(data$df$source_code %in%
-            "YGwater-manual" &
-            is.na(data$df$parameter_id))
-      )
+      rows <- data$df
+      indices <- addDiscData_preview_result_indices(rows)
+      indices[rows$sample_key[indices] %in% selected_sample_key()]
     })
     selected_results <- reactive({
       data$df[selected_result_rows(), , drop = FALSE]
@@ -10600,7 +10867,7 @@ addDiscData <- function(id, language) {
     result_display <- reactive({
       addDiscData_result_display(
         rows = selected_results(),
-        parameters = params(),
+        parameters = isolate(params()),
         result_types = result_types,
         result_conditions = result_conditions,
         sample_fractions = sample_fractions,
@@ -10631,7 +10898,7 @@ addDiscData <- function(id, language) {
           !addDiscData_present(
             addDiscData_lookup_label(
               selected_results()$parameter_id,
-              params(),
+              isolate(params()),
               "parameter_id",
               "param_name"
             )
@@ -10924,42 +11191,31 @@ addDiscData <- function(id, language) {
       data$df[[source_column]][[target_row]] <- new_value
     })
 
-    validate_upload_rows <- function(df) {
-      if (!nrow(df)) {
-        stop("Empty data table.", call. = FALSE)
+    validate_upload_samples <- function(df, sample_rows) {
+      sample_at <- function(invalid) {
+        paste("sample", addDiscData_preview_row_label(sample_rows[invalid]))
       }
-      rejected <- which(df$result_flag_action == "reject_row")
-      if (length(rejected)) {
-        stop(
-          "A source result flag rejects row(s): ",
-          paste(rejected, collapse = ", "),
-          ". Correct the source data or its result-flag mapping before upload.",
-          call. = FALSE
-        )
-      }
-      required <- list(
+      required <- c(
         datetime = "sample datetime",
         media_id = "media",
         collection_method_id = "collection method",
         sample_type_id = "sample type",
-        owner = "owner",
-        parameter_id = "parameter",
-        result_type_id = "result type",
-        matrix_state_id = "matrix state"
+        owner = "owner"
       )
       for (nm in names(required)) {
-        missing <- if (nm %in% names(df)) {
-          is.na(df[[nm]]) | !addDiscData_present(df[[nm]])
-        } else {
+        value <- df[[nm]]
+        missing <- if (is.null(value)) {
           rep(TRUE, nrow(df))
+        } else {
+          !addDiscData_present(value)
         }
         if (any(missing)) {
           stop(
             "Missing ",
             required[[nm]],
-            " in row(s): ",
-            paste(which(missing), collapse = ", "),
-            ". Complete the required fields in the preview before uploading records.",
+            " in ",
+            sample_at(missing),
+            ".",
             call. = FALSE
           )
         }
@@ -10967,17 +11223,20 @@ addDiscData <- function(id, language) {
       type_index <- match(df$sample_type_id, sample_types$sample_type_id)
       if (anyNA(type_index)) {
         stop(
-          "Unknown sample type in row(s): ",
-          paste(which(is.na(type_index)), collapse = ", "),
+          "Unknown sample type in ",
+          sample_at(is.na(type_index)),
+          ".",
           call. = FALSE
         )
       }
       missing_location <- is.na(df$location_id)
       requires_location <- sample_types$requires_location[type_index]
-      if (any(missing_location & requires_location)) {
+      needs_location <- missing_location & requires_location
+      if (any(needs_location)) {
         stop(
-          "The selected sample type requires a location in row(s): ",
-          paste(which(missing_location & requires_location), collapse = ", "),
+          "A location is required for ",
+          sample_at(needs_location),
+          ".",
           call. = FALSE
         )
       }
@@ -10985,90 +11244,137 @@ addDiscData <- function(id, language) {
         type_index
       ])) %in%
         c("qc-sample-field blank", "qc-sample-trip blank")
-      if (any(is_blank_sample & !missing_location)) {
+      located_blank <- is_blank_sample & !missing_location
+      if (any(located_blank)) {
         stop(
-          "Field and trip blank samples must not be assigned to a location. Remove the location in Sample details and assign a trip or QC group.",
+          "Remove the location from ",
+          sample_at(located_blank),
+          " and assign a trip or QC group for the field or trip blank.",
           call. = FALSE
         )
       }
-      if (any(missing_location & !is.na(df$sub_location_id))) {
+      has_sub_location <- missing_location & !is.na(df$sub_location_id)
+      if (any(has_sub_location)) {
         stop(
-          "A sub-location cannot be supplied without a location in row(s): ",
-          paste(
-            which(missing_location & !is.na(df$sub_location_id)),
-            collapse = ", "
-          ),
+          "A location is required for the sub-location in ",
+          sample_at(has_sub_location),
+          ".",
           call. = FALSE
         )
       }
       requires_group <- (missing_location |
         sample_types$requires_sample_group[type_index]) &
         is.na(df$existing_sample_id)
-      if (any(requires_group & is.na(df$sample_group_id))) {
+      needs_group <- requires_group & is.na(df$sample_group_id)
+      if (any(needs_group)) {
         stop(
-          "Every locationless sample and any sample type that requires a group must be assigned to a sample group. For field or trip blanks, select or create the related trip or QC group in Sample details.",
+          "A sample group is required for ",
+          sample_at(needs_group),
+          ". For field or trip blanks, select or create a trip or QC group in Sample details.",
           call. = FALSE
         )
       }
       invalid_group <- !is.na(df$sample_group_id) &
         !(df$sample_group_id %in% sample_groups()$sample_group_id)
       if (any(invalid_group)) {
-        stop("A sample has an unknown sample group.", call. = FALSE)
-      }
-      if (
-        any(missing_location) &&
-          any(
-            !addDiscData_present(df$source_code[missing_location]) |
-              !addDiscData_present(df$source_sample_id[missing_location])
-          )
-      ) {
         stop(
-          "Locationless samples require both an import source and source sample ID.",
+          "Unknown sample group in ",
+          sample_at(invalid_group),
+          ".",
           call. = FALSE
         )
+      }
+      needs_source <- missing_location &
+        (!addDiscData_present(df$source_code) |
+          !addDiscData_present(df$source_sample_id))
+      if (any(needs_source)) {
+        stop(
+          "An import source and source sample ID are required for ",
+          sample_at(needs_source),
+          ".",
+          call. = FALSE
+        )
+      }
+      invisible(TRUE)
+    }
+
+    validate_upload_results <- function(df, sample_rows, result_rows) {
+      result_at <- function(invalid) {
+        by_sample <- split(result_rows[invalid], sample_rows[invalid])
+        labels <- vapply(
+          names(by_sample),
+          function(sample_row) {
+            paste0(
+              "sample row ",
+              sample_row,
+              " (result ",
+              addDiscData_preview_row_label(by_sample[[sample_row]]),
+              ")"
+            )
+          },
+          character(1)
+        )
+        paste(labels, collapse = " and ")
+      }
+      rejected <- df$result_flag_action %in% "reject_row"
+      if (any(rejected)) {
+        stop(
+          "A result flag blocks upload for ",
+          result_at(rejected),
+          ". Correct the source data or its result-flag mapping before upload.",
+          call. = FALSE
+        )
+      }
+      required <- c(
+        parameter_id = "parameter",
+        result_type_id = "result type",
+        matrix_state_id = "matrix state"
+      )
+      for (nm in names(required)) {
+        value <- df[[nm]]
+        missing <- if (is.null(value)) {
+          rep(TRUE, nrow(df))
+        } else {
+          !addDiscData_present(value)
+        }
+        if (any(missing)) {
+          stop(
+            "Missing ",
+            required[[nm]],
+            " in ",
+            result_at(missing),
+            ".",
+            call. = FALSE
+          )
+        }
       }
       no_result <- is.na(df$result) & is.na(df$result_condition_id)
       if (any(no_result)) {
         stop(
-          "Missing result or result condition in row(s): ",
-          paste(which(no_result), collapse = ", "),
+          "Missing result value or result condition in ",
+          result_at(no_result),
+          ".",
           call. = FALSE
         )
       }
-      needs_fraction <- vapply(
-        df$parameter_id,
-        parameter_requirement,
-        logical(1),
-        requirement = "sample_fraction"
-      )
-      missing_fraction <- needs_fraction & is.na(df$sample_fraction_id)
-      if (any(missing_fraction)) {
-        stop(
-          "Sample fraction is required for the parameter in result row(s): ",
-          paste(which(missing_fraction), collapse = ", "),
-          call. = FALSE
-        )
-      }
-      needs_descriptor <- vapply(
-        df$parameter_id,
-        parameter_requirement,
-        logical(1),
-        requirement = "reporting_basis"
-      )
-      missing_descriptor <- needs_descriptor & is.na(df$reporting_basis_id)
-      if (any(missing_descriptor)) {
-        stop(
-          "Reporting basis is required for the parameter in result row(s): ",
-          paste(which(missing_descriptor), collapse = ", "),
-          call. = FALSE
-        )
-      }
-      AquaCache::validateResultChemistry(
+      messages <- AquaCache::validateResultChemistry(
         NULL,
         df,
         parameters = params(),
+        error = FALSE,
         matrix_states = matrix_states
       )
+      problems <- unique(messages[nzchar(messages)])
+      if (length(problems)) {
+        details <- vapply(
+          problems,
+          function(problem) {
+            paste0("Check ", result_at(messages == problem), ". ", problem)
+          },
+          character(1)
+        )
+        stop(paste(details, collapse = "\n"), call. = FALSE)
+      }
       invisible(TRUE)
     }
 
@@ -11178,7 +11484,8 @@ addDiscData <- function(id, language) {
           )
         }
       }
-      validate_upload_rows(df)
+      sample_rows <- match(df$sample_key, sample_location_rows()$sample_key)
+      validate_upload_samples(df, sample_rows)
       has_groups <- any(!is.na(df$sample_group_id))
       if (has_groups && !isTRUE(check_groups$can_assign_group[[1]])) {
         stop(
@@ -11202,6 +11509,14 @@ addDiscData <- function(id, language) {
           call. = FALSE
         )
       }
+      # Number results within each sample from the full preview, before upload
+      # omissions. Compute the labels only if a result error needs them.
+      validate_upload_results(df, sample_rows, result_rows = {
+        preview <- data$df
+        visible <- addDiscData_preview_result_indices(preview)
+        numbers <- data.table::rowid(preview$sample_key[visible])
+        numbers[match(plan$preview_indices, visible)]
+      })
       sample_share_state <- sample_share_map()
       sample_keys <- unique(as.character(df$sample_key))
       sample_keys <- sample_keys[!is.na(sample_keys) & nzchar(sample_keys)]

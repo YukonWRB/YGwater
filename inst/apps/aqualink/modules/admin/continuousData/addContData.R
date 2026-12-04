@@ -75,6 +75,36 @@ add_cont_data_band_polygons <- function(ranges, y_values, label_prefix) {
   ]
 }
 
+# Select original observations from a datetime-sorted trace. Keep one point
+# on either side of the viewport so lines reach the edge when panning.
+add_cont_data_preview_points <- function(df, xlim = NULL, max_points = 5000L) {
+  if (is.null(df) || nrow(df) <= max_points) {
+    return(df)
+  }
+
+  first <- 1L
+  last <- nrow(df)
+  visible <- last
+  if (!is.null(xlim)) {
+    datetime <- as.numeric(df$datetime)
+    before <- findInterval(
+      as.numeric(xlim[1L]),
+      datetime,
+      left.open = TRUE
+    )
+    through <- findInterval(as.numeric(xlim[2L]), datetime)
+    visible <- through - before
+    first <- max(1L, before)
+    last <- min(last, through + 1L)
+  }
+  rows <- if (visible > max_points) {
+    as.integer(round(seq(first, last, length.out = max_points)))
+  } else {
+    seq.int(first, last)
+  }
+  df[rows, , drop = FALSE]
+}
+
 add_cont_data_target_label <- function(target) {
   sensor_priority <- c("primary", "secondary", "tertiary")[
     match(as.character(target$sensor_priority[[1L]]), c("1", "2", "3"))
@@ -474,7 +504,14 @@ addContDataUI <- function(id) {
                   fileInput(
                     ns("file"),
                     "Upload .csv, .xlsx, Solinst .xle, InSite .html, or Onset .hobo files",
-                    accept = c(".csv", ".xlsx", ".xle", ".html", ".htm", ".hobo"),
+                    accept = c(
+                      ".csv",
+                      ".xlsx",
+                      ".xle",
+                      ".html",
+                      ".htm",
+                      ".hobo"
+                    ),
                     width = "100%"
                   )
                 )
@@ -551,6 +588,7 @@ addContDataUI <- function(id) {
       conditionalPanel(
         condition = "output.has_staged_data === 'TRUE'",
         ns = ns,
+        style = "display: none;",
         accordion(
           id = ns("review_accordion"),
           open = FALSE,
@@ -1731,7 +1769,10 @@ addContData <- function(id, language) {
       jobs <- Filter(
         function(job) {
           nrow(job$data) > 0L &&
-            checkbox_current_value(upload_include_input_id(job$timeseries_id), TRUE)
+            checkbox_current_value(
+              upload_include_input_id(job$timeseries_id),
+              TRUE
+            )
         },
         jobs
       )
@@ -5948,7 +5989,23 @@ addContData <- function(id, language) {
     })
 
     output$has_staged_data <- renderText({
-      any(vapply(upload_review_jobs(), function(job) nrow(job$data) > 0L, logical(1)))
+      if (!has_upload_target()) {
+        return(FALSE)
+      }
+      if (length(upload_jobs()) && !identical(input$entry_mode, "manual")) {
+        # File mapping checks the timestamps before staging measurements.
+        return(any(vapply(
+          upload_review_jobs(),
+          function(job) nrow(job$data) > 0L,
+          logical(1)
+        )))
+      }
+
+      # A new manual row has a default timestamp and an empty measurement.
+      df <- data$df
+      values <- suppressWarnings(as.numeric(df$value))
+      datetimes <- df$datetime[!is.na(values)]
+      any(!is.na(suppressWarnings(add_cont_data_parse_datetime(datetimes))))
     })
     outputOptions(output, "has_staged_data", suspendWhenHidden = FALSE)
 
@@ -6553,18 +6610,6 @@ addContData <- function(id, language) {
       )
     }
 
-    thin_plot_data <- function(df, max_points = 5000L) {
-      if (is.null(df) || nrow(df) <= max_points) {
-        return(df)
-      }
-      idx <- unique(as.integer(round(seq(
-        1,
-        nrow(df),
-        length.out = max_points
-      ))))
-      df[idx, , drop = FALSE]
-    }
-
     make_preview_plot <- function(pv, con = NULL) {
       db_config <- pv$config
       pv$config <- NULL
@@ -6610,16 +6655,22 @@ addContData <- function(id, language) {
       }
 
       pv$new_data$datetime <- pv$new_data$datetime + pv$display_offset_seconds
+      new_data <- data.table::data.table(
+        datetime = pv$new_data$datetime,
+        value = pv$new_data$value
+      )
+      data.table::setorder(new_data, datetime)
       if (!is.null(extra)) {
         extra$datetime <- coerce_utc_datetime(extra$datetime) +
           pv$display_offset_seconds
+        data.table::setorder(extra, datetime)
       }
       if (!is.null(hist_out) && nrow(hist_out) > 0) {
         hist_out$datetime <- coerce_utc_datetime(hist_out$datetime) +
           pv$display_offset_seconds
       }
-      new_data_trace <- thin_plot_data(pv$new_data)
-      existing_trace <- thin_plot_data(extra)
+      new_data_trace <- add_cont_data_preview_points(new_data)
+      existing_trace <- add_cont_data_preview_points(extra)
 
       parameter <- dbGetQueryDT(
         con,
@@ -6640,10 +6691,13 @@ addContData <- function(id, language) {
         params = list(pv$timeseries_id)
       )
 
-      pv$db <- existing_trace
       pv$historic <- hist_out
       pv$parameter <- parameter
       class_ranges <- pv$class_ranges
+      hovertemplate <- paste0(
+        parameter$param_name,
+        ": %{y:.4~f} (%{x|%Y-%m-%d %H:%M:%S})<extra></extra>"
+      )
 
       # Start with the range ribbons. Like in plotTimeseries, create ranges within the historic range data so that discontinuous range data doesn't connect across gaps.
       historic_range <- FALSE
@@ -6742,26 +6796,18 @@ addContData <- function(id, language) {
       }
 
       # Now add in the existing data
-      if (!is.null(pv$db)) {
+      if (!is.null(existing_trace)) {
         plot <- plot |>
           plotly::add_trace(
-            data = pv$db,
+            data = existing_trace,
             x = ~datetime,
             y = ~value,
-            type = if (nrow(pv$db) > 1000) "scattergl" else "scatter",
+            type = if (nrow(existing_trace) > 1000) "scattergl" else "scatter",
             mode = "lines",
             line = list(width = 2.5),
             name = "Existing corrected",
             color = I("#fa9906ff"),
-            hoverinfo = "text",
-            text = ~ paste0(
-              pv$parameter$param_name,
-              ": ",
-              round(.data$value, 4),
-              " (",
-              .data$datetime,
-              ")"
-            )
+            hovertemplate = hovertemplate
           )
       }
 
@@ -6776,15 +6822,7 @@ addContData <- function(id, language) {
           line = list(width = 2.5),
           name = "New upload",
           color = I("#00454e"),
-          hoverinfo = "text",
-          text = ~ paste0(
-            pv$parameter$param_name,
-            ": ",
-            round(.data$value, 4),
-            " (",
-            .data$datetime,
-            ")"
-          )
+          hovertemplate = hovertemplate
         )
 
       # Add class bands (grade/approval/qualifier) for newly entered data
@@ -6958,6 +6996,7 @@ addContData <- function(id, language) {
         plotly::layout(
           title = NULL,
           xaxis = list(
+            type = "date",
             title = list(
               text = paste0("Datetime (", pv$display_tz, ")"),
               standoff = 0
@@ -7014,12 +7053,35 @@ addContData <- function(id, language) {
         ) |>
         plotly::config(locale = "en")
 
-      plot
+      # Keep only thinned measurement traces available for viewport updates.
+      # Historic ribbons and classification bands stay in the initial widget.
+      series <- list()
+      if (!is.null(extra) && nrow(existing_trace) < nrow(extra)) {
+        series[["Existing corrected"]] <- extra
+      }
+      if (nrow(new_data_trace) < nrow(new_data)) {
+        series[["New upload"]] <- new_data
+      }
+
+      plot <- plotly::plotly_build(plot)
+      trace_names <- vapply(
+        plot$x$data,
+        function(trace) {
+          if (is.null(trace$name)) "" else trace$name
+        },
+        character(1)
+      )
+      list(
+        widget = plot,
+        series = series,
+        trace_indices = match(names(series), trace_names) - 1L
+      )
     }
 
     preview_plot_worker_env <- new.env(parent = asNamespace("YGwater"))
-    preview_plot_worker_env$thin_plot_data <- thin_plot_data
-    environment(preview_plot_worker_env$thin_plot_data) <-
+    preview_plot_worker_env$add_cont_data_preview_points <-
+      add_cont_data_preview_points
+    environment(preview_plot_worker_env$add_cont_data_preview_points) <-
       preview_plot_worker_env
     preview_plot_worker_env$parse_utc_datetime_value <-
       parse_utc_datetime_value
@@ -7394,23 +7456,100 @@ addContData <- function(id, language) {
       )
     })
 
+    register_preview_plot <- function(output_id, get_timeseries_id) {
+      force(output_id)
+      force(get_timeseries_id)
+      source <- ns(output_id)
+      output[[output_id]] <- plotly::renderPlotly({
+        target_id <- get_timeseries_id()
+        req(target_id)
+        preview <- preview_plot_value(target_id)
+        req(preview)
+        widget <- preview$widget
+        widget$x$source <- source
+        widget
+      })
+
+      # Plotly sends namespaced sources to the root session. Wait for an
+      # actual event so unopened tabs do not try to read unregistered plots.
+      event_id <- paste0("plotly_relayout-", source)
+      observeEvent(
+        session$rootScope()$input[[event_id]],
+        {
+          preview <- preview_plot_value(get_timeseries_id())
+          req(length(preview$series))
+          relayout <- plotly::event_data(
+            "plotly_relayout",
+            source = source,
+            session = session,
+            priority = "event"
+          )
+          # Plotly can emit a range as an array or as two indexed values.
+          range_keys <- grep(
+            "^xaxis[0-9]*\\.range$",
+            names(relayout),
+            value = TRUE
+          )
+          for (key in range_keys) {
+            range <- relayout[[key]]
+            if (length(range) == 2L) {
+              relayout[paste0(key, c("[0]", "[1]"))] <- as.list(range)
+            }
+          }
+          xlim <- YGwater:::viewport_ribbon_relayout_xlim(relayout)
+          reset_x <- any(vapply(
+            relayout[grepl("^xaxis[0-9]*\\.autorange$", names(relayout))],
+            isTRUE,
+            logical(1)
+          ))
+          if (is.null(xlim) && !reset_x) {
+            return()
+          }
+
+          series <- lapply(
+            unname(preview$series),
+            add_cont_data_preview_points,
+            xlim = xlim
+          )
+          plotly::plotlyProxy(output_id, session) |>
+            plotly::plotlyProxyInvoke(
+              "restyle",
+              list(
+                # The datetimes already include the selected display offset.
+                # Date strings keep Plotly from applying the browser's offset.
+                x = lapply(series, function(df) {
+                  I(format(df$datetime, "%Y-%m-%d %H:%M:%OS6", tz = "UTC"))
+                }),
+                y = lapply(series, function(df) I(df$value))
+              ),
+              as.list(preview$trace_indices)
+            )
+        },
+        ignoreInit = TRUE
+      )
+    }
+
+    register_preview_plot("data_preview", active_preview_timeseries)
+    registered_preview_ids <- integer()
     observe({
-      jobs <- upload_review_jobs()
-      for (job in jobs) {
+      ids <- vapply(
+        upload_review_jobs(),
+        function(job) {
+          as.integer(job$timeseries_id)
+        },
+        integer(1)
+      )
+      new_ids <- setdiff(ids, registered_preview_ids)
+      for (id in new_ids) {
         local({
-          tsid <- as.integer(job$timeseries_id)
-          output_id <- target_output_id("data_preview", tsid)
-          output[[output_id]] <- plotly::renderPlotly({
-            preview_plot_value(tsid)
-          })
+          tsid <- id
+          register_preview_plot(
+            target_output_id("data_preview", tsid),
+            function() tsid
+          )
         })
       }
-    })
-
-    output$data_preview <- plotly::renderPlotly({
-      target_id <- active_preview_timeseries()
-      req(target_id)
-      preview_plot_value(target_id)
+      registered_preview_ids <<- c(registered_preview_ids, new_ids)
     })
 
     current_upload_jobs <- function() {
