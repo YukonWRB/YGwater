@@ -95,3 +95,4 @@ importFrom(data.table,
 )
 importFrom(magrittr,"%>%")
 importFrom(rlang,.data)
+useDynLib(YGwater, .registration = TRUE)
