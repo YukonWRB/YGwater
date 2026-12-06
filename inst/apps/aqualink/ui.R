@@ -550,6 +550,11 @@ app_ui <- function(request) {
               uiOutput("addTimeseries_ui")
             ),
             nav_panel(
+              title = "Find available timeseries",
+              value = "findTimeseries",
+              uiOutput("findTimeseries_ui")
+            ),
+            nav_panel(
               title = "Add / edit derived timeseries",
               value = "addCompoundTimeseries",
               uiOutput("addCompoundTimeseries_ui")
