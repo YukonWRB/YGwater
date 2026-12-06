@@ -1393,11 +1393,9 @@ ORDER BY ag.result_id, ag.guideline_id;"
 
     if (!is.null(parameters)) {
       if (inherits(parameters, "character")) {
-        unit_sql <- ac_parameter_unit_select_sql(AC, "p", "units")
         query <- paste0(
-          "SELECT p.parameter_id, p.param_name, p.param_name_fr, ",
-          unit_sql,
-          " FROM public.parameters p WHERE ",
+          "SELECT p.parameter_id, p.param_name, p.param_name_fr
+           FROM public.parameters p WHERE ",
           "LOWER(p.param_name) IN (LOWER('",
           paste0(parameters, collapse = "'), LOWER('"),
           "')) ",
@@ -1406,11 +1404,9 @@ ORDER BY ag.result_id, ag.guideline_id;"
           "'))"
         )
       } else {
-        unit_sql <- ac_parameter_unit_select_sql(AC, "p", "units")
         query <- paste0(
-          "SELECT p.parameter_id, p.param_name, p.param_name_fr, ",
-          unit_sql,
-          " FROM public.parameters p WHERE p.parameter_id IN (",
+          "SELECT p.parameter_id, p.param_name, p.param_name_fr
+           FROM public.parameters p WHERE p.parameter_id IN (",
           paste0(parameters, collapse = ", "),
           ");"
         )
@@ -1445,12 +1441,10 @@ ORDER BY ag.result_id, ag.guideline_id;"
         }
       }
     } else if (!is.null(sample_ids)) {
-      unit_sql <- ac_parameter_unit_select_sql(AC, "p", "units")
       paramIds <- DBI::dbGetQuery(
         AC,
         paste0(
-          "SELECT DISTINCT p.parameter_id, p.param_name, p.param_name_fr, ",
-          unit_sql,
+          "SELECT DISTINCT p.parameter_id, p.param_name, p.param_name_fr",
           " FROM public.parameters AS p",
           " INNER JOIN discrete.results AS r ON p.parameter_id = r.parameter_id",
           " WHERE r.sample_id IN (",
@@ -1463,9 +1457,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
       }
     }
 
-    # Fetch samples, results, and their display metadata in one query. Values
-    # are encoded as JSON parameters so broad selections do not create large,
-    # literal IN lists in the SQL statement.
+    # Bind selections so broad queries do not generate literal IN lists.
     query_params <- list()
     bind_query_value <- function(value) {
       query_params[[length(query_params) + 1L]] <<- value
@@ -1474,16 +1466,12 @@ ORDER BY ag.result_id, ag.guideline_id;"
     integer_set_clause <- function(column_sql, values) {
       values <- unique(suppressWarnings(as.integer(values)))
       values <- values[!is.na(values)]
-      placeholder <- bind_query_value(jsonlite::toJSON(
-        as.character(values),
-        auto_unbox = FALSE
+      placeholder <- bind_query_value(paste0(
+        "{",
+        paste(values, collapse = ","),
+        "}"
       ))
-      paste0(
-        column_sql,
-        " IN (SELECT value::integer FROM jsonb_array_elements_text(",
-        placeholder,
-        "::jsonb))"
-      )
+      paste0(column_sql, " = ANY(", placeholder, "::integer[])")
     }
     selected_value_clause <- function(values, id_sql, label_sql) {
       if (is.null(values) || length(values) == 0L) {
@@ -1512,16 +1500,19 @@ ORDER BY ag.result_id, ag.guideline_id;"
       )
     }
 
-    where_clauses <- c(
+    sample_filters <- c(
       integer_set_clause("s.location_id", locIds$location_id),
-      integer_set_clause("r.parameter_id", paramIds$parameter_id),
       paste0("s.datetime > ", bind_query_value(start)),
       paste0("s.datetime < ", bind_query_value(end))
     )
+    result_filters <- integer_set_clause(
+      "r.parameter_id",
+      paramIds$parameter_id
+    )
 
     if (!is.null(sample_ids)) {
-      where_clauses <- c(
-        where_clauses,
+      sample_filters <- c(
+        sample_filters,
         integer_set_clause("s.sample_id", sample_ids)
       )
     }
@@ -1540,8 +1531,8 @@ ORDER BY ag.result_id, ag.guideline_id;"
         dataframe = "rows",
         auto_unbox = TRUE
       ))
-      where_clauses <- c(
-        where_clauses,
+      sample_filters <- c(
+        sample_filters,
         paste0(
           "EXISTS (",
           "SELECT 1 FROM jsonb_to_recordset(",
@@ -1553,8 +1544,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
       )
     }
 
-    where_clauses <- c(
-      where_clauses,
+    metadata_filters <- c(
       selected_value_clause(
         sub_location_ids,
         "s.sub_location_id",
@@ -1600,7 +1590,10 @@ ORDER BY ag.result_id, ag.guideline_id;"
         result_targets,
         "r.result_target_id",
         "target.result_target"
-      ),
+      )
+    )
+    result_filters <- c(
+      result_filters,
       selected_value_clause(
         endpoint_modes,
         "r.endpoint_mode",
@@ -1613,8 +1606,8 @@ ORDER BY ag.result_id, ag.guideline_id;"
         stop("Endpoint pH filters must be finite numbers.")
       }
       placeholder <- bind_query_value(jsonlite::toJSON(ph, auto_unbox = FALSE))
-      where_clauses <- c(
-        where_clauses,
+      result_filters <- c(
+        result_filters,
         paste0(
           "r.endpoint_ph IN (SELECT value::numeric FROM jsonb_array_elements_text(",
           placeholder,
@@ -1625,20 +1618,20 @@ ORDER BY ag.result_id, ag.guideline_id;"
     if (!is.null(analysis_conditions)) {
       conditions <- AquaCache::normalizeAnalysisConditions(analysis_conditions)
       placeholder <- bind_query_value(conditions)
-      where_clauses <- c(
-        where_clauses,
+      result_filters <- c(
+        result_filters,
         paste0("r.analysis_conditions = ", placeholder, "::jsonb")
       )
     }
     if (!isTRUE(include_blanks)) {
-      where_clauses <- c(
-        where_clauses,
+      metadata_filters <- c(
+        metadata_filters,
         "(st.sample_type IS NULL OR st.sample_type !~* 'blank')"
       )
     }
     if (identical(duplicate_action, "hide")) {
-      where_clauses <- c(
-        where_clauses,
+      metadata_filters <- c(
+        metadata_filters,
         "(st.sample_type IS NULL OR st.sample_type !~* 'duplicate|replicate')"
       )
     }
@@ -1691,20 +1684,53 @@ ORDER BY ag.result_id, ag.guideline_id;"
         },
         character(1)
       )
-      where_clauses <- c(
-        where_clauses,
+      sample_filters <- c(
+        sample_filters,
         paste0("(", paste(season_clauses, collapse = " OR "), ")")
       )
     }
 
     unit_sql <- ac_parameter_unit_select_sql(
       AC,
-      "p",
+      "pairs",
       "units",
-      matrix_state_alias = "r"
+      matrix_state_alias = "pairs"
     )
+    # Restrict samples and results under the caller's RLS policies before the
+    # display joins. Resolve units once per parameter and matrix state in scope.
     samp_query <- paste0(
-      "SELECT
+      "WITH selected_samples AS MATERIALIZED (
+         SELECT s.sample_id, s.location_id, s.sub_location_id, s.media_id,
+                s.depth_height_m, s.datetime, s.target_datetime,
+                s.collection_method_id, s.sample_type_id, s.grade_type_id,
+                s.approval_type_id
+         FROM discrete.samples AS s
+         WHERE ",
+      paste(sample_filters, collapse = "\n           AND "),
+      "
+       ), selected_results AS MATERIALIZED (
+         SELECT r.result_id, r.sample_id, r.parameter_id, r.result_type_id,
+                r.result, r.result_condition_id, r.result_condition_value,
+                r.result_value_type_id, r.sample_fraction_id, r.reporting_basis_id,
+                r.result_speciation_id, r.result_target_id, r.endpoint_mode,
+                r.endpoint_ph, r.analysis_conditions, r.analysis_conditions_key,
+                r.matrix_state_id, r.lab_report_no, r.lab_sample_no,
+                r.grade_type_id, r.approval_type_id
+         FROM selected_samples AS s
+         INNER JOIN discrete.results AS r ON r.sample_id = s.sample_id
+         WHERE ",
+      paste(result_filters, collapse = "\n           AND "),
+      "
+       ), result_units AS MATERIALIZED (
+         SELECT pairs.parameter_id, pairs.matrix_state_id, ",
+      unit_sql,
+      "
+         FROM (
+           SELECT DISTINCT parameter_id, matrix_state_id FROM selected_results
+           WHERE matrix_state_id IS NOT NULL
+         ) AS pairs
+       )
+       SELECT
          r.result_id,
          r.sample_id,
          r.parameter_id,
@@ -1766,11 +1792,11 @@ ORDER BY ag.result_id, ag.guideline_id;"
          l.name_fr,
          p.param_name,
          p.param_name_fr,
-         ",
-      unit_sql,
-      "
-       FROM discrete.results AS r
-       INNER JOIN discrete.samples AS s ON r.sample_id = s.sample_id
+         u.units
+       FROM selected_results AS r
+       INNER JOIN selected_samples AS s ON r.sample_id = s.sample_id
+       LEFT JOIN result_units AS u
+         ON u.parameter_id = r.parameter_id AND u.matrix_state_id = r.matrix_state_id
        LEFT JOIN LATERAL (
          SELECT
            min(sgm.sample_group_id) AS replicate_group_id,
@@ -1835,7 +1861,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
        LEFT JOIN discrete.result_aggregation_types AS rat
          ON ra.result_aggregation_type_id = rat.result_aggregation_type_id
        WHERE ",
-      paste(where_clauses, collapse = "\n         AND "),
+      paste(c("TRUE", metadata_filters), collapse = "\n         AND "),
       ";"
     )
 
@@ -2085,6 +2111,8 @@ ORDER BY ag.result_id, ag.guideline_id;"
     }
 
     if (duplicate_action == "average") {
+      # Keep the representative row stable when the database query plan changes.
+      data <- data[order(data$datetime, data$sample_id, data$result_id), ]
       data$.qaqc_sample_ids <- lapply(data$sample_id, function(id) id)
       data$.component_result_ids <- lapply(data$result_id, function(id) id)
       data <- average_discrete_duplicates(data)
@@ -2110,6 +2138,10 @@ ORDER BY ag.result_id, ag.guideline_id;"
     }
 
     color_levels <- unique(as.character(data[[color_by]]))
+    if (dbSource == "AC" && color_by == "param_name") {
+      # Assign colors by label when location panels compare parameters.
+      color_levels <- sort(color_levels, na.last = TRUE)
+    }
     data[[color_by]] <- factor(data[[color_by]], levels = color_levels)
 
     # Split data based on the facet_by column
@@ -2218,8 +2250,16 @@ ORDER BY ag.result_id, ag.guideline_id;"
         )
       }
 
-      # Determine y-axis label based on parameter and units
-      y_axis_label <- if (facet_by == "param_name") {
+      # AquaCache parameters can have multiple units across matrix states.
+      y_axis_label <- if (facet_by == "param_name" && dbSource == "AC") {
+        axis_units <- sort(unique(c(df$units, conditions$units)))
+        axis_units <- axis_units[nzchar(axis_units)]
+        if (length(axis_units)) {
+          paste0(facet_value, " (", paste(axis_units, collapse = ", "), ")")
+        } else {
+          facet_value
+        }
+      } else if (facet_by == "param_name") {
         paste(facet_value, " (", unique(df$units), ")", sep = "")
       } else {
         paste(unique(df$location_name))

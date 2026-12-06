@@ -11,6 +11,40 @@ test_that("historic range export data is NULL when stats are unavailable", {
   expect_null(historic_range_data_for_export(range_data, "m"))
 })
 
+test_that("native outlier masks match the centered median and MAD filter", {
+  values <- c(NA_real_, rep(c(0:4, 2, 100, NA, NaN), 5), rep(NA_real_, 5), 200)
+  for (width in c(2, 3, 20, 21, length(values) + 1)) {
+    center <- zoo::rollapply(
+      values, width, stats::median, align = "center", fill = "extend", na.rm = TRUE
+    )
+    spread <- zoo::rollapply(
+      values, width, stats::mad, align = "center", fill = "extend", na.rm = TRUE
+    )
+    expect_identical(continuous_rolling_outliers(values, width), abs(values - center) > 5 * spread)
+  }
+})
+
+test_that("batched native measurements bind independent windows for each series", {
+  stamp <- as.POSIXct("2026-01-01", tz = "UTC")
+  bounds <- data.table::data.table(
+    timeseries_id = c(3L, 5L),
+    fetch_start = stamp + c(0, 7200),
+    fetch_end = stamp + c(3600, 10800)
+  )
+  local_mocked_bindings(
+    dbGetQueryDT = function(con, statement, params) {
+      expect_match(statement, "m.datetime BETWEEN bounds.start_datetime AND bounds.end_datetime", fixed = TRUE)
+      expect_identical(params, list(
+        3L, bounds$fetch_start[[1L]], bounds$fetch_end[[1L]],
+        5L, bounds$fetch_start[[2L]], bounds$fetch_end[[2L]]
+      ))
+      data.table::data.table()
+    },
+    .package = "YGwater"
+  )
+  expect_equal(nrow(fetch_adaptive_basic_measurements(NULL, bounds)), 0L)
+})
+
 test_that("sensor priority labels are readable and bilingual", {
   french <- names(YGwater:::data$translations)[
     vapply(

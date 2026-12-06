@@ -67,6 +67,87 @@ test_that("plot QA/QC uses contributing IDs for averaged rows", {
   expect_identical(env$disc_plot_source_result_ids(plot_result), c(9L, 12L))
 })
 
+test_that("the discrete plot loads QA/QC only for the modal or workbook", {
+  env <- discrete_plot_module_environment()
+  plot_result <- shiny::reactiveVal()
+  env$ExtendedTask <- list(new = function(...) list(result = plot_result))
+  env$bind_task_button <- function(task, ...) task
+  env$disc_plot_module_data <- function(...) list()
+  env$tr <- YGwater:::tr
+  env$`%>%` <- magrittr::`%>%`
+  local_mocked_bindings(
+    dbGetQuery = function(...) data.frame(),
+    .package = "DBI"
+  )
+
+  requests <- list()
+  env$disc_plot_related_qaqc_data <- function(con, plotted_sample_ids, lang) {
+    requests[[length(requests) + 1L]] <<- plotted_sample_ids
+    data <- env$disc_plot_empty_qaqc_data()
+    if (identical(plotted_sample_ids, c(5L, 7L))) {
+      data$samples <- data.frame(sample_id = 2L)
+      data$group_links <- data.frame(
+        plotted_sample_id = 5L,
+        qaqc_sample_id = 2L
+      )
+    }
+    data
+  }
+  env$disc_result_components <- function(...) data.frame()
+  modal <- NULL
+  env$showModal <- function(ui) modal <<- as.character(ui)
+
+  language <- shiny::reactiveValues(language = "English", abbrev = "en")
+  shiny::testServer(
+    env$discPlot,
+    args = list(
+      mdb_files = NULL,
+      language = language,
+      windowDims = function() NULL,
+      inputs = NULL
+    ),
+    {
+      first_plot(FALSE)
+      session$setInputs(data_source = "AC", export_header_style = "machine")
+      plot_result(list(
+        plot = plotly::plot_ly(
+          x = 1,
+          y = 2,
+          type = "scatter",
+          mode = "markers"
+        ),
+        data = data.frame(sample_id = NA_integer_),
+        source_sample_ids = c(7L, 5L)
+      ))
+      session$flushReact()
+      expect_length(requests, 0L)
+
+      session$setInputs(show_qaqc_sample_data = 1L)
+      expect_identical(requests, list(c(5L, 7L)))
+      expect_match(modal, "Group links", fixed = TRUE)
+      expect_named(
+        openxlsx::read.xlsx(output$download_data, sheet = "qaqc_samples"),
+        "sample_id"
+      )
+      expect_length(requests, 1L)
+
+      next_plot <- plot_result()
+      next_plot$source_sample_ids <- 9L
+      plot_result(next_plot)
+      session$flushReact()
+      expect_length(requests, 1L)
+      expect_identical(
+        openxlsx::getSheetNames(output$download_data),
+        "plot_data"
+      )
+      expect_identical(requests, list(c(5L, 7L), 9L))
+      session$setInputs(show_qaqc_sample_data = 2L)
+      expect_match(modal, "No matching records found", fixed = TRUE)
+      expect_length(requests, 2L)
+    }
+  )
+})
+
 test_that("plot downloads include applicable QA/QC tables", {
   env <- discrete_plot_module_environment()
   qaqc <- env$disc_plot_empty_qaqc_data()
