@@ -421,12 +421,18 @@ qc_rule_capability_choices <- function(
     ,
     drop = FALSE
   ]
-  if (nrow(enabled) == 0L) return(empty)
+  if (nrow(enabled) == 0L) {
+    return(empty)
+  }
 
-  latest_rows <- vapply(unique(enabled$rule_fx), function(rule_fx) {
-    rows <- which(enabled$rule_fx == rule_fx)
-    rows[which.max(enabled$rule_version[rows])]
-  }, integer(1))
+  latest_rows <- vapply(
+    unique(enabled$rule_fx),
+    function(rule_fx) {
+      rows <- which(enabled$rule_fx == rule_fx)
+      rows[which.max(enabled$rule_version[rows])]
+    },
+    integer(1)
+  )
   latest <- enabled[latest_rows, , drop = FALSE]
 
   if (
@@ -436,21 +442,29 @@ qc_rule_capability_choices <- function(
       nzchar(trimws(primary_parameter)) &&
       "primary_parameters" %in% names(latest)
   ) {
-    compatible <- vapply(seq_len(nrow(latest)), function(i) {
-      allowed <- unlist(
-        latest$primary_parameters[[i]],
-        recursive = TRUE,
-        use.names = FALSE
-      )
-      !length(allowed) || primary_parameter %in% allowed
-    }, logical(1))
+    compatible <- vapply(
+      seq_len(nrow(latest)),
+      function(i) {
+        allowed <- unlist(
+          latest$primary_parameters[[i]],
+          recursive = TRUE,
+          use.names = FALSE
+        )
+        !length(allowed) || primary_parameter %in% allowed
+      },
+      logical(1)
+    )
     latest <- latest[compatible, , drop = FALSE]
   }
 
   exclude_rule_fx <- unique(trimws(as.character(exclude_rule_fx)))
-  exclude_rule_fx <- exclude_rule_fx[!is.na(exclude_rule_fx) & nzchar(exclude_rule_fx)]
+  exclude_rule_fx <- exclude_rule_fx[
+    !is.na(exclude_rule_fx) & nzchar(exclude_rule_fx)
+  ]
   latest <- latest[!latest$rule_fx %in% exclude_rule_fx, , drop = FALSE]
-  if (nrow(latest) == 0L) return(empty)
+  if (nrow(latest) == 0L) {
+    return(empty)
+  }
 
   labels <- paste0(latest$description, " (v", latest$rule_version, ")")
   stats::setNames(
@@ -541,10 +555,14 @@ qc_rule_argument_controls_ui <- function(
   }
 
   shiny::tagList(
-    if (length(controls)) controls else shiny::tags$p(
-      class = "text-muted",
-      "This rule has no user-configurable arguments."
-    ),
+    if (length(controls)) {
+      controls
+    } else {
+      shiny::tags$p(
+        class = "text-muted",
+        "This rule has no user-configurable arguments."
+      )
+    },
     managed_ui
   )
 }
@@ -577,7 +595,11 @@ qc_rule_companion_control_ui <- function(
     )
   }
   selected <- stored_companions[[role]]
-  selected <- if (is.null(selected) || !length(selected)) "" else as.character(selected[[1L]])
+  selected <- if (is.null(selected) || !length(selected)) {
+    ""
+  } else {
+    as.character(selected[[1L]])
+  }
   control <- shiny::selectizeInput(
     ns(input_id),
     descriptor$label,
@@ -616,7 +638,12 @@ qc_rule_companion_control_ui <- function(
   )
 }
 
-qc_rule_collect_arguments <- function(input, schema, stored_args, input_prefix) {
+qc_rule_collect_arguments <- function(
+  input,
+  schema,
+  stored_args,
+  input_prefix
+) {
   catalogued_names <- vapply(schema$arguments, `[[`, character(1), "name")
   existing_args <- stored_args[
     intersect(names(stored_args), catalogued_names)
@@ -635,7 +662,9 @@ qc_rule_collect_arguments <- function(input, schema, stored_args, input_prefix) 
 }
 
 qc_rule_collect_draft_values <- function(input, assignments) {
-  if (!length(assignments)) return(list())
+  if (!length(assignments)) {
+    return(list())
+  }
   lapply(seq_along(assignments), function(i) {
     assignment <- assignments[[i]]
     prefix <- paste0("qc_", i, "_")
@@ -663,8 +692,12 @@ qc_rule_collect_draft_values <- function(input, assignments) {
       assignment$rule_args
     )) {
       value <- input[[qc_rule_companion_input_id(descriptor$role, prefix)]]
-      if (!is.null(value) && length(value) && !is.na(value[[1L]]) &&
-          nzchar(as.character(value[[1L]]))) {
+      if (
+        !is.null(value) &&
+          length(value) &&
+          !is.na(value[[1L]]) &&
+          nzchar(as.character(value[[1L]]))
+      ) {
         companions[[descriptor$role]] <- as.integer(value[[1L]])
       }
     }
@@ -674,7 +707,9 @@ qc_rule_collect_draft_values <- function(input, assignments) {
 }
 
 qc_rule_collect_assignments <- function(input, assignments) {
-  if (!length(assignments)) return(data.frame())
+  if (!length(assignments)) {
+    return(data.frame())
+  }
   controls_ready <- all(vapply(
     seq_along(assignments),
     function(i) !is.null(input[[paste0("qc_", i, "_active")]]),
@@ -686,18 +721,40 @@ qc_rule_collect_assignments <- function(input, assignments) {
     assignments
   }
   out <- data.frame(
-    timeseries_qc_rule_id = vapply(collected, function(x) {
-      if (is.null(x$timeseries_qc_rule_id)) NA_integer_ else
-        as.integer(x$timeseries_qc_rule_id)
-    }, integer(1)),
+    timeseries_qc_rule_id = vapply(
+      collected,
+      function(x) {
+        if (is.null(x$timeseries_qc_rule_id)) {
+          NA_integer_
+        } else {
+          as.integer(x$timeseries_qc_rule_id)
+        }
+      },
+      integer(1)
+    ),
     rule_fx = vapply(collected, `[[`, character(1), "rule_fx"),
-    rule_version = vapply(collected, function(x) as.integer(x$rule_version), integer(1)),
-    run_order = vapply(collected, function(x) as.numeric(x$run_order), numeric(1)),
+    rule_version = vapply(
+      collected,
+      function(x) as.integer(x$rule_version),
+      integer(1)
+    ),
+    run_order = vapply(
+      collected,
+      function(x) as.numeric(x$run_order),
+      numeric(1)
+    ),
     active = vapply(collected, function(x) isTRUE(x$active), logical(1)),
-    note = vapply(collected, function(x) {
-      if (is.null(x$note) || !length(x$note)) NA_character_ else
-        as.character(x$note[[1L]])
-    }, character(1)),
+    note = vapply(
+      collected,
+      function(x) {
+        if (is.null(x$note) || !length(x$note)) {
+          NA_character_
+        } else {
+          as.character(x$note[[1L]])
+        }
+      },
+      character(1)
+    ),
     stringsAsFactors = FALSE
   )
   out$rule_args <- I(lapply(collected, `[[`, "rule_args"))
@@ -853,13 +910,100 @@ source_adapter_args_equal <- function(left, right) {
 # Run a source adapter over an explicit, read-only test window. The caller is
 # responsible for supplying a read-only database connection because adapters
 # may use it to resolve metadata such as transmission routes and mappings.
+# Map temporary controls to argument names in the adapter's argument schema.
+source_adapter_credential_arguments <- function(capability) {
+  schema <- source_adapter_argument_schema(capability)
+  overrides <- Filter(
+    function(argument) !is.null(argument$test_input),
+    schema$arguments
+  )
+  fields <- vapply(overrides, `[[`, character(1), "test_input")
+  arguments <- stats::setNames(
+    vapply(overrides, `[[`, character(1), "name"),
+    fields
+  )
+  if ("login" %in% fields || all(c("username", "password") %in% fields)) {
+    arguments
+  } else {
+    character()
+  }
+}
+
+source_adapter_credentials_ui <- function(ns, prefix, arguments) {
+  password <- htmltools::tagQuery(passwordInput(
+    ns(paste0(prefix, "password")),
+    "Password"
+  ))$find("input")$addAttrs(autocomplete = "new-password")$allTags()
+  tagList(
+    checkboxInput(ns(paste0(prefix, "enabled")), "Use temporary credentials"),
+    conditionalPanel(
+      sprintf("input['%senabled'] === true", prefix),
+      ns = ns,
+      if ("server" %in% names(arguments)) {
+        textInput(
+          ns(paste0(prefix, "server")),
+          "Server URL (optional)",
+          placeholder = "https://your-server.example",
+          width = "100%"
+        )
+      },
+      splitLayout(
+        textInput(ns(paste0(prefix, "username")), "Username"),
+        password
+      )
+    )
+  )
+}
+
+source_adapter_temporary_credentials <- function(input, prefix, arguments) {
+  if (!length(arguments) || !isTRUE(input[[paste0(prefix, "enabled")]])) {
+    return(list())
+  }
+  username <- trimws(input[[paste0(prefix, "username")]] %||% "")
+  password <- input[[paste0(prefix, "password")]] %||% ""
+  server <- if ("server" %in% names(arguments)) {
+    trimws(input[[paste0(prefix, "server")]] %||% "")
+  } else {
+    ""
+  }
+  if (!nzchar(username) || !nzchar(password)) {
+    stop(
+      "Enter both the source username and password when overriding the login or server."
+    )
+  }
+  values <- if ("login" %in% names(arguments)) {
+    list(login = c(username, password))
+  } else {
+    list(username = username, password = password)
+  }
+  if (nzchar(server)) {
+    # Keep the connection credentials out of URLs and require HTTPS.
+    url <- tryCatch(httr::parse_url(server), error = function(e) NULL)
+    if (
+      !identical(tolower(url$scheme %||% ""), "https") ||
+        !nzchar(url$hostname %||% "") ||
+        !is.null(url$username) ||
+        !is.null(url$password) ||
+        !is.null(url$query) ||
+        !is.null(url$fragment)
+    ) {
+      stop(
+        "Enter an HTTPS server URL, for example https://your-server.example."
+      )
+    }
+    values$server <- server
+  }
+  stats::setNames(values, unname(arguments[names(values)]))
+}
+
 source_adapter_test <- function(
   source_fx,
   source_fx_args,
   start_datetime,
   end_datetime,
   con,
-  source_function = NULL
+  source_function = NULL,
+  temporary_args = list()
 ) {
   source_fx <- trimws(as.character(source_fx))
   if (length(source_fx) != 1L || is.na(source_fx) || !nzchar(source_fx)) {
@@ -901,6 +1045,10 @@ source_adapter_test <- function(
   args <- source_adapter_decode_args(source_fx_args)
   function_args <- names(formals(source_function))
   accepts_dots <- "..." %in% function_args
+  if (!all(names(temporary_args) %in% function_args)) {
+    stop("The source adapter does not accept these temporary credentials.")
+  }
+  args[names(temporary_args)] <- temporary_args
   add_runtime_arg <- function(name, value) {
     if (accepts_dots || name %in% function_args) {
       args[[name]] <<- value
@@ -908,6 +1056,9 @@ source_adapter_test <- function(
   }
   add_runtime_arg("start_datetime", start_datetime)
   add_runtime_arg("end_datetime", end_datetime)
+  if ("reference_time" %in% function_args) {
+    add_runtime_arg("reference_time", end_datetime)
+  }
   add_runtime_arg("con", con)
 
   # Transmission import functions can record import runs and measurements.

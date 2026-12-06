@@ -137,6 +137,7 @@ app_server <- function(input, output, session) {
     "addLocation",
     "addSubLocation",
     "addTimeseries",
+    "findTimeseries",
     "addCompoundTimeseries",
     "deploy_recover",
     "calibrate",
@@ -276,6 +277,9 @@ app_server <- function(input, output, session) {
     }
     if (page_id == "manageUsers") {
       return("can_create_role")
+    }
+    if (page_id == "findTimeseries") {
+      return("addTimeseries")
     }
     if (
       page_id %in%
@@ -1106,6 +1110,7 @@ app_server <- function(input, output, session) {
         }
         if (!isTRUE(session$userData$admin_privs$addTimeseries)) {
           nav_hide(id = "navbar", target = "addTimeseries")
+          nav_hide(id = "navbar", target = "findTimeseries")
         }
         if (!isTRUE(session$userData$admin_privs$addCompoundTimeseries)) {
           nav_hide(id = "navbar", target = "addCompoundTimeseries")
@@ -1799,6 +1804,8 @@ app_server <- function(input, output, session) {
     ui_loaded$continuousDataReview <- FALSE
     ui_loaded$syncCont <- FALSE
     ui_loaded$addTimeseries <- FALSE
+    ui_loaded$findTimeseries <- FALSE
+    timeseries_discovery_prefill(NULL)
     ui_loaded$addCompoundTimeseries <- FALSE
 
     ui_loaded$addDiscData <- FALSE
@@ -1852,6 +1859,7 @@ app_server <- function(input, output, session) {
   }
 
   ui_loaded <- reactiveValues()
+  timeseries_discovery_prefill <- reactiveVal(NULL)
   reset_ui_loaded()
 
   notification_module_choices <- c(
@@ -3412,11 +3420,27 @@ WHERE rolname = current_user;"
         }
       }
     }
+    if (
+      input$navbar == "findTimeseries" &&
+        isTRUE(session$userData$admin_privs$addTimeseries) &&
+        !ui_loaded$findTimeseries
+    ) {
+      output$findTimeseries_ui <- renderUI(findTimeseriesUI("findTimeseries"))
+      ui_loaded$findTimeseries <- TRUE
+      findTimeseries("findTimeseries", on_select = function(candidate) {
+        timeseries_discovery_prefill(candidate)
+        bslib::nav_select("navbar", "addTimeseries", session = session)
+      })
+    }
     if (input$navbar == "addTimeseries") {
       if (!ui_loaded$addTimeseries) {
         output$addTimeseries_ui <- renderUI(addTimeseriesUI("addTimeseries"))
         ui_loaded$addTimeseries <- TRUE
-        addTimeseries("addTimeseries", language = languageSelection) # Call the server
+        addTimeseries(
+          "addTimeseries",
+          language = languageSelection,
+          discovery_prefill = timeseries_discovery_prefill
+        )
         if (!is.null(moduleOutputs$addContData)) {
           moduleOutputs$addContData$change_tab <- NULL
         }
