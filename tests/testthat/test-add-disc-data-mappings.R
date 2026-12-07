@@ -150,13 +150,14 @@ test_that("missing workbook defaults remain empty in parsed preview rows", {
   expect_false(is.na(rows$datetime))
 })
 
-test_that("unmapped parameter choices start with an explicit blank", {
+test_that("parameter choices retain the blank option and show CAS numbers when available", {
   env <- add_disc_data_mapping_environment()
   parameters <- data.frame(
-    parameter_id = c(654L, 10L),
-    param_name = c("(r)-dichlorprop", "aluminum"),
-    unit_liquid = c("mg/l", "mg/l"),
-    unit_solid = c("mg/kg", "mg/kg"),
+    parameter_id = c(654L, 10L, 11L, 12L),
+    param_name = c("benzene", "aluminum", "conductivity", "acetone"),
+    cas_number = c("71-43-2", NA_character_, "  ", " 67-64-1 "),
+    unit_liquid = c("mg/l", "mg/l", NA_character_, NA_character_),
+    unit_solid = c("mg/kg", "mg/kg", NA_character_, NA_character_),
     unit_gas = NA_character_
   )
   matrix_states <- data.frame(
@@ -166,9 +167,16 @@ test_that("unmapped parameter choices start with an explicit blank", {
 
   choices <- env$addDiscData_parameter_choices(parameters)
 
-  expect_identical(unname(choices[[1]]), "")
-  expect_identical(names(choices)[[1]], "Select AquaCache parameter")
-  expect_match(names(choices)[[2]], "Liquid: mg/l", fixed = TRUE)
+  expect_identical(
+    choices,
+    c(
+      "Select AquaCache parameter" = "",
+      "benzene (CAS 71-43-2) [Liquid: mg/l; Solid: mg/kg]" = "654",
+      "aluminum [Liquid: mg/l; Solid: mg/kg]" = "10",
+      "conductivity" = "11",
+      "acetone (CAS 67-64-1)" = "12"
+    )
+  )
   expect_identical(
     env$addDiscData_target_unit(
       parameters,

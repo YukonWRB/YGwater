@@ -45,21 +45,10 @@ findTimeseries <- function(id, on_select) {
       session$userData$AquaCache,
       "SELECT location_id, name FROM public.locations ORDER BY name, location_id"
     )
-    capabilities <- tryCatch(
-      {
-        sources <- getExportedValue(
-          "AquaCache",
-          "getTimeseriesDiscoverySources"
-        )
-        sources(session$userData$AquaCache)
-      },
-      error = function(e) NULL
+    capabilities <- AquaCache::getTimeseriesDiscoverySources(
+      session$userData$AquaCache
     )
-    source_labels <- if (is.null(capabilities)) {
-      character()
-    } else {
-      stats::setNames(capabilities$label, capabilities$source_fx)
-    }
+    source_labels <- stats::setNames(capabilities$label, capabilities$source_fx)
     credential_fields <- stats::setNames(
       lapply(seq_len(NROW(capabilities)), function(i) {
         source_adapter_credential_arguments(capabilities[i, ])
@@ -143,7 +132,6 @@ findTimeseries <- function(id, on_select) {
         {
           tryCatch(
             {
-              discover <- getExportedValue("AquaCache", "discoverTimeseries")
               con <- AquaCache::AquaConnect(
                 name = request$config$dbName,
                 host = request$config$dbHost,
@@ -157,11 +145,11 @@ findTimeseries <- function(id, on_select) {
               DBI::dbExecute(con, "SET default_transaction_read_only = on")
               args <- request$args
               args$con <- con
-              list(value = do.call(discover, args))
+              list(value = do.call(AquaCache::discoverTimeseries, args))
             },
             error = function(e) {
               list(
-                error = "Timeseries discovery failed. Check the AquaCache connection and installed package version."
+                error = "Timeseries discovery failed. Check the AquaCache connection and try again."
               )
             }
           )
@@ -245,12 +233,6 @@ findTimeseries <- function(id, on_select) {
       bindEvent(task$result())
 
     output$checks <- renderUI({
-      if (is.null(capabilities)) {
-        return(tags$p(
-          class = "alert alert-warning mt-3",
-          "Timeseries discovery requires the discovery functions in the AquaCache package."
-        ))
-      }
       if (!NROW(capabilities)) {
         return(tags$p(
           class = "alert alert-info mt-3",

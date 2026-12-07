@@ -216,6 +216,7 @@ list(
     sample_comment = "Lab_Comments",
     analysis_datetime = "Analysed_Date",
     match_columns = c(
+      "OriginalChemName",
       "Matrix_Type",
       "Sample_Type",
       "Total_or_Filtered",

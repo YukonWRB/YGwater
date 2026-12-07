@@ -123,3 +123,77 @@ test_that("selecting one sample records other samples as explicit omissions", {
   expect_equal(nrow(env$addDiscData_upload_plan(rows, character())$df), 0)
   expect_equal(nrow(env$addDiscData_upload_plan(rows, "missing")$df), 0)
 })
+
+test_that("result identity conflicts identify the matching preview row or database result", {
+  env <- partial_upload_environment()
+  env$addDiscData_mapping_snapshot <- function(...) list()
+  worker <- YGwater:::mirai_worker_environment(
+    "addDiscData_run_upload", source_env = env
+  )
+  rows <- env$addDiscData_empty_table()[rep(NA_integer_, 2L), ]
+  rows$sample_key <- "file-sample"
+  rows$source_sample_id <- "LAB-1"
+  rows$existing_sample_id <- 19L
+  rows$existing_sample_version <- "current"
+  rows$media_id <- 1L
+  rows$source_code <- "BV"
+  rows$source_row_number <- c(171L, 172L)
+  rows$source_parameter_name <- c("low molecular weight PAH", "total PAH")
+  rows$source_parameter_code <- c("PAH_LIGHT", "TOTALPAH")
+  rows$parameter_id <- 570L
+  request <- list(
+    df = rows,
+    profile = data.frame(import_profile_id = 1L),
+    mapping_snapshot = list(),
+    sample_preview_rows = c(3L, 3L),
+    result_preview_rows = c(139L, 140L),
+    result_parameter_names = rep("polycyclic aromatic hydrocarbons", 2L)
+  )
+  local_mocked_bindings(AquaConnect = function(...) "db", .package = "YGwater")
+  local_mocked_bindings(createImportRun = function(...) 42L, .package = "AquaCache")
+  commands <- character()
+  attempts <- 0L
+  existing <- FALSE
+  local_mocked_bindings(
+    dbListFields = function(...) character(),
+    dbDisconnect = function(...) NULL,
+    dbExecute = function(conn, statement, ...) {
+      commands <<- c(commands, statement)
+      0L
+    },
+    dbGetQuery = function(conn, statement, params = NULL) {
+      if (grepl("FROM discrete.import_sources", statement, fixed = TRUE)) {
+        return(data.frame(import_source_id = 1L, source_code = "BV"))
+      }
+      if (grepl("FROM discrete.samples WHERE", statement, fixed = TRUE)) {
+        return(data.frame(sample_id = 19L, media_id = 1L, sample_version = "current"))
+      }
+      if (grepl("INSERT INTO discrete.results", statement, fixed = TRUE)) {
+        attempts <<- attempts + 1L
+        if (attempts == 1L && !existing) return(data.frame(result_id = 21L))
+        stop('duplicate key value violates unique constraint "results_analytical_identity"')
+      }
+      if (grepl("SELECT result_id FROM discrete.results", statement, fixed = TRUE)) {
+        expect_identical(params[1:2], list(19L, 570L))
+        expect_identical(tail(commands, 1L), "ROLLBACK")
+        return(data.frame(result_id = 21L))
+      }
+      stop("Unexpected query")
+    },
+    .package = "DBI"
+  )
+
+  staged <- worker$addDiscData_run_upload(request)
+  expect_false(staged$ok)
+  expect_match(staged$message, "sample LAB-1 (sample row 3), result row 140, source file row 172", fixed = TRUE)
+  expect_match(staged$message, "source analyte 'total PAH' [TOTALPAH]", fixed = TRUE)
+  expect_match(staged$message, "result row 139, source file row 171, source analyte 'low molecular weight PAH' [PAH_LIGHT] in this upload", fixed = TRUE)
+  expect_match(staged$message, "polycyclic aromatic hydrocarbons", fixed = TRUE)
+  expect_match(staged$message, "Nothing was uploaded", fixed = TRUE)
+
+  existing <- TRUE
+  persisted <- worker$addDiscData_run_upload(request)
+  expect_false(persisted$ok)
+  expect_match(persisted$message, "AquaCache result 21 on sample 19", fixed = TRUE)
+  expect_identical(commands, rep(c("BEGIN", "ROLLBACK"), 2L))
+})
