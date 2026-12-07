@@ -119,3 +119,19 @@ test_that("refreshing mappings preserves only meaningful edits and added rows", 
     )
   )
 })
+
+test_that("one-to-one suggestions distinguish duplicates and leave ties for review", {
+  env <- existing_discrete_sample_module()
+  source <- data.frame(
+    sample_key = c("routine", "duplicate", "two routine candidates", "one more routine", "sub-location"),
+    sample_type_id = c(34L, 5L, 34L, 34L, 34L),
+    sub_location_id = c(NA_integer_, NA_integer_, NA_integer_, NA_integer_, NA_integer_)
+  )
+  candidates <- data.frame(
+    sample_key = source$sample_key[c(1, 1, 2, 2, 3, 3, 4, 5)],
+    sample_id = c(10L, 20L, 10L, 20L, 30L, 40L, 40L, 50L),
+    sample_type_id = c(34L, 5L, 34L, 5L, 34L, 34L, 34L, 34L),
+    sub_location_id = c(rep(NA_integer_, 7L), 9L)
+  )
+  expect_identical(env$addDiscData_unambiguous_matches(candidates, source), c(1L, 4L))
+})

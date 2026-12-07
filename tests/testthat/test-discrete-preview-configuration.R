@@ -95,6 +95,8 @@ discrete_preview_server_state <- function(env, path) {
   state$session <- list(userData = list(AquaCache = NULL))
   state$locations <- function() data.frame()
   state$sample_types <- data.frame()
+  state$media <- data.frame(media_id = integer(), media_type = character())
+  state$sample_link_originals <- function(...) invisible(NULL)
   state$mapping_revision <- local({
     value <- 0L
     function(new_value) {
@@ -438,6 +440,86 @@ test_that("mapping-save refreshes carry the snapshot used by the worker", {
   expect_false(changed$ok)
   expect_true(changed$saved)
   expect_match(changed$message, "changed while preparing")
+})
+
+test_that("saving an SLT location mapping refreshes both the preview and unresolved list", {
+  fixture <- discrete_preview_fixture()
+  env <- fixture$env
+  path <- tempfile()
+  writeLines("preview fixture", path)
+  on.exit(unlink(path))
+  state <- discrete_preview_server_state(env, path)
+  state$selected_profile <- function() discrete_preview_profile(env)
+  state$input$location_mapping_target <- "101"
+  state$locations <- function() {
+    data.frame(location_id = 101L, name = "Monitoring well", type_suffix = "GW")
+  }
+  state$media <- data.frame(media_id = 2L, media_type = "groundwater")
+  parse <- env$addDiscData_parse_upload
+  env$addDiscData_parse_upload <- function(...) {
+    rows <- parse(...)
+    rows$source_location_name <- "BC-MW12-02"
+    attr(rows, "analyte_exclusions") <- list(preprocessing = list(
+      media_by_location_suffix = c(GW = "groundwater")
+    ))
+    rows
+  }
+  env$addDiscData_location_match <- function(rows, locations, mappings, ...) {
+    rows$location_id <- mappings$location_id[match(
+      rows$source_location_name,
+      mappings$source_location_code
+    )]
+    rows
+  }
+  saved <- data.frame(source_location_code = character(), location_id = integer())
+  local_mocked_bindings(AquaConnect = function(...) "mock connection", .package = "YGwater")
+  local_mocked_bindings(
+    dbWithTransaction = function(conn, code, ...) force(code),
+    dbDisconnect = function(...) TRUE,
+    .package = "DBI"
+  )
+  local_mocked_bindings(
+    upsertImportLocationMappings = function(..., mappings) saved <<- mappings,
+    getImportLocationMappings = function(...) saved,
+    .package = "AquaCache"
+  )
+  state$data$preview_base <- env$addDiscData_parse_upload(path, state$selected_profile())
+  state$data$df <- state$data$preview_base
+  state$data$df$result <- 43
+  state$selected_location_mapping <- function() state$data$df
+  state$location_mapping_save_task <- list(
+    invoke = function(request) {
+      state$result <- env$addDiscData_run_mapping_save(request)
+      state$apply_mapping_save_result(state$result)
+    }
+  )
+  statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
+  dispatch <- Filter(function(x) {
+    is.call(x) && identical(x[[1]], quote(observeEvent)) &&
+      identical(x[[2]], quote(input$save_location_mapping))
+  }, statements)[[1]][[3]]
+  location_rows <- Filter(function(x) {
+    is.call(x) && identical(x[[1]], quote(`<-`)) &&
+      identical(x[[2]], quote(location_mapping_rows))
+  }, statements)[[1]][[3]][[2]]
+  expect_identical(eval(location_rows, state)$source_location_name, "BC-MW12-02")
+
+  eval(dispatch, state)
+
+  expect_identical(saved$location_id, 101L)
+  expect_true(state$result$ok, info = state$result$message)
+  expect_false(state$data$preview_is_stale)
+  expect_identical(state$data$df$location_id, 101L)
+  expect_identical(state$data$df$media_id, 2L)
+  expect_identical(state$data$df$result, 43)
+  expect_equal(nrow(eval(location_rows, state)), 0L)
+
+  request <- state$result$request
+  request$media <- NULL
+  without_media <- env$addDiscData_run_mapping_save(request)
+  expect_true(without_media$ok)
+  expect_identical(without_media$parsed$location_id, 101L)
+  expect_identical(without_media$parsed$media_id, NA_integer_)
 })
 
 test_that("late mapping-save results are rejected instead of receiving a new snapshot", {

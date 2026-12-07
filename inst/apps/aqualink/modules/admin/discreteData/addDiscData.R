@@ -30,6 +30,7 @@ addDiscData_empty_table <- function() {
     commissioning_org_id = integer(),
     sampling_org_id = integer(),
     sample_note = character(),
+    source_sample_type = character(),
     owner = integer(),
     contributor = integer(),
     sample_no_source_update = logical(),
@@ -117,41 +118,134 @@ addDiscData_empty_profiles <- function() {
 # Apply an explicitly selected database sample to staged result rows. Source
 # identifiers and result values remain as supplied by the workbook; collection
 # metadata comes from the selected sample and is never written back on upload.
+addDiscData_linked_sample_fields <- c(
+  "location_id",
+  "sub_location_id",
+  "datetime",
+  "target_datetime",
+  "depth_height_m",
+  "media_id",
+  "collection_method_id",
+  "sample_type_id",
+  "sample_volume_ml",
+  "purge_volume_l",
+  "purge_time_min",
+  "flow_rate_l_min",
+  "wave_height_m",
+  "sample_grade_type_id",
+  "sample_approval_type_id",
+  "owner",
+  "contributor",
+  "commissioning_org_id",
+  "sampling_org_id",
+  "sample_note",
+  "sample_no_source_update"
+)
+
 addDiscData_use_existing_sample <- function(rows, sample_key, target) {
-  stopifnot(nrow(target) == 1L)
+  stopifnot(nrow(target) == length(sample_key), !anyDuplicated(sample_key))
+  destination <- match(rows$sample_key, sample_key)
+  ix <- which(!is.na(destination))
   out <- data.table::copy(rows)
-  ix <- which(out$sample_key == sample_key)
-  fields <- c(
-    "location_id",
-    "sub_location_id",
-    "datetime",
-    "target_datetime",
-    "depth_height_m",
-    "media_id",
-    "collection_method_id",
-    "sample_type_id",
-    "sample_volume_ml",
-    "purge_volume_l",
-    "purge_time_min",
-    "flow_rate_l_min",
-    "wave_height_m",
-    "sample_grade_type_id",
-    "sample_approval_type_id",
-    "owner",
-    "contributor",
-    "commissioning_org_id",
-    "sampling_org_id",
-    "sample_note",
-    "sample_no_source_update"
-  )
-  for (field in fields) {
-    out[[field]][ix] <- target[[field]][[1]]
+  for (field in addDiscData_linked_sample_fields) {
+    out[[field]][ix] <- target[[field]][destination[ix]]
   }
   out$sample_group_id[ix] <- NA_integer_
-  out$existing_sample_id[ix] <- as.integer(target$sample_id[[1]])
-  out$existing_sample_version[ix] <- as.character(target$sample_version[[1]])
+  out$existing_sample_id[ix] <- as.integer(target$sample_id[destination[ix]])
+  out$existing_sample_version[
+    ix
+  ] <- as.character(target$sample_version[destination[ix]])
   out$location_mapping_status[ix] <- "existing AquaCache sample"
   out
+}
+
+addDiscData_find_sample_matches <- function(
+  con,
+  samples,
+  hours = 12,
+  field_visit_id = NA_integer_
+) {
+  incoming <- samples[, c(
+    "sample_key",
+    "location_id",
+    "sub_location_id",
+    "media_id"
+  )]
+  incoming$datetime <- format(
+    samples$datetime,
+    "%Y-%m-%dT%H:%M:%OS6Z",
+    tz = "UTC"
+  )
+  DBI::dbGetQuery(
+    con,
+    "SELECT i.sample_key, s.sample_id, s.datetime, s.external_sample_id, mt.media_type,
+            s.sub_location_id, s.depth_height_m, s.sample_type_id, st.sample_type,
+            COALESCE(s.modified, s.created)::text AS sample_version,
+            extract(epoch FROM s.datetime - i.datetime)::double precision / 3600 AS hours_apart,
+            EXISTS (SELECT 1 FROM discrete.results r JOIN discrete.result_types rt
+                    USING (result_type_id) WHERE r.sample_id = s.sample_id
+                    AND rt.result_type = 'field') AS has_field_results,
+            EXISTS (SELECT 1 FROM discrete.results r JOIN discrete.result_types rt
+                    USING (result_type_id) WHERE r.sample_id = s.sample_id
+                    AND rt.result_type = 'lab') AS has_lab_results
+       FROM jsonb_to_recordset($1::jsonb) AS i(
+              sample_key text, location_id integer, sub_location_id integer,
+              media_id integer, datetime timestamptz)
+       JOIN discrete.samples s ON s.location_id = i.location_id
+          AND (i.media_id IS NULL OR s.media_id = i.media_id)
+          AND s.datetime BETWEEN i.datetime - make_interval(hours => $2::integer)
+                             AND i.datetime + make_interval(hours => $2::integer)
+          AND (i.sub_location_id IS NULL OR s.sub_location_id = i.sub_location_id)
+          AND ($3::integer IS NULL OR s.field_visit_id = $3)
+       JOIN discrete.sample_types st USING (sample_type_id)
+       JOIN public.media_types mt ON mt.media_id = s.media_id
+       ORDER BY i.sample_key, abs(extract(epoch FROM s.datetime - i.datetime)), s.sample_id",
+    params = list(
+      jsonlite::toJSON(incoming, dataframe = "rows", na = "null"),
+      hours,
+      field_visit_id
+    )
+  )
+}
+
+# A suggestion requires one candidate of the same sample type and a compatible
+# sub-location, with no other source row able to claim that candidate.
+addDiscData_unambiguous_matches <- function(candidates, samples) {
+  i <- match(candidates$sample_key, samples$sample_key)
+  same_type <- which(candidates$sample_type_id == samples$sample_type_id[i])
+  by_source <- candidates$sample_key[same_type]
+  by_target <- candidates$sample_id[same_type]
+  unambiguous <- same_type[
+    !(duplicated(by_source) |
+      duplicated(by_source, fromLast = TRUE) |
+      duplicated(by_target) |
+      duplicated(by_target, fromLast = TRUE))
+  ]
+  sub_location <- samples$sub_location_id[i[unambiguous]]
+  candidate_sub_location <- candidates$sub_location_id[unambiguous]
+  compatible_sub_location <-
+    (is.na(sub_location) & is.na(candidate_sub_location)) |
+    (!is.na(sub_location) &
+      !is.na(candidate_sub_location) &
+      sub_location == candidate_sub_location)
+  unambiguous[compatible_sub_location]
+}
+
+addDiscData_sample_targets <- function(con, sample_ids) {
+  DBI::dbGetQuery(
+    con,
+    "SELECT s.*, s.grade_type_id AS sample_grade_type_id,
+            s.approval_type_id AS sample_approval_type_id,
+            s.note AS sample_note, s.no_source_update AS sample_no_source_update,
+            COALESCE(s.modified,s.created)::text AS sample_version,
+            array_to_json(s.share_with)::text AS share_json
+       FROM discrete.samples s WHERE sample_id = ANY($1::integer[])",
+    params = list(paste0(
+      "{",
+      paste(as.integer(sample_ids), collapse = ","),
+      "}"
+    ))
+  )
 }
 
 addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
@@ -1328,6 +1422,7 @@ addDiscData_common_rows <- function(
     stringsAsFactors = FALSE
   )
   out$source_code <- source_code
+  out$source_sample_type <- rep(NA_character_, nrow(out))
   out$existing_sample_id <- rep(NA_integer_, nrow(out))
   out$existing_sample_version <- rep(NA_character_, nrow(out))
   out$source_row_number <- source_row_number
@@ -1420,7 +1515,9 @@ addDiscData_excel_sheet <- function(path, profile) {
     stop(
       "Import profile worksheet '",
       sheet_name,
-      "' was not found in the workbook.",
+      "' was not found in the workbook. Available worksheets: ",
+      paste(sheets, collapse = ", "),
+      ".",
       call. = FALSE
     )
   }
@@ -2286,10 +2383,28 @@ addDiscData_parse_upload <- function(
       negative_values_are_mdl,
       negative_mdl_exclusions
     )
+    if (!is.null(adapter$sample_type_column) && nrow(out)) {
+      out$source_sample_type <- prepared$rows[[adapter$sample_type_column]][
+        match(out$source_row_number, prepared$source_row_number)
+      ]
+    }
+    if (isTRUE(adapter$require_sample_time) && nrow(out)) {
+      source_time <- addDiscData_col(
+        prepared$rows,
+        profile$column_map[[1]]$sample_time
+      )
+      missing_time <- !addDiscData_present(source_time)
+      out$datetime[
+        out$source_row_number %in% prepared$source_row_number[missing_time]
+      ] <- NA
+    }
     preprocessing <- list(
       id = adapter$id,
       version = adapter$version,
-      omitted = prepared$omitted
+      omitted = prepared$omitted,
+      omitted_samples = prepared$omitted_samples,
+      worksheet = prepared$worksheet,
+      media_by_location_suffix = adapter$media_by_location_suffix
     )
   }
   exclusions <- addDiscData_profile_value(
@@ -2338,13 +2453,29 @@ addDiscData_parse_upload <- function(
 
 addDiscData_preprocessor_omissions <- function(report) {
   omitted <- report$preprocessing$omitted
-  if (length(omitted)) {
-    tags$p(sprintf(
-      "%s result rows are outside this preprocessor's import scope and remain in the original file (%s).",
-      sum(omitted),
-      paste(sprintf("%s (%s)", names(omitted), omitted), collapse = ", ")
-    ))
-  }
+  omitted_samples <- report$preprocessing$omitted_samples
+  omitted_samples <- omitted_samples[omitted_samples > 0L]
+  tagList(
+    if (length(report$preprocessing$worksheet)) {
+      tags$p(paste("Worksheet read:", report$preprocessing$worksheet))
+    },
+    if (length(omitted)) {
+      tags$p(sprintf(
+        "%s result rows are outside this preprocessor's import scope and remain in the original file (%s).",
+        sum(omitted),
+        paste(sprintf("%s (%s)", names(omitted), omitted), collapse = ", ")
+      ))
+    },
+    if (length(omitted_samples)) {
+      tags$p(sprintf(
+        "Workbook sample rows skipped: %s.",
+        paste(
+          sprintf("%s %s", omitted_samples, names(omitted_samples)),
+          collapse = ", "
+        )
+      ))
+    }
+  )
 }
 
 addDiscData_clean_location_text <- function(x) {
@@ -2408,14 +2539,44 @@ addDiscData_blank_sample_kind <- function(source_location_name) {
   kind
 }
 
-addDiscData_apply_blank_sample_types <- function(rows, sample_types) {
+addDiscData_apply_blank_sample_types <- function(
+  rows,
+  sample_types,
+  apply_source_types = FALSE
+) {
   if (!nrow(rows)) {
     return(rows)
   }
   if (!"sample_type_id" %in% names(rows)) {
     rows$sample_type_id <- NA_integer_
   }
+  if (apply_source_types && "source_sample_type" %in% names(rows)) {
+    typed <- which(addDiscData_present(rows$source_sample_type))
+    type_index <- match(
+      tolower(rows$source_sample_type[typed]),
+      tolower(trimws(sample_types$sample_type))
+    )
+    if (anyNA(type_index)) {
+      stop(
+        "AquaCache is missing these workbook sample types: ",
+        paste(
+          unique(rows$source_sample_type[typed][is.na(type_index)]),
+          collapse = ", "
+        ),
+        ".",
+        call. = FALSE
+      )
+    }
+    rows$sample_type_id[typed] <- as.integer(sample_types$sample_type_id[
+      type_index
+    ])
+  }
   kind <- addDiscData_blank_sample_kind(rows$source_location_name)
+  current_type <- tolower(sample_types$sample_type[
+    match(rows$sample_type_id, sample_types$sample_type_id)
+  ])
+  kind[current_type %in% "qc-sample-field blank"] <- "field"
+  kind[current_type %in% "qc-sample-trip blank"] <- "trip"
   for (blank_kind in c("field", "trip")) {
     selected <- which(!is.na(kind) & kind == blank_kind)
     if (!length(selected)) {
@@ -2441,6 +2602,35 @@ addDiscData_apply_blank_sample_types <- function(rows, sample_types) {
     rows$sub_location_id[selected] <- NA_integer_
     rows$location_mapping_status[selected] <-
       "blank sample; location not required"
+  }
+  rows
+}
+
+addDiscData_apply_workbook_sample_metadata <- function(
+  rows,
+  sample_types,
+  locations,
+  media,
+  preprocessing
+) {
+  rows <- addDiscData_apply_blank_sample_types(
+    rows,
+    sample_types,
+    apply_source_types = TRUE
+  )
+  by_suffix <- preprocessing$media_by_location_suffix
+  if (
+    length(by_suffix) &&
+      length(media$media_id) &&
+      "type_suffix" %in% names(locations)
+  ) {
+    missing <- which(is.na(rows$media_id) & !is.na(rows$location_id))
+    suffix <- locations$type_suffix[match(
+      rows$location_id[missing],
+      locations$location_id
+    )]
+    media_index <- match(unname(by_suffix[suffix]), media$media_type)
+    rows$media_id[missing] <- media$media_id[media_index]
   }
   rows
 }
@@ -3259,9 +3449,12 @@ addDiscData_run_mapping_save <- function(request) {
           location_mappings,
           project_id = request$location_project_id
         )
-        parsed <- addDiscData_apply_blank_sample_types(
+        parsed <- addDiscData_apply_workbook_sample_metadata(
           parsed,
-          request$sample_types
+          request$sample_types,
+          request$locations,
+          request$media,
+          exclusion_report$preprocessing
         )
         parsed <- addDiscData_apply_mappings(
           parsed,
@@ -3567,6 +3760,177 @@ addDiscData_preview_configuration <- function(con, profile, options = list()) {
   list(profile = current_profile, snapshot = snapshot)
 }
 
+addDiscData_result_params <- function(df, j, sample_id, import_run_id) {
+  list(
+    sample_id = sample_id,
+    result_type_id = as.integer(df$result_type_id[[j]]),
+    parameter_id = as.integer(df$parameter_id[[j]]),
+    protocol_method_id = addDiscData_int(df$protocol_method_id[[j]]),
+    sample_fraction_id = addDiscData_int(df$sample_fraction_id[[j]]),
+    result = addDiscData_num(df$result[[j]]),
+    result_condition_id = addDiscData_int(df$result_condition_id[[j]]),
+    result_condition_value = addDiscData_num(df$result_condition_value[[j]]),
+    result_value_type_id = addDiscData_int(df$result_value_type_id[[j]]),
+    reporting_basis_id = addDiscData_int(df$reporting_basis_id[[j]]),
+    lab_id = addDiscData_int(df$lab_id[[j]]),
+    analysis_datetime = if (is.na(df$analysis_datetime[[j]])) {
+      as.POSIXct(NA)
+    } else {
+      as.POSIXct(df$analysis_datetime[[j]], tz = "UTC")
+    },
+    lab_report_no = addDiscData_optional_text(df$lab_report_no[[j]]),
+    lab_sample_no = addDiscData_optional_text(df$lab_sample_no[[j]]),
+    grade_type_id = addDiscData_int(df$grade_type_id[[j]]),
+    approval_type_id = addDiscData_int(df$approval_type_id[[j]]),
+    matrix_state_id = as.integer(df$matrix_state_id[[j]]),
+    no_source_update = isTRUE(df$result_no_source_update[[j]]),
+    note = df$note[[j]],
+    result_speciation_id = addDiscData_int(df$result_speciation_id[[j]]),
+    result_target_id = addDiscData_int(df$result_target_id[[j]]),
+    endpoint_mode = addDiscData_optional_text(df$endpoint_mode[[j]]),
+    endpoint_ph = addDiscData_num(df$endpoint_ph[[j]]),
+    analysis_conditions = AquaCache::normalizeAnalysisConditions(
+      df$analysis_conditions[[j]]
+    ),
+    import_run_id = addDiscData_int(import_run_id)
+  )
+}
+
+addDiscData_result_conflict_message <- function(
+  request,
+  row,
+  sample_lookup,
+  result_params,
+  con
+) {
+  df <- request$df
+  identity_columns <- c(
+    "sample_id",
+    "parameter_id",
+    "result_type_id",
+    "matrix_state_id",
+    "sample_fraction_id",
+    "result_value_type_id",
+    "reporting_basis_id",
+    "result_speciation_id",
+    "result_target_id",
+    "endpoint_mode",
+    "endpoint_ph",
+    "analysis_conditions",
+    "protocol_method_id",
+    "lab_id",
+    "analysis_datetime"
+  )
+  identity <- result_params[identity_columns]
+  previous <- seq_len(row - 1L)
+  matching_keys <- names(sample_lookup)[
+    unlist(sample_lookup) == identity$sample_id
+  ]
+  candidates <- previous[
+    df$sample_key[previous] %in%
+      matching_keys &
+      df$parameter_id[previous] %in% identity$parameter_id
+  ]
+  # Recheck earlier preview rows after rollback. Their result IDs never committed.
+  matching_rows <- candidates[vapply(
+    candidates,
+    function(index) {
+      candidate <- addDiscData_result_params(
+        df,
+        index,
+        identity$sample_id,
+        NULL
+      )
+      identical(candidate[identity_columns], identity)
+    },
+    logical(1)
+  )]
+  matching_row <- addDiscData_first(matching_rows, NA_integer_)
+  matching_result_id <- NA_integer_
+  if (is.na(matching_row) && !is.na(df$existing_sample_id[[row]])) {
+    # The caller may be unable to read the other result under database privileges.
+    counterpart <- tryCatch(
+      DBI::dbGetQuery(
+        con,
+        "SELECT result_id FROM discrete.results
+         WHERE sample_id = $1 AND parameter_id = $2
+           AND ROW(result_type_id, matrix_state_id, sample_fraction_id,
+                   result_value_type_id, reporting_basis_id, result_speciation_id,
+                   result_target_id, endpoint_mode, endpoint_ph, analysis_conditions_key,
+                   protocol_method_id, lab_id, analysis_datetime)
+               IS NOT DISTINCT FROM
+               ROW($3::integer, $4::integer, $5::integer, $6::integer, $7::integer,
+                   $8::integer, $9::integer, $10::text, $11::numeric,
+                   discrete.analysis_conditions_key($12::jsonb), $13::integer,
+                   $14::integer, $15::timestamptz)",
+        params = unname(identity)
+      )$result_id,
+      error = function(e) NA_integer_
+    )
+    matching_result_id <- addDiscData_first(counterpart, NA_integer_)
+  }
+  describe <- function(index) {
+    sample_row <- request$sample_preview_rows[index]
+    result_row <- request$result_preview_rows[index]
+    sample <- df$source_sample_id[[index]]
+    source_row <- df$source_row_number[[index]]
+    analyte <- df$source_parameter_name[[index]]
+    code <- df$source_parameter_code[[index]]
+    paste0(
+      if (addDiscData_present(sample)) {
+        sprintf("sample %s", sample)
+      } else {
+        "sample"
+      },
+      if (length(sample_row) && !is.na(sample_row)) {
+        sprintf(" (sample row %s)", sample_row)
+      },
+      if (length(result_row) && !is.na(result_row)) {
+        sprintf(", result row %s", result_row)
+      },
+      if (!is.na(source_row)) sprintf(", source file row %s", source_row),
+      if (addDiscData_present(analyte)) {
+        sprintf(", source analyte '%s'", analyte)
+      },
+      if (addDiscData_present(code) && !identical(code, analyte)) {
+        sprintf(
+          if (addDiscData_present(analyte)) " [%s]" else ", source analyte %s",
+          code
+        )
+      }
+    )
+  }
+  parameter <- addDiscData_first(request$result_parameter_names[row])
+  if (!addDiscData_present(parameter)) {
+    parameter <- sprintf("ID %s", df$parameter_id[[row]])
+  }
+  conflict <- if (!is.na(matching_row)) {
+    paste0(describe(matching_row), " in this upload")
+  } else if (!is.na(matching_result_id)) {
+    sprintf(
+      "AquaCache result %s on sample %s",
+      matching_result_id,
+      df$existing_sample_id[[row]]
+    )
+  } else if (!is.na(df$existing_sample_id[[row]])) {
+    sprintf(
+      "another result on AquaCache sample %s",
+      df$existing_sample_id[[row]]
+    )
+  } else {
+    "another result for this sample in the upload"
+  }
+  paste0(
+    "The result for ",
+    describe(row),
+    " conflicts with ",
+    conflict,
+    ". Both use the same AquaCache parameter (",
+    parameter,
+    ") and analytical details. Nothing was uploaded. Review the parameter and analysis details in the preview."
+  )
+}
+
 addDiscData_run_upload <- function(request) {
   if (
     !is.null(request$upload_coverage) &&
@@ -3593,6 +3957,7 @@ addDiscData_run_upload <- function(request) {
   on.exit(DBI::dbDisconnect(con), add = TRUE)
 
   active <- FALSE
+  inserting_result <- FALSE
   tryCatch(
     {
       DBI::dbExecute(con, "BEGIN")
@@ -4030,7 +4395,13 @@ addDiscData_run_upload <- function(request) {
       }
 
       for (j in seq_len(nrow(df))) {
-        sid <- sample_lookup[[df$sample_key[[j]]]]
+        result_params <- addDiscData_result_params(
+          df,
+          j,
+          sample_lookup[[df$sample_key[[j]]]],
+          import_run_id
+        )
+        inserting_result <- TRUE
         DBI::dbGetQuery(
           con,
           "INSERT INTO discrete.results (
@@ -4058,50 +4429,9 @@ addDiscData_run_upload <- function(request) {
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
              $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::jsonb, $25
            ) RETURNING result_id",
-          params = list(
-            sid,
-            as.integer(df$result_type_id[[j]]),
-            as.integer(df$parameter_id[[j]]),
-            addDiscData_int(df$protocol_method_id[[j]]),
-            addDiscData_int(df$sample_fraction_id[[j]]),
-            addDiscData_num(df$result[[j]]),
-            addDiscData_int(df$result_condition_id[[j]]),
-            addDiscData_num(df$result_condition_value[[j]]),
-            addDiscData_int(df$result_value_type_id[[j]]),
-            addDiscData_int(df$reporting_basis_id[[j]]),
-            addDiscData_int(df$lab_id[[j]]),
-            if (is.na(df$analysis_datetime[[j]])) {
-              as.POSIXct(NA)
-            } else {
-              as.POSIXct(df$analysis_datetime[[j]], tz = "UTC")
-            },
-            if (addDiscData_present(df$lab_report_no[[j]])) {
-              as.character(df$lab_report_no[[j]])
-            } else {
-              NA_character_
-            },
-            if (addDiscData_present(df$lab_sample_no[[j]])) {
-              as.character(df$lab_sample_no[[j]])
-            } else {
-              NA_character_
-            },
-            addDiscData_int(df$grade_type_id[[j]]),
-            addDiscData_int(df$approval_type_id[[j]]),
-            as.integer(df$matrix_state_id[[j]]),
-            isTRUE(df$result_no_source_update[[j]]),
-            df$note[[j]],
-            addDiscData_int(df$result_speciation_id[[j]]),
-            addDiscData_int(df$result_target_id[[j]]),
-            addDiscData_optional_text(df$endpoint_mode[[j]]),
-            addDiscData_num(df$endpoint_ph[[j]]),
-            AquaCache::normalizeAnalysisConditions(df$analysis_conditions[[j]]),
-            if (is.null(import_run_id)) {
-              NA_integer_
-            } else {
-              as.integer(import_run_id)
-            }
-          )
+          params = unname(result_params)
         )
+        inserting_result <- FALSE
         inserted_results <- inserted_results + 1L
       }
 
@@ -4201,8 +4531,17 @@ addDiscData_run_upload <- function(request) {
         try(DBI::dbExecute(con, "ROLLBACK"), silent = TRUE)
       }
       message <- conditionMessage(e)
-      if (grepl("results_analytical_identity", message, fixed = TRUE)) {
-        message <- "A result already exists with the same sample, parameter, laboratory and analytical metadata. Nothing was uploaded. Review the existing results or correct the laboratory and analysis details."
+      if (
+        inserting_result &&
+          grepl('"results_analytical_identity"', message, fixed = TRUE)
+      ) {
+        message <- addDiscData_result_conflict_message(
+          request,
+          j,
+          sample_lookup,
+          result_params,
+          con
+        )
       }
       list(ok = FALSE, message = message)
     }
@@ -4240,6 +4579,17 @@ addDiscData_target_unit <- function(
 }
 
 addDiscData_parameter_choices <- function(parameters) {
+  parameter_names <- as.character(parameters$param_name)
+  if ("cas_number" %in% names(parameters)) {
+    cas <- trimws(parameters$cas_number)
+    has_cas <- addDiscData_present(cas)
+    parameter_names[has_cas] <- paste0(
+      parameter_names[has_cas],
+      " (CAS ",
+      cas[has_cas],
+      ")"
+    )
+  }
   labels <- vapply(
     seq_len(nrow(parameters)),
     function(i) {
@@ -4258,10 +4608,10 @@ addDiscData_parameter_choices <- function(parameters) {
         }
       }
       if (!length(unit_labels)) {
-        return(as.character(parameters$param_name[[i]]))
+        return(parameter_names[[i]])
       }
       paste0(
-        parameters$param_name[[i]],
+        parameter_names[[i]],
         " [",
         paste(unit_labels, collapse = "; "),
         "]"
@@ -4807,7 +5157,11 @@ addDiscDataUI <- function(id) {
           DT::DTOutput(ns("sample_location_summary")),
           tags$div(
             class = "mb-3",
-            actionButton(ns("new_sample"), "New sample")
+            actionButton(ns("new_sample"), "New sample"),
+            actionButton(
+              ns("review_sample_matches"),
+              "Review existing sample matches"
+            )
           ),
           bslib::accordion(
             id = ns("sample_detail_accordion"),
@@ -4970,6 +5324,8 @@ addDiscData <- function(id, language) {
     sample_share_map <- reactiveVal(list())
     existing_sample_candidates <- reactiveVal(data.frame())
     pending_existing_sample <- reactiveVal(NULL)
+    sample_match_review <- reactiveVal(NULL)
+    sample_link_originals <- reactiveVal(list())
     current_manual_sample <- reactiveVal(0L)
     manual_upload_id <- paste0(
       format(Sys.time(), "%Y%m%dT%H%M%OS6", tz = "UTC"),
@@ -5135,10 +5491,15 @@ addDiscData <- function(id, language) {
            'INSERT'
          ) AS can_assign_group"
     )
-    observer_permissions <- tryCatch(
+    lookup_permissions <- tryCatch(
       DBI::dbGetQuery(
         con,
         "SELECT
+           has_table_privilege(
+             current_user,
+             'public.organizations',
+             'INSERT'
+           ) AS can_create_organization,
            has_table_privilege(
              current_user,
              'instruments.observers',
@@ -5152,11 +5513,16 @@ addDiscData <- function(id, language) {
       ),
       error = function(e) {
         data.frame(
+          can_create_organization = FALSE,
           can_create_observer = FALSE,
           can_assign_observers = FALSE
         )
       }
     )
+    can_create_organization <- isTRUE(lookup_permissions$can_create_organization[[
+      1
+    ]])
+    can_create_observer <- isTRUE(lookup_permissions$can_create_observer[[1]])
     if (!check_results$can_insert || !check_samples$can_insert) {
       showModal(modalDialog(
         title = "Insufficient Privileges",
@@ -5172,6 +5538,7 @@ addDiscData <- function(id, language) {
         con,
         "SELECT p.parameter_id,
                 p.param_name,
+                p.cas_number,
                 p.sample_fraction,
                 p.reporting_basis, p.result_speciation, p.result_target, p.endpoint, to_jsonb(p.analysis_conditions_required_keys) AS analysis_conditions_required_keys, p.analysis_conditions_required_keys_by_matrix,
                 ul.unit_name AS unit_liquid,
@@ -5303,9 +5670,11 @@ addDiscData <- function(id, language) {
       out <- DBI::dbGetQuery(
         con,
         "SELECT l.location_id, l.location_code, l.name, l.alias, l.latitude, l.longitude,
+                lt.type_suffix,
                 array_to_json(ARRAY(SELECT lp.project_id FROM public.locations_projects lp
                   WHERE lp.location_id=l.location_id))::text AS project_ids
            FROM public.locations l
+           LEFT JOIN public.location_types lt ON lt.type_id = l.location_type
           ORDER BY l.name, l.location_code"
       )
       out$project_ids <- I(lapply(out$project_ids, jsonlite::fromJSON))
@@ -5377,12 +5746,46 @@ addDiscData <- function(id, language) {
        FROM discrete.sample_types
        ORDER BY sample_type"
     )
-    organizations <- DBI::dbGetQuery(
+    organizations <- reactiveVal(DBI::dbGetQuery(
       con,
       "SELECT organization_id, name
          FROM public.organizations
         ORDER BY name"
+    ))
+    sample_organization_inputs <- c(
+      edit_sample_owner = "Choose a value",
+      edit_sample_contributor = "None",
+      edit_sample_commissioning_org = "None",
+      edit_sample_sampling_org = "None"
     )
+    organization_choices <- function(blank_label = NULL) {
+      rows <- organizations()
+      choices <- stats::setNames(as.character(rows$organization_id), rows$name)
+      if (is.null(blank_label)) {
+        return(choices)
+      }
+      c(stats::setNames("", blank_label), choices)
+    }
+    sample_organization_input <- function(field, label, selected) {
+      selectizeInput(
+        ns(field),
+        label,
+        # Refresh choices in place so new organizations do not reset the editor.
+        choices = isolate(organization_choices(sample_organization_inputs[[
+          field
+        ]])),
+        selected = if (is.na(selected)) "" else as.character(selected),
+        options = list(create = can_create_organization)
+      )
+    }
+    update_sample_organization <- function(field, selected) {
+      updateSelectizeInput(
+        session,
+        field,
+        choices = organization_choices(sample_organization_inputs[[field]]),
+        selected = as.character(selected)
+      )
+    }
     location_types <- DBI::dbGetQuery(
       con,
       "SELECT type_id, type
@@ -6041,7 +6444,13 @@ addDiscData <- function(id, language) {
         location_mappings,
         project_id = location_project_id()
       )
-      parsed <- addDiscData_apply_blank_sample_types(parsed, sample_types)
+      parsed <- addDiscData_apply_workbook_sample_metadata(
+        parsed,
+        sample_types,
+        locations(),
+        media,
+        exclusion_report$preprocessing
+      )
       parsed <- addDiscData_apply_mappings(
         parsed,
         con,
@@ -6066,6 +6475,7 @@ addDiscData <- function(id, language) {
           data$preview_base
         )
       } else {
+        sample_link_originals(list())
         parsed
       }
       data$df <- addDiscData_apply_blank_sample_types(data$df, sample_types)
@@ -6544,6 +6954,7 @@ addDiscData <- function(id, language) {
         sample_qualifier_map(list())
         sample_observer_map(list())
         sample_share_map(list())
+        sample_link_originals(list())
         selected_sample_key(NULL)
         selected_result_index(NULL)
         pending_sample_group(NULL)
@@ -6791,30 +7202,198 @@ addDiscData <- function(id, language) {
       ignoreInit = TRUE
     )
 
-    observeEvent(input$open_create_observer, {
-      showModal(modalDialog(
-        title = "Add new observer",
-        textInput(ns("new_observer_first"), "First name"),
-        textInput(ns("new_observer_last"), "Last name"),
-        textInput(ns("new_observer_org"), "Organization"),
-        footer = tagList(
-          modalButton("Cancel"),
-          actionButton(ns("save_new_observer"), "Add observer")
-        ),
-        easyClose = TRUE
-      ))
+    pending_organization <- reactiveVal(NULL)
+    lapply(names(sample_organization_inputs), function(field) {
+      observeEvent(
+        input[[field]],
+        {
+          rows <- organizations()
+          resolved <- resolve_selectize_lookup_values(
+            input[[field]],
+            rows$organization_id,
+            rows$name
+          )
+          if (!length(resolved$new_values) || !can_create_organization) {
+            if (resolved$used_label_match || length(resolved$new_values)) {
+              update_sample_organization(field, resolved$existing_selection)
+            }
+            return()
+          }
+          pending_organization(list(
+            field = field,
+            selected = resolved$existing_selection
+          ))
+          showModal(modalDialog(
+            title = "Add new organization",
+            textInput(
+              ns("new_org_name"),
+              "Organization name",
+              resolved$last_new_value
+            ),
+            textInput(
+              ns("new_org_name_fr"),
+              "Organization name (French, optional)"
+            ),
+            textInput(ns("new_org_contact"), "Contact name (optional)"),
+            textInput(ns("new_org_phone"), "Contact phone (optional)"),
+            textInput(ns("new_org_email"), "Contact email (optional)"),
+            textAreaInput(ns("new_org_note"), "Contact note (optional)"),
+            footer = tagList(
+              actionButton(ns("cancel_new_organization"), "Cancel"),
+              actionButton(ns("save_new_organization"), "Add organization")
+            ),
+            easyClose = FALSE
+          ))
+        },
+        ignoreInit = TRUE
+      )
+    })
+
+    observeEvent(input$cancel_new_organization, {
+      pending <- req(pending_organization())
+      update_sample_organization(pending$field, pending$selected)
+      pending_organization(NULL)
+      removeModal()
+    })
+
+    observeEvent(input$save_new_organization, {
+      pending <- req(pending_organization())
+      req(can_create_organization)
+      org_name <- trimws(addDiscData_first(input$new_org_name, ""))
+      if (!nzchar(org_name)) {
+        showNotification("Enter an organization name.", type = "error")
+        return()
+      }
+      rows <- organizations()
+      organization_id <- match_lookup_id_by_label(
+        org_name,
+        rows$organization_id,
+        rows$name
+      )
+      message <- "Existing organization selected."
+      if (!length(organization_id)) {
+        org <- tryCatch(
+          {
+            optional_fields <- c(
+              "new_org_name_fr",
+              "new_org_contact",
+              "new_org_phone",
+              "new_org_email",
+              "new_org_note"
+            )
+            params <- lapply(optional_fields, function(field) {
+              value <- trimws(addDiscData_first(input[[field]], ""))
+              if (nzchar(value)) value else NA_character_
+            })
+            inserted <- DBI::dbGetQuery(
+              con,
+              "INSERT INTO public.organizations (name, name_fr, contact_name, phone, email, note)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (name) DO NOTHING
+             RETURNING organization_id, name",
+              params = c(list(org_name), params)
+            )
+            if (nrow(inserted)) {
+              message <- "Organization created."
+              inserted
+            } else {
+              DBI::dbGetQuery(
+                con,
+                "SELECT organization_id, name FROM public.organizations WHERE name = $1",
+                params = list(org_name)
+              )
+            }
+          },
+          error = function(e) e
+        )
+        if (inherits(org, "error")) {
+          showNotification(
+            paste("Creating organization failed:", conditionMessage(org)),
+            type = "error"
+          )
+          return()
+        }
+        if (!nrow(org)) {
+          showNotification("The organization is unavailable.", type = "error")
+          return()
+        }
+        rows <- rbind(rows, org)
+        organizations(rows[order(rows$name), , drop = FALSE])
+        organization_id <- org$organization_id
+      }
+      for (field in names(sample_organization_inputs)) {
+        selected <- if (identical(field, pending$field)) {
+          organization_id
+        } else {
+          input[[field]]
+        }
+        update_sample_organization(field, selected)
+      }
+      pending_organization(NULL)
+      removeModal()
+      showNotification(message, type = "message")
+    })
+
+    pending_observer_selection <- reactiveVal(NULL)
+    observeEvent(
+      input$edit_sample_observers,
+      {
+        rows <- observers()
+        resolved <- resolve_selectize_lookup_values(
+          input$edit_sample_observers,
+          rows$observer_id,
+          addDiscData_observer_labels(rows)
+        )
+        if (!length(resolved$new_values) || !can_create_observer) {
+          if (resolved$used_label_match || length(resolved$new_values)) {
+            updateSelectizeInput(
+              session,
+              "edit_sample_observers",
+              choices = observer_choices(),
+              selected = resolved$existing_selection
+            )
+          }
+          return()
+        }
+        pending_observer_selection(resolved$existing_selection)
+        name <- strsplit(resolved$last_new_value, "[[:space:]]+")[[1L]]
+        showModal(modalDialog(
+          title = "Add new observer",
+          textInput(ns("new_observer_first"), "First name", name[[1L]]),
+          textInput(
+            ns("new_observer_last"),
+            "Last name",
+            paste(name[-1L], collapse = " ")
+          ),
+          textInput(ns("new_observer_org"), "Organization"),
+          footer = tagList(
+            actionButton(ns("cancel_new_observer"), "Cancel"),
+            actionButton(ns("save_new_observer"), "Add observer")
+          ),
+          easyClose = FALSE
+        ))
+      },
+      ignoreInit = TRUE
+    )
+
+    observeEvent(input$cancel_new_observer, {
+      selected <- pending_observer_selection()
+      req(!is.null(selected))
+      updateSelectizeInput(
+        session,
+        "edit_sample_observers",
+        choices = observer_choices(),
+        selected = selected
+      )
+      pending_observer_selection(NULL)
+      removeModal()
     })
 
     observeEvent(
       input$save_new_observer,
       {
-        if (!isTRUE(observer_permissions$can_create_observer[[1]])) {
-          showNotification(
-            "Your database role cannot create observers.",
-            type = "error"
-          )
-          return()
-        }
+        selected <- pending_observer_selection()
+        req(!is.null(selected), can_create_observer)
         first <- trimws(addDiscData_first(input$new_observer_first, ""))
         last <- trimws(addDiscData_first(input$new_observer_last, ""))
         organization <- trimws(addDiscData_first(input$new_observer_org, ""))
@@ -6830,19 +7409,33 @@ addDiscData <- function(id, language) {
         existing <- which(
           addDiscData_observer_labels(current_observers) == label
         )
+        message <- "Existing observer selected."
         if (length(existing)) {
           observer_id <- current_observers$observer_id[[existing[[1]]]]
-          message <- "Existing observer selected."
         } else {
           observer_id <- tryCatch(
-            DBI::dbGetQuery(
-              con,
-              "INSERT INTO instruments.observers (
+            {
+              inserted <- DBI::dbGetQuery(
+                con,
+                "INSERT INTO instruments.observers (
                  observer_first, observer_last, organization
                ) VALUES ($1, $2, $3)
+               ON CONFLICT (observer_first, observer_last, organization) DO NOTHING
                RETURNING observer_id",
-              params = list(first, last, organization)
-            )$observer_id[[1]],
+                params = list(first, last, organization)
+              )$observer_id
+              if (length(inserted)) {
+                message <- "Observer created."
+                inserted
+              } else {
+                DBI::dbGetQuery(
+                  con,
+                  "SELECT observer_id FROM instruments.observers
+                  WHERE observer_first = $1 AND observer_last = $2 AND organization = $3",
+                  params = list(first, last, organization)
+                )$observer_id
+              }
+            },
             error = function(e) e
           )
           if (inherits(observer_id, "error")) {
@@ -6850,6 +7443,10 @@ addDiscData <- function(id, language) {
               paste("Creating observer failed:", conditionMessage(observer_id)),
               type = "error"
             )
+            return()
+          }
+          if (!length(observer_id)) {
+            showNotification("The observer is unavailable.", type = "error")
             return()
           }
           current_observers <- rbind(
@@ -6863,19 +7460,18 @@ addDiscData <- function(id, language) {
             )
           )
           observers(current_observers)
-          message <- "Observer created."
         }
         selected_ids <- unique(c(
-          as.character(input$edit_sample_observers),
+          selected,
           as.character(observer_id)
         ))
         updateSelectizeInput(
           session,
           "edit_sample_observers",
           choices = observer_choices(current_observers),
-          selected = selected_ids,
-          server = TRUE
+          selected = selected_ids
         )
+        pending_observer_selection(NULL)
         removeModal()
         showNotification(message, type = "message")
       },
@@ -7273,8 +7869,9 @@ addDiscData <- function(id, language) {
         } else {
           addDiscData_int(existing$owner[[1]])
         }
-        if (is.na(owner_id) && nrow(organizations)) {
-          owner_id <- as.integer(organizations$organization_id[[1]])
+        group_owner_choices <- organization_choices()
+        if (is.na(owner_id) && length(group_owner_choices)) {
+          owner_id <- group_owner_choices[[1]]
         }
         default_type <- if ("trip" %in% sample_group_types$group_type) {
           "trip"
@@ -7312,10 +7909,7 @@ addDiscData <- function(id, language) {
           selectizeInput(
             ns("new_sample_group_owner"),
             "Owner",
-            choices = stats::setNames(
-              as.character(organizations$organization_id),
-              organizations$name
-            ),
+            choices = group_owner_choices,
             selected = as.character(owner_id),
             options = list(placeholder = "Choose an owner", maxItems = 1),
             width = "100%"
@@ -7486,18 +8080,303 @@ addDiscData <- function(id, language) {
       ignoreInit = TRUE
     )
 
-    observeEvent(input$open_existing_sample, {
-      row <- selected_sample_row()
-      req(!is.null(row))
-      can_lock <- DBI::dbGetQuery(
+    can_link_existing_sample <- function() {
+      allowed <- DBI::dbGetQuery(
         con,
         "SELECT has_table_privilege(current_user,'discrete.samples','UPDATE') AS allowed"
       )$allowed[[1]]
-      if (!isTRUE(can_lock)) {
+      if (!isTRUE(allowed)) {
         showNotification(
           "Appending to an existing sample requires sample update permission.",
           type = "error"
         )
+      }
+      isTRUE(allowed)
+    }
+
+    stage_existing_samples <- function(keys, targets) {
+      rows <- data$df
+      original <- sample_link_originals()
+      share <- sample_share_map()
+      fields <- c(
+        addDiscData_linked_sample_fields,
+        "sample_group_id",
+        "location_mapping_status"
+      )
+      for (i in seq_along(keys)) {
+        key <- keys[[i]]
+        if (is.null(original[[key]])) {
+          original[[key]] <- list(
+            metadata = rows[match(key, rows$sample_key), fields, drop = FALSE],
+            share = share[[key]]
+          )
+        }
+        share[[key]] <- jsonlite::fromJSON(targets$share_json[[i]])
+      }
+      data$df <- addDiscData_use_existing_sample(rows, keys, targets)
+      sample_link_originals(original)
+      sample_share_map(share)
+    }
+
+    search_sample_matches <- function(hours) {
+      if (isTRUE(data$preview_is_stale)) {
+        stop("Refresh the workbook preview before finding sample matches.")
+      }
+      rows <- sample_location_rows()
+      columns <- c(
+        "sample_key",
+        "source_sample_id",
+        "source_location_name",
+        "source_row_number",
+        "location_id",
+        "sub_location_id",
+        "media_id",
+        "sample_type_id",
+        "datetime"
+      )
+      pending <- is.na(rows$existing_sample_id)
+      eligible <- pending & !is.na(rows$location_id) & !is.na(rows$datetime)
+      samples <- rows[eligible, columns, drop = FALSE]
+      visit_id <- addDiscData_int(input$field_visit_id)
+      candidates <- addDiscData_find_sample_matches(
+        con,
+        samples,
+        hours,
+        visit_id
+      )
+      candidates <- candidates[
+        !candidates$sample_id %in% rows$existing_sample_id,
+      ]
+      sample_match_review(list(
+        samples = samples,
+        candidates = candidates,
+        hours = hours,
+        visit_id = visit_id,
+        incomplete = sum(pending & !eligible),
+        file_path = data$raw_file_path
+      ))
+    }
+
+    observeEvent(input$review_sample_matches, {
+      if (!nrow(data$df)) {
+        showNotification(
+          "Preview a file or enter sample results first.",
+          type = "message"
+        )
+        return()
+      }
+      if (!can_link_existing_sample()) {
+        return()
+      }
+      tryCatch(search_sample_matches(12L), error = function(e) {
+        sample_match_review(NULL)
+        showNotification(conditionMessage(e), type = "error")
+      })
+      if (is.null(sample_match_review())) {
+        return()
+      }
+      showModal(modalDialog(
+        title = "Review existing sample matches",
+        helpText(
+          "Candidates share the mapped location and use the source media when it is set. Compare collection times, sample types and existing results. Choose one destination per source sample."
+        ),
+        fluidRow(
+          column(
+            4,
+            selectInput(
+              ns("sample_match_hours"),
+              "Hours either side",
+              choices = c(12L, 18L, 24L, 48L),
+              selected = 12L
+            )
+          ),
+          column(
+            8,
+            tags$div(
+              class = "mt-4",
+              actionButton(ns("search_sample_matches"), "Search again"),
+              actionButton(
+                ns("select_unambiguous_matches"),
+                "Select unambiguous matches"
+              )
+            )
+          )
+        ),
+        uiOutput(ns("sample_match_summary")),
+        DT::DTOutput(ns("sample_matches")),
+        footer = tagList(
+          modalButton("Cancel"),
+          actionButton(
+            ns("stage_sample_matches"),
+            "Use selected matches",
+            class = "btn-primary"
+          )
+        ),
+        size = "xl",
+        easyClose = TRUE
+      ))
+    })
+
+    observeEvent(input$search_sample_matches, {
+      hours <- addDiscData_int(input$sample_match_hours)
+      req(hours %in% c(12L, 18L, 24L, 48L), !is.null(sample_match_review()))
+      tryCatch(search_sample_matches(hours), error = function(e) {
+        showNotification(conditionMessage(e), type = "error")
+      })
+    })
+
+    output$sample_match_summary <- renderUI({
+      review <- req(sample_match_review())
+      tags$p(sprintf(
+        "Found candidates for %s of %s eligible samples within %s hours either side. %s need a mapped location or collection time.",
+        length(unique(review$candidates$sample_key)),
+        nrow(review$samples),
+        review$hours,
+        review$incomplete
+      ))
+    })
+
+    output$sample_matches <- DT::renderDT(
+      {
+        review <- req(sample_match_review())
+        matches <- review$candidates
+        source <- review$samples[
+          match(matches$sample_key, review$samples$sample_key),
+        ]
+        type_index <- match(source$sample_type_id, sample_types$sample_type_id)
+        target_sub_location <- match(
+          matches$sub_location_id,
+          sub_locations$sub_location_id
+        )
+        dt <- data.frame(
+          "Source sample" = source$source_sample_id,
+          "Source location" = source$source_location_name,
+          "Excel row" = source$source_row_number,
+          "Source type" = sample_types$sample_type[type_index],
+          "Source time (UTC)" = format(
+            source$datetime,
+            "%Y-%m-%d %H:%M",
+            tz = "UTC"
+          ),
+          "AquaCache sample" = matches$sample_id,
+          "Destination type" = matches$sample_type,
+          "Media" = matches$media_type,
+          "Hours later" = round(matches$hours_apart, 2),
+          "Destination time (UTC)" = format(
+            matches$datetime,
+            "%Y-%m-%d %H:%M",
+            tz = "UTC"
+          ),
+          "Destination source ID" = matches$external_sample_id,
+          "Sub-location" = sub_locations$sub_location_name[target_sub_location],
+          "Depth (m)" = matches$depth_height_m,
+          "Existing results" = ifelse(
+            matches$has_field_results,
+            ifelse(matches$has_lab_results, "Field and lab", "Field"),
+            ifelse(matches$has_lab_results, "Lab", "")
+          ),
+          check.names = FALSE
+        )
+        DT::datatable(
+          dt,
+          rownames = FALSE,
+          selection = "multiple",
+          options = list(pageLength = 10, scrollX = TRUE, order = list())
+        )
+      },
+      server = FALSE
+    )
+
+    observeEvent(input$select_unambiguous_matches, {
+      review <- req(sample_match_review())
+      selected <- addDiscData_unambiguous_matches(
+        review$candidates,
+        review$samples
+      )
+      DT::selectRows(DT::dataTableProxy("sample_matches"), selected)
+      if (!length(selected)) {
+        showNotification(
+          "No unambiguous matches. Compare the available candidates.",
+          type = "message"
+        )
+      }
+    })
+
+    observeEvent(input$stage_sample_matches, {
+      review <- req(sample_match_review())
+      selected <- input$sample_matches_rows_selected
+      if (!length(selected)) {
+        showNotification(
+          "Select at least one destination sample.",
+          type = "message"
+        )
+        return()
+      }
+      tryCatch(
+        {
+          req(all(selected %in% seq_len(nrow(review$candidates))))
+          matches <- review$candidates[selected, , drop = FALSE]
+          if (
+            anyDuplicated(matches$sample_key) ||
+              anyDuplicated(matches$sample_id)
+          ) {
+            stop(
+              "Select at most one destination per source sample, and use each destination only once."
+            )
+          }
+          current <- sample_location_rows()
+          original <- review$samples[
+            match(matches$sample_key, review$samples$sample_key),
+          ]
+          current_index <- match(matches$sample_key, current$sample_key)
+          if (
+            isTRUE(data$preview_is_stale) ||
+              anyNA(current_index) ||
+              !identical(data$raw_file_path, review$file_path) ||
+              !identical(
+                addDiscData_int(input$field_visit_id),
+                review$visit_id
+              ) ||
+              any(!is.na(current$existing_sample_id[current_index])) ||
+              any(matches$sample_id %in% current$existing_sample_id) ||
+              !identical(current[current_index, names(original)], original)
+          ) {
+            stop(
+              "The preview changed. Close this window and review matches again."
+            )
+          }
+          targets <- addDiscData_sample_targets(con, matches$sample_id)
+          targets <- targets[
+            match(matches$sample_id, targets$sample_id),
+            ,
+            drop = FALSE
+          ]
+          if (
+            anyNA(targets$sample_id) ||
+              !identical(matches$sample_version, targets$sample_version)
+          ) {
+            stop(
+              "A destination sample changed. Search again and review the updated matches."
+            )
+          }
+          stage_existing_samples(matches$sample_key, targets)
+          sample_match_review(NULL)
+          removeModal()
+          showNotification(
+            sprintf("Matched %s samples in the preview.", nrow(matches)),
+            type = "message"
+          )
+        },
+        error = function(e) {
+          showNotification(conditionMessage(e), type = "error", duration = 8)
+        }
+      )
+    })
+
+    observeEvent(input$open_existing_sample, {
+      row <- selected_sample_row()
+      req(!is.null(row))
+      if (!can_link_existing_sample()) {
         return()
       }
       reference_time <- as.POSIXct(row$datetime[[1]], tz = "UTC")
@@ -7601,18 +8480,7 @@ addDiscData <- function(id, language) {
         )
         return()
       }
-      target <- DBI::dbGetQuery(
-        con,
-        "SELECT s.*,
-                s.grade_type_id AS sample_grade_type_id,
-                s.approval_type_id AS sample_approval_type_id,
-                s.note AS sample_note,
-                s.no_source_update AS sample_no_source_update,
-                COALESCE(s.modified,s.created)::text AS sample_version,
-                array_to_json(s.share_with)::text AS share_json
-         FROM discrete.samples s WHERE sample_id=$1",
-        params = list(sample_id)
-      )
+      target <- addDiscData_sample_targets(con, sample_id)
       if (nrow(target) != 1L) {
         showNotification("That sample is unavailable.", type = "error")
         return()
@@ -7634,10 +8502,7 @@ addDiscData <- function(id, language) {
         )
         return()
       }
-      data$df <- addDiscData_use_existing_sample(data$df, key, target)
-      share <- sample_share_map()
-      share[[key]] <- jsonlite::fromJSON(target$share_json[[1]])
-      sample_share_map(share)
+      stage_existing_samples(key, target)
       pending_existing_sample(NULL)
       removeModal()
       showNotification(
@@ -7649,9 +8514,24 @@ addDiscData <- function(id, language) {
     observeEvent(input$unlink_existing_sample, {
       row <- selected_sample_row()
       req(!is.null(row))
-      ix <- which(data$df$sample_key == row$sample_key[[1]])
-      data$df$existing_sample_id[ix] <- NA_integer_
-      data$df$existing_sample_version[ix] <- NA_character_
+      key <- row$sample_key[[1]]
+      df <- data$df
+      ix <- which(df$sample_key == key)
+      originals <- sample_link_originals()
+      original <- originals[[key]]
+      if (!is.null(original)) {
+        for (field in names(original$metadata)) {
+          df[[field]][ix] <- original$metadata[[field]][1L]
+        }
+        share <- sample_share_map()
+        share[[key]] <- original$share
+        sample_share_map(share)
+        originals[[key]] <- NULL
+        sample_link_originals(originals)
+      }
+      df$existing_sample_id[ix] <- NA_integer_
+      df$existing_sample_version[ix] <- NA_character_
+      data$df <- df
       showNotification(
         "This upload will create a new sample. Review its collection metadata before uploading.",
         type = "message"
@@ -8449,74 +9329,34 @@ addDiscData <- function(id, language) {
         fluidRow(
           column(
             3,
-            selectizeInput(
-              ns("edit_sample_owner"),
+            sample_organization_input(
+              "edit_sample_owner",
               "Owner",
-              choices = c(
-                "Choose a value" = "",
-                stats::setNames(
-                  organizations$organization_id,
-                  organizations$name
-                )
-              ),
-              selected = if (is.na(row$owner[[1]])) "" else row$owner[[1]]
+              row$owner[[1]]
             )
           ),
           column(
             3,
-            selectizeInput(
-              ns("edit_sample_contributor"),
+            sample_organization_input(
+              "edit_sample_contributor",
               "Contributor",
-              choices = c(
-                "None" = "",
-                stats::setNames(
-                  as.character(organizations$organization_id),
-                  organizations$name
-                )
-              ),
-              selected = ifelse(
-                is.na(row$contributor[[1]]),
-                "",
-                as.character(row$contributor[[1]])
-              )
+              row$contributor[[1]]
             )
           ),
           column(
             3,
-            selectizeInput(
-              ns("edit_sample_commissioning_org"),
+            sample_organization_input(
+              "edit_sample_commissioning_org",
               "Commissioning organization",
-              choices = c(
-                "None" = "",
-                stats::setNames(
-                  as.character(organizations$organization_id),
-                  organizations$name
-                )
-              ),
-              selected = ifelse(
-                is.na(row$commissioning_org_id[[1]]),
-                "",
-                as.character(row$commissioning_org_id[[1]])
-              )
+              row$commissioning_org_id[[1]]
             )
           ),
           column(
             3,
-            selectizeInput(
-              ns("edit_sample_sampling_org"),
+            sample_organization_input(
+              "edit_sample_sampling_org",
               "Sampling organization",
-              choices = c(
-                "None" = "",
-                stats::setNames(
-                  as.character(organizations$organization_id),
-                  organizations$name
-                )
-              ),
-              selected = ifelse(
-                is.na(row$sampling_org_id[[1]]),
-                "",
-                as.character(row$sampling_org_id[[1]])
-              )
+              row$sampling_org_id[[1]]
             )
           )
         ),
@@ -8652,14 +9492,11 @@ addDiscData <- function(id, language) {
           choices = observer_choices(shiny::isolate(observers())),
           selected = as.character(selected_observers),
           options = list(
+            create = can_create_observer,
             placeholder = "Select one or more samplers",
             plugins = list("remove_button"),
             dropdownParent = "body"
           )
-        ),
-        actionButton(
-          ns("open_create_observer"),
-          "Create new observer"
         ),
         fluidRow(
           column(
@@ -8898,23 +9735,11 @@ addDiscData <- function(id, language) {
           reporting_bases$reporting_basis_id
         )
         matrix_index <- match(df$matrix_state_id, matrix_states$matrix_state_id)
-        source_parameter_label <- ifelse(
-          addDiscData_present(df$source_parameter_name) &
-            tolower(trimws(df$source_parameter_name)) !=
-              tolower(trimws(df$source_parameter_code)),
-          paste0(
-            df$source_parameter_name,
-            " [",
-            df$source_parameter_code,
-            "]"
-          ),
-          df$source_parameter_code
-        )
-
         summary <- data.frame(
-          `Source parameter` = source_parameter_label,
+          `Source analyte name` = df$source_parameter_name,
+          `Source parameter code` = df$source_parameter_code,
           `Source unit` = df$source_unit,
-          `Additional source conditions` = vapply(
+          `Additional match fields` = vapply(
             df$source_matching_values,
             addDiscData_source_conditions_label,
             character(1)
@@ -8971,9 +9796,10 @@ addDiscData <- function(id, language) {
             )
           ),
           source_columns = c(
-            "Source parameter",
+            "Source analyte name",
+            "Source parameter code",
             "Source unit",
-            "Additional source conditions"
+            "Additional match fields"
           ),
           target_columns = c(
             "AquaCache parameter",
@@ -9048,31 +9874,30 @@ addDiscData <- function(id, language) {
       optional_choices <- function(values, labels) {
         c("None" = "", stats::setNames(as.character(values), labels))
       }
-      source_name <- as.character(row$source_parameter_name[[1]])
       source_code <- as.character(row$source_parameter_code[[1]])
-      if (!addDiscData_present(source_name)) {
-        source_name <- source_code
-      }
-      label <- paste0(
-        source_name,
-        if (tolower(trimws(source_name)) != tolower(trimws(source_code))) {
-          paste0(" [", source_code, "]")
-        } else {
-          ""
-        },
-        if (addDiscData_present(row$source_unit[[1]])) {
-          paste0(" [", row$source_unit[[1]], "]")
-        } else {
-          ""
-        }
+      source_name <- selected_value(row$source_parameter_name, source_code)
+      match_fields <- c(
+        paste0("parameter_code = ", source_code),
+        paste0("unit = ", selected_value(row$source_unit, "(blank)")),
+        addDiscData_source_conditions_label(row$source_matching_values)
       )
-      conditions <- addDiscData_source_conditions_label(
-        row$source_matching_values
+      saved_criteria <- addDiscData_source_conditions_label(
+        applied_mapping$source_match
       )
 
       wellPanel(
-        tags$h5(label),
-        if (nzchar(conditions)) tags$p(conditions),
+        tags$h5(source_name),
+        tags$p(
+          tags$strong("Workbook match fields"),
+          tags$br(),
+          paste(match_fields[nzchar(match_fields)], collapse = ", ")
+        ),
+        if (nzchar(saved_criteria)) {
+          tags$details(
+            tags$summary("Saved match criteria"),
+            tags$p(saved_criteria)
+          )
+        },
         YGwater:::shiny_ui_ready(ns("mapping_editor_ready")),
         selectInput(
           ns("mapping_scope"),
@@ -9437,6 +10262,7 @@ addDiscData <- function(id, language) {
       request$location_project_id <- location_project_id()
       request$locations <- locations()
       request$sample_types <- sample_types
+      request$media <- media
       data$preview_is_stale <- has_current_preview
       invoke_error <- tryCatch(
         {
@@ -9707,7 +10533,8 @@ addDiscData <- function(id, language) {
             negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
             negative_mdl_exclusions = data$negative_mdl_exclusions,
             locations = locations(),
-            sample_types = sample_types
+            sample_types = sample_types,
+            media = media
           )
         },
         error = function(e) e
@@ -11502,21 +12329,20 @@ addDiscData <- function(id, language) {
       ))
       if (
         has_observers &&
-          !isTRUE(observer_permissions$can_assign_observers[[1]])
+          !isTRUE(lookup_permissions$can_assign_observers[[1]])
       ) {
         stop(
           "Your database role cannot assign sample observers.",
           call. = FALSE
         )
       }
-      # Number results within each sample from the full preview, before upload
-      # omissions. Compute the labels only if a result error needs them.
-      validate_upload_results(df, sample_rows, result_rows = {
-        preview <- data$df
-        visible <- addDiscData_preview_result_indices(preview)
-        numbers <- data.table::rowid(preview$sample_key[visible])
-        numbers[match(plan$preview_indices, visible)]
-      })
+      # Preserve the row numbers shown in Results for selected sample, even if
+      # the upload omits intervening results or includes just one sample.
+      preview <- data$df
+      visible <- addDiscData_preview_result_indices(preview)
+      numbers <- data.table::rowid(preview$sample_key[visible])
+      result_rows <- numbers[match(plan$preview_indices, visible)]
+      validate_upload_results(df, sample_rows, result_rows)
       sample_share_state <- sample_share_map()
       sample_keys <- unique(as.character(df$sample_key))
       sample_keys <- sample_keys[!is.na(sample_keys) & nzchar(sample_keys)]
@@ -11565,6 +12391,14 @@ addDiscData <- function(id, language) {
       }
       request <- list(
         df = data.table::copy(df),
+        sample_preview_rows = sample_rows,
+        result_preview_rows = result_rows,
+        result_parameter_names = addDiscData_lookup_label(
+          df$parameter_id,
+          params(),
+          "parameter_id",
+          "param_name"
+        ),
         config = session$userData$config,
         file = file,
         attachments = attachments,
@@ -11766,6 +12600,7 @@ addDiscData <- function(id, language) {
       sample_qualifier_map(list())
       sample_observer_map(list())
       sample_share_map(list())
+      sample_link_originals(list())
       selected_sample_key(NULL)
       showModal(
         modalDialog(

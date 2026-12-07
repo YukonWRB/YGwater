@@ -34,6 +34,12 @@ discrete_result_editor_fixture <- function(
   )
   outputs <- c("result_editor", "manual_lab_metadata", "sample_editor_state")
   if (sample_form) {
+    assignments <- c(
+      assignments,
+      "sample_organization_inputs",
+      "organization_choices",
+      "sample_organization_input"
+    )
     outputs <- c(outputs, "sample_editor")
   }
   if (tables) {
@@ -154,7 +160,9 @@ discrete_result_editor_fixture <- function(
       collection_method = "Bottle"
     )
     sample_types <- data.frame(sample_type_id = 1L, sample_type = "Routine")
-    organizations <- data.frame(organization_id = 1L, name = "Organization")
+    organizations <- reactiveVal(data.frame(organization_id = 1L, name = "Organization"))
+    can_create_organization <- TRUE
+    can_create_observer <- TRUE
     sample_qualifiers <- data.frame(
       qualifier_type_id = 1L,
       qualifier_type_description = "Qualifier"

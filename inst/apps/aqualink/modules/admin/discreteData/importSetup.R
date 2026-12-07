@@ -1249,6 +1249,7 @@ importSetup <- function(id, language) {
         con,
         "SELECT p.parameter_id,
                 p.param_name,
+                p.cas_number,
                 p.sample_fraction,
                 p.reporting_basis, p.result_speciation, p.result_target, p.endpoint, to_jsonb(p.analysis_conditions_required_keys) AS analysis_conditions_required_keys, p.analysis_conditions_required_keys_by_matrix,
                 ul.unit_name AS unit_liquid,
@@ -2911,9 +2912,19 @@ importSetup <- function(id, language) {
             c(
               "station_code",
               "sample_date",
-              "lab_sample_id",
               "parameter_code",
               "result"
+            )
+          }
+          if (
+            identical(parser_family, "long") &&
+              !any(
+                c("lab_sample_id", "source_sample_id") %in% names(column_map)
+              )
+          ) {
+            required_mapping_fields <- c(
+              required_mapping_fields,
+              "lab_sample_id or source_sample_id"
             )
           }
           missing_mapping_fields <- setdiff(

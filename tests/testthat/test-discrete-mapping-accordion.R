@@ -186,6 +186,7 @@ discrete_mapping_panels_fixture <- function() {
     database_parameters <- reactiveVal(data.frame(
       parameter_id = 1L,
       param_name = "Acenaphthene",
+      cas_number = "83-32-9",
       unit_liquid = "mg/L",
       unit_solid = NA_character_,
       unit_gas = NA_character_
@@ -267,16 +268,21 @@ test_that("refreshing the parameter picker preserves the import preview and mapp
     )
     summary_before <- output$mapping_summary
     editor_before <- output$mapping_editor$html
+    expect_match(editor_before, "Acenaphthene (CAS 83-32-9)", fixed = TRUE)
     new_parameter <- database_parameters()
     new_parameter$parameter_id <- 2L
     new_parameter$param_name <- "Newly created parameter"
+    new_parameter$cas_number <- "67-64-1"
     database_parameters(rbind(database_parameters(), new_parameter))
     expect_identical(params()$parameter_id, 1L)
 
     session$setInputs(refresh_parameters = 1L)
     expect_identical(params()$parameter_id, c(1L, 2L))
     choices <- updates$mapping_parameter$choices
-    expect_match(names(choices[choices == "2"]), "Newly created parameter")
+    expect_identical(
+      names(choices[choices == "2"]),
+      "Newly created parameter (CAS 67-64-1) [Liquid: mg/L]"
+    )
     expect_identical(updates$mapping_parameter$selected, "1")
     expect_identical(input$mapping_conversion, 0.25)
     expect_identical(output$mapping_summary, summary_before)
@@ -352,9 +358,14 @@ test_that("parameter editors identify the selected method and default to its eff
       list(
         import_mapping_id = 100L,
         profile_specific = TRUE,
+        source_match = '{"parameter_code":"Acenaphthene","unit":"ug/L","source.Method":"FAKE"}',
         protocol_method_id = 21L
       ),
-      list(import_mapping_id = 101L, profile_specific = FALSE),
+      list(
+        import_mapping_id = 101L,
+        profile_specific = FALSE,
+        source_match = '{"parameter_code":"Acenaphthene","unit":"ug/L"}'
+      ),
       list(import_mapping_id = 102L, profile_specific = FALSE)
     )
     session$setInputs(show_all_mappings = TRUE)
@@ -388,6 +399,12 @@ test_that("parameter editors identify the selected method and default to its eff
       )
     )
     expect_match(output$mapping_editor$html, "Method = E641A", fixed = TRUE)
+    expect_match(output$mapping_editor$html, "Workbook match fields", fixed = TRUE)
+    expect_match(
+      output$mapping_editor$html,
+      "<p>parameter_code = Acenaphthene, unit = ug/L</p>",
+      fixed = TRUE
+    )
     expect_match(
       output$mapping_editor$html,
       'value="source" selected',
