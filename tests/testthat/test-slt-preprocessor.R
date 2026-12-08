@@ -85,7 +85,15 @@ test_that("SLT discovers populated tabs and preserves field result provenance", 
   profile$validation_rules <- I(list(list(preprocessor_id = adapter$id)))
   profile$column_map <- I(list(adapter$column_map))
   profile$defaults <- I(list(list()))
-  preview <- env$addDiscData_parse_upload(file, profile)
+  preview <- env$addDiscData_parse_upload(
+    file,
+    profile,
+    keep_processed_rows = TRUE
+  )
+  expect_identical(
+    attr(preview, "analyte_exclusions")$preprocessing$rows,
+    prepared$rows
+  )
   expect_equal(preview$result[preview$source_parameter_code == "ORP-F"], -59)
   expect_equal(preview$result[preview$source_parameter_code == "TDS"], 0)
   expect_true(all(is.na(preview$lab_sample_no)))
@@ -100,11 +108,24 @@ test_that("SLT discovers populated tabs and preserves field result provenance", 
   ))
 
   openxlsx::addWorksheet(book, "Parameter legend")
-  openxlsx::writeData(book, "Parameter legend",
-    data.frame("Param Name" = "depth, water column", ParamCode = "DTW_btoc", check.names = FALSE))
+  openxlsx::writeData(
+    book,
+    "Parameter legend",
+    data.frame(
+      "Param Name" = "depth, water column",
+      ParamCode = "DTW_btoc",
+      check.names = FALSE
+    )
+  )
   openxlsx::saveWorkbook(book, file, overwrite = TRUE)
   expect_true("Water_Column_Depth" %in% adapter$read(file)$rows$ParameterCode)
-  openxlsx::deleteData(book, "Any name", cols = 10L, rows = 1:7, gridExpand = TRUE)
+  openxlsx::deleteData(
+    book,
+    "Any name",
+    cols = 10L,
+    rows = 1:7,
+    gridExpand = TRUE
+  )
   openxlsx::saveWorkbook(book, file, overwrite = TRUE)
   expect_true("DTW_btoc" %in% adapter$read(file)$rows$ParameterCode)
   expect_false("Water_Column_Depth" %in% adapter$read(file)$rows$ParameterCode)

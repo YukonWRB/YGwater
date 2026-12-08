@@ -1839,13 +1839,7 @@ importSetup <- function(id, language) {
       content = function(file) {
         processed <- profile_processed_example()
         req(!is.null(processed))
-        openxlsx::write.xlsx(
-          processed$rows,
-          file = file,
-          sheetName = "Preprocessed",
-          firstRow = TRUE,
-          withFilter = nrow(processed$rows) > 0L
-        )
+        addDiscData_write_processed_workbook(processed$rows, file)
       },
       contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )

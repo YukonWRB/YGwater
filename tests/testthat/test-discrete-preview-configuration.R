@@ -389,6 +389,83 @@ test_that("a configuration change during preview preparation leaves the previous
   expect_true(state$data$preview_is_stale)
 })
 
+test_that("only a current preprocessed preview offers an Excel download", {
+  env <- discrete_preview_environment()
+  statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
+  download_outputs <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1]], quote(`<-`)) &&
+        tail(as.character(x[[2]]), 1L) %in%
+          c(
+            "processed_workbook_rows",
+            "processed_workbook_download",
+            "download_processed_workbook"
+          )
+    },
+    statements
+  )
+  server <- function(input, output, session) {
+    ns <- session$ns
+    data <- shiny::reactiveValues(
+      analyte_exclusions = list(preprocessing = NULL),
+      raw_file_path = "upload.xlsx",
+      preview_profile_key = "LAB/workbook",
+      preview_is_stale = FALSE
+    )
+    for (expr in download_outputs) {
+      eval(expr)
+    }
+  }
+  environment(server) <- new.env(parent = env)
+  environment(server)$download_outputs <- download_outputs
+
+  shiny::testServer(server, {
+    upload <- list(name = "Lab results.xlsx", datapath = "upload.xlsx")
+    session$setInputs(
+      entry_mode = "file",
+      file = upload,
+      import_profile = "LAB/workbook"
+    )
+    expect_error(
+      output$processed_workbook_download,
+      class = "shiny.silent.error"
+    )
+
+    rows <- data.frame(Sample = "MW-01", Result = 7.5)
+    data$analyte_exclusions <- list(preprocessing = list(rows = rows))
+    session$flushReact()
+    expect_match(output$processed_workbook_download$html, "See processed file")
+    file <- output$download_processed_workbook
+    expect_match(basename(file), "Lab results-preprocessed.xlsx", fixed = TRUE)
+    expect_equal(openxlsx::read.xlsx(file, sheet = "Preprocessed"), rows)
+
+    data$preview_is_stale <- TRUE
+    session$flushReact()
+    expect_error(
+      output$processed_workbook_download,
+      class = "shiny.silent.error"
+    )
+    data$preview_is_stale <- FALSE
+
+    session$setInputs(import_profile = "LAB/other")
+    expect_error(
+      output$processed_workbook_download,
+      class = "shiny.silent.error"
+    )
+    upload$datapath <- "replacement.xlsx"
+    session$setInputs(file = upload, import_profile = "LAB/workbook")
+    expect_error(
+      output$processed_workbook_download,
+      class = "shiny.silent.error"
+    )
+    expect_error(
+      output$download_processed_workbook,
+      class = "shiny.silent.error"
+    )
+  })
+})
+
 test_that("mapping-save refreshes carry the snapshot used by the worker", {
   fixture <- discrete_preview_fixture()
   env <- fixture$env
@@ -459,9 +536,11 @@ test_that("saving an SLT location mapping refreshes both the preview and unresol
   env$addDiscData_parse_upload <- function(...) {
     rows <- parse(...)
     rows$source_location_name <- "BC-MW12-02"
-    attr(rows, "analyte_exclusions") <- list(preprocessing = list(
-      media_by_location_suffix = c(GW = "groundwater")
-    ))
+    attr(rows, "analyte_exclusions") <- list(
+      preprocessing = list(
+        media_by_location_suffix = c(GW = "groundwater")
+      )
+    )
     rows
   }
   env$addDiscData_location_match <- function(rows, locations, mappings, ...) {
@@ -471,8 +550,14 @@ test_that("saving an SLT location mapping refreshes both the preview and unresol
     )]
     rows
   }
-  saved <- data.frame(source_location_code = character(), location_id = integer())
-  local_mocked_bindings(AquaConnect = function(...) "mock connection", .package = "YGwater")
+  saved <- data.frame(
+    source_location_code = character(),
+    location_id = integer()
+  )
+  local_mocked_bindings(
+    AquaConnect = function(...) "mock connection",
+    .package = "YGwater"
+  )
   local_mocked_bindings(
     dbWithTransaction = function(conn, code, ...) force(code),
     dbDisconnect = function(...) TRUE,
@@ -483,7 +568,10 @@ test_that("saving an SLT location mapping refreshes both the preview and unresol
     getImportLocationMappings = function(...) saved,
     .package = "AquaCache"
   )
-  state$data$preview_base <- env$addDiscData_parse_upload(path, state$selected_profile())
+  state$data$preview_base <- env$addDiscData_parse_upload(
+    path,
+    state$selected_profile()
+  )
   state$data$df <- state$data$preview_base
   state$data$df$result <- 43
   state$selected_location_mapping <- function() state$data$df
@@ -494,15 +582,26 @@ test_that("saving an SLT location mapping refreshes both the preview and unresol
     }
   )
   statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
-  dispatch <- Filter(function(x) {
-    is.call(x) && identical(x[[1]], quote(observeEvent)) &&
-      identical(x[[2]], quote(input$save_location_mapping))
-  }, statements)[[1]][[3]]
-  location_rows <- Filter(function(x) {
-    is.call(x) && identical(x[[1]], quote(`<-`)) &&
-      identical(x[[2]], quote(location_mapping_rows))
-  }, statements)[[1]][[3]][[2]]
-  expect_identical(eval(location_rows, state)$source_location_name, "BC-MW12-02")
+  dispatch <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1]], quote(observeEvent)) &&
+        identical(x[[2]], quote(input$save_location_mapping))
+    },
+    statements
+  )[[1]][[3]]
+  location_rows <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1]], quote(`<-`)) &&
+        identical(x[[2]], quote(location_mapping_rows))
+    },
+    statements
+  )[[1]][[3]][[2]]
+  expect_identical(
+    eval(location_rows, state)$source_location_name,
+    "BC-MW12-02"
+  )
 
   eval(dispatch, state)
 
