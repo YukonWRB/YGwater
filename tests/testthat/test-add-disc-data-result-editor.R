@@ -29,11 +29,17 @@ discrete_result_editor_fixture <- function(
     "selected_result_rows",
     "selected_results",
     "selected_result_row",
+    "upload_plan",
     "parameter_requirement",
     "is_field_result_type"
   )
-  outputs <- c("result_editor", "manual_lab_metadata", "sample_editor_state",
-    "selected_sample_results_heading", "possible_sample_matches")
+  outputs <- c(
+    "result_editor",
+    "manual_lab_metadata",
+    "sample_editor_state",
+    "selected_sample_results_heading",
+    "possible_sample_matches"
+  )
   if (sample_form) {
     assignments <- c(
       assignments,
@@ -57,6 +63,8 @@ discrete_result_editor_fixture <- function(
     quote(input$data_table_rows_selected),
     quote(input$new_result),
     quote(input$new_sample),
+    quote(input$remove_result),
+    quote(input$remove_sample),
     quote(data$preview_base),
     quote(selected_sample_key()),
     quote(input$add_manual_result)
@@ -162,7 +170,10 @@ discrete_result_editor_fixture <- function(
       collection_method = "Bottle"
     )
     sample_types <- data.frame(sample_type_id = 1L, sample_type = "Routine")
-    organizations <- reactiveVal(data.frame(organization_id = 1L, name = "Organization"))
+    organizations <- reactiveVal(data.frame(
+      organization_id = 1L,
+      name = "Organization"
+    ))
     can_create_organization <- TRUE
     can_create_observer <- TRUE
     sample_qualifiers <- data.frame(
@@ -395,6 +406,104 @@ test_that("editing validates values and descriptors without changing other rows"
   })
 })
 
+test_that("preview removal keeps only the intended samples and results in the upload", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    # Give the second sample a result and make the last file result uploadable.
+    data$df$parameter_id[3:4] <- 1L
+    data$df$result[3] <- 7
+    data$df$existing_sample_id[3] <- 19L
+    data$preview_base <- data$df
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    session$setInputs(data_table_rows_selected = 1L)
+    session$setInputs(data_table_rows_selected = integer(), remove_result = 1L)
+    expect_match(notices(), "Select a result")
+    expect_equal(upload_plan()$included_results, 4L)
+
+    session$setInputs(data_table_rows_selected = 1L, remove_result = 2L)
+    expect_null(selected_result_row())
+    expect_identical(selected_results()$source_row_number, c(11L, 12L))
+    expect_identical(upload_plan()$preview_indices, c(2L, 3L, 4L))
+
+    session$setInputs(
+      sample_location_summary_rows_selected = 2L,
+      remove_sample = 1L
+    )
+    expect_null(selected_sample_row())
+    expect_identical(sample_location_rows()$sample_key, "file-a")
+    expect_identical(upload_plan()$df$source_row_number, c(11L, 12L))
+    expect_setequal(
+      upload_plan()$omissions$reason,
+      c(
+        "Sample removed from the preview",
+        "Result removed from the preview"
+      )
+    )
+    expect_identical(upload_plan()$preview_removed_results, 2L)
+
+    # The existing refresh path rebuilds the draft from the workbook.
+    base <- data$preview_base
+    base$result[4] <- 8
+    data$df <- fixture$env$addDiscData_merge_preview_edits(
+      base,
+      data$df,
+      data$preview_base
+    )
+    data$preview_base <- base
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    expect_identical(selected_results()$source_row_number, c(11L, 12L))
+    expect_identical(upload_plan()$df$result, c(NA_real_, 8))
+
+    session$setInputs(data_table_rows_selected = 2L, remove_result = 3L)
+    session$setInputs(data_table_rows_selected = 1L, remove_result = 4L)
+    expect_identical(selected_sample_row()$sample_key, "file-a")
+    expect_equal(nrow(selected_results()), 0L)
+    expect_equal(upload_plan()$included_results, 0L)
+    expect_identical(upload_plan()$preview_removed_results, 4L)
+  })
+})
+
+test_that("refresh does not apply a result removal to a different analyte", {
+  fixture <- discrete_result_editor_fixture()
+  previous <- fixture$rows[c(1L, 1L, 2L), ]
+  current <- previous
+  current$preview_removed_result_key[2] <- ""
+  refreshed <- previous
+  refreshed$source_parameter_code[3] <- "OTHER"
+  merged <- fixture$env$addDiscData_merge_preview_edits(
+    refreshed,
+    current,
+    previous
+  )
+  expect_identical(which(!is.na(merged$preview_removed_result_key)), 2L)
+
+  current$preview_removed_result_key[3] <- ""
+  merged <- fixture$env$addDiscData_merge_preview_edits(
+    refreshed,
+    current,
+    previous
+  )
+  expect_identical(merged$source_parameter_code, c("P", "P", "OTHER", "P"))
+  expect_identical(which(!is.na(merged$preview_removed_result_key)), c(2L, 4L))
+
+  empty <- previous[integer(), ]
+  merged <- fixture$env$addDiscData_merge_preview_edits(
+    empty,
+    current,
+    previous
+  )
+  reappeared <- fixture$env$addDiscData_merge_preview_edits(
+    previous,
+    merged,
+    empty
+  )
+  expect_equal(nrow(reappeared), nrow(previous))
+  expect_identical(
+    which(!is.na(reappeared$preview_removed_result_key)),
+    c(2L, 3L)
+  )
+})
+
 test_that("sample and result tables precede independent editor accordions", {
   fixture <- discrete_result_editor_fixture()
   html <- as.character(fixture$env$addDiscDataUI("entry"))
@@ -409,8 +518,12 @@ test_that("sample and result tables precede independent editor accordions", {
   expect_lt(position("data_table"), position("manual_result_accordion"))
   expect_lt(position("sample_location_summary"), position("new_sample"))
   expect_lt(position("new_sample"), position("sample_detail_accordion"))
+  expect_lt(position("new_sample"), position("remove_sample"))
+  expect_lt(position("remove_sample"), position("sample_detail_accordion"))
   expect_lt(position("data_table"), position("new_result"))
   expect_lt(position("new_result"), position("manual_result_accordion"))
+  expect_lt(position("new_result"), position("remove_result"))
+  expect_lt(position("remove_result"), position("manual_result_accordion"))
   expect_match(html, "Edit sample details", fixed = TRUE)
   expect_match(html, "Edit result details", fixed = TRUE)
   expect_false(grepl("Create or edit", html, fixed = TRUE))
@@ -684,17 +797,26 @@ test_that("linked samples show a new-results heading and nearby samples are flag
   fixture <- discrete_result_editor_fixture()
   shiny::testServer(fixture$server, {
     session$setInputs(sample_location_summary_rows_selected = 1L)
-    expect_match(output$selected_sample_results_heading$html,
-      "Results for selected sample", fixed = TRUE)
+    expect_match(
+      output$selected_sample_results_heading$html,
+      "Results for selected sample",
+      fixed = TRUE
+    )
     preview_sample_matches(data.frame(sample_key = c("a", "a", "b")))
     session$flushReact()
-    expect_match(output$possible_sample_matches$html,
-      "2 samples could match existing AquaCache samples", fixed = TRUE)
+    expect_match(
+      output$possible_sample_matches$html,
+      "2 samples could match existing AquaCache samples",
+      fixed = TRUE
+    )
     key <- selected_sample_row()$sample_key[[1L]]
     data$df$existing_sample_id[data$df$sample_key == key] <- 16L
     session$flushReact()
-    expect_match(output$selected_sample_results_heading$html,
-      "New results for the selected sample", fixed = TRUE)
+    expect_match(
+      output$selected_sample_results_heading$html,
+      "New results for the selected sample",
+      fixed = TRUE
+    )
   })
 })
 
