@@ -671,6 +671,226 @@ test_that("late mapping-save results are rejected instead of receiving a new sna
   expect_identical(state$data$preview_mapping_snapshot, snapshot)
 })
 
+test_that("location creation submits only checked rows and preserves skipped selections", {
+  env <- discrete_preview_environment()
+  statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1L]
+  env$location_form <- Filter(
+    function(x) {
+      is.call(x) &&
+        ((identical(x[[1L]], quote(`<-`)) &&
+          tail(as.character(x[[2L]]), 1L) %in%
+            c(
+              "new_location_row_keys",
+              "new_location_input_id",
+              "new_location_row_selected",
+              "location_identity",
+              "new_location_conflict_ids",
+              "new_location_rows"
+            )) ||
+          (identical(x[[1L]], quote(observeEvent)) &&
+            (identical(x[[2L]], quote(input$create_new_locations)) ||
+              identical(x[[2L]], quote(input$workflow_tabs)) ||
+              identical(x[[2L]], quote(new_location_conflict_ids())) ||
+              identical(x[[2L]], quote(input$new_location_use_selected)))))
+    },
+    statements
+  )
+  server <- function(input, output, session) {
+    ns <- session$ns
+    data <- reactiveValues(
+      raw_file_path = "workbook",
+      preview_profile_key = "LAB/workbook",
+      preview_is_stale = FALSE
+    )
+    unmapped_location_sources <- reactiveVal(c("First", "GW-Dup", "MW-01"))
+    location_project_id <- function() 3L
+    selected_profile <- function() data.frame(source_code = "LAB")
+    database_locations <- reactiveVal(data.frame(
+      name = c("first", "Unrelated site"),
+      location_code = c("First Well", "IN-USE")
+    ))
+    read_locations <- function() database_locations()
+    locations <- reactiveVal(isolate(read_locations()))
+    location_types <- data.frame(type_id = 1L, type = "Well")
+    location_networks <- data.frame(network_id = 2L, name = "Network A")
+    location_projects <- data.frame(project_id = 3L, name = "Project A")
+    location_share_choices <- c("All users" = "public_reader")
+    request <- reactiveVal(NULL)
+    location_create_task <- list(invoke = request)
+    new_location_map_row <- reactiveVal(NULL)
+    new_location_map_selection <- function() list(lat = 61.5, lon = -134.5)
+    new_location_map_zoom <- function() 16
+    coordinates <- reactiveVal(numeric())
+    updateNumericInput <- function(session, inputId, value) {
+      values <- coordinates()
+      values[inputId] <- value
+      coordinates(values)
+    }
+    removeModal <- function() NULL
+    message <- reactiveVal(NULL)
+    showNotification <- function(ui, type) message(ui)
+    for (expr in location_form) {
+      eval(expr)
+    }
+  }
+  environment(server) <- env
+
+  shiny::testServer(server, {
+    keys <- new_location_row_keys()
+    id <- function(field, source) new_location_input_id(field, keys[[source]])
+    checked <- function(form, source) {
+      checkbox <- xml2::xml_find_first(
+        form,
+        sprintf(
+          "//tbody/tr/td[1]//input[@id='%s']",
+          ns(id("create", source))
+        )
+      )
+      expect_identical(xml2::xml_attr(checkbox, "type"), "checkbox")
+      !is.na(xml2::xml_attr(checkbox, "checked"))
+    }
+    form <- xml2::read_html(output$new_location_rows$html)
+    code_input <- function(form, source) {
+      xml2::xml_find_first(
+        form,
+        sprintf("//input[@id='%s']", ns(id("code", source)))
+      )
+    }
+    expect_identical(
+      xml2::xml_attr(code_input(form, "First"), "placeholder"),
+      "Leave empty to auto generate (recommended)"
+    )
+    expect_identical(
+      xml2::xml_text(xml2::xml_find_all(
+        form,
+        "//thead/tr/th[position() <= 2]"
+      )),
+      c("Create location", "Unmapped source location")
+    )
+    expect_true(all(vapply(
+      names(keys),
+      function(source) checked(form, source),
+      logical(1)
+    )))
+    expect_identical(new_location_conflict_ids(), ns(id("name", "First")))
+    do.call(session$setInputs, stats::setNames(list("  in-use  "), id("code", "First")))
+    expect_identical(new_location_conflict_ids(), ns(id(c("name", "code"), "First")))
+
+    first <- list(
+      create = TRUE,
+      code = "  ",
+      name = "First Well",
+      type = "1",
+      latitude = 61,
+      longitude = -134,
+      network = "2",
+      create_mapping = FALSE
+    )
+    duplicate <- list(
+      create = FALSE,
+      code = "CUSTOM-01",
+      network = "invalid",
+      create_mapping = TRUE
+    )
+    well <- list(
+      create = TRUE,
+      code = "  Custom-01  ",
+      name = "Well 01",
+      type = "1",
+      latitude = 62,
+      longitude = -135,
+      project = "3",
+      create_mapping = TRUE
+    )
+    row_inputs <- function(values, source) {
+      stats::setNames(values, id(names(values), source))
+    }
+    do.call(
+      session$setInputs,
+      c(
+        row_inputs(first, "First"),
+        row_inputs(duplicate, "GW-Dup"),
+        row_inputs(well, "MW-01"),
+        list(create_new_locations = 1L)
+      )
+    )
+    submitted <- request()
+    expect_identical(submitted$sources, c("First", "MW-01"))
+    expect_identical(
+      submitted$location_rows$location_code,
+      c(NA_character_, "Custom-01")
+    )
+    expect_identical(submitted$location_rows$name, c("First Well", "Well 01"))
+    expect_identical(submitted$location_rows$latitude, c(61, 62))
+    expect_identical(submitted$networks, list(2L, integer()))
+    expect_identical(submitted$projects, list(integer(), 3L))
+    expect_identical(submitted$create_mapping, c(FALSE, TRUE))
+    expect_length(new_location_conflict_ids(), 0L)
+    database_locations(rbind(
+      database_locations(),
+      data.frame(name = "Well 01", location_code = "CUSTOM-01")
+    ))
+    session$setInputs(workflow_tabs = "create_locations")
+    expect_setequal(new_location_conflict_ids(), ns(c(
+      id(c("name", "code"), "MW-01"), id("code", "GW-Dup")
+    )))
+
+    do.call(
+      session$setInputs,
+      c(
+        row_inputs(list(code = "custom-01"), "First"),
+        list(create_new_locations = 2L)
+      )
+    )
+    expect_identical(request(), submitted)
+    expect_identical(message(), "Each supplied location code must be unique.")
+
+    unmapped_location_sources(c("GW-Dup", "MW-01"))
+    session$flushReact()
+    expect_identical(new_location_row_keys(), keys[c("GW-Dup", "MW-01")])
+    form <- xml2::read_html(output$new_location_rows$html)
+    expect_identical(
+      xml2::xml_attr(code_input(form, "MW-01"), "value"),
+      "  Custom-01  "
+    )
+    expect_false(checked(form, "GW-Dup"))
+    skipped <- xml2::xml_find_first(
+      form,
+      "//tr[@class='new-location-row-skipped']"
+    )
+    expect_identical(
+      xml2::xml_text(xml2::xml_find_first(skipped, "./th")),
+      "GW-Dup"
+    )
+    mapping_checkbox <- xml2::xml_find_first(
+      skipped,
+      ".//td[@class='new-location-mapping']//input"
+    )
+    expect_true(is.na(xml2::xml_attr(mapping_checkbox, "checked")))
+    new_location_map_row(keys[["MW-01"]])
+    session$setInputs(new_location_use_selected = 1L)
+    expect_identical(
+      coordinates(),
+      stats::setNames(
+        c(61.5, -134.5),
+        id(c("latitude", "longitude"), "MW-01")
+      )
+    )
+    do.call(
+      session$setInputs,
+      c(
+        row_inputs(list(create = FALSE), "MW-01"),
+        list(create_new_locations = 3L)
+      )
+    )
+    expect_identical(request(), submitted)
+    expect_identical(message(), "Select at least one location to create.")
+    previous_coordinates <- coordinates()
+    session$setInputs(new_location_use_selected = 2L)
+    expect_identical(coordinates(), previous_coordinates)
+  })
+})
+
 test_that("created locations reset the form and refresh location choices and preview", {
   env <- discrete_preview_environment()
   state <- new.env(parent = env)
@@ -702,7 +922,7 @@ test_that("created locations reset the form and refresh location choices and pre
   state$selected_profile <- function() result$profile
   state$new_location_map_center <- value(list(lat = 60, lon = -130, zoom = 15))
   state$new_location_map_zoom <- value(15)
-  state$new_location_map_row <- value(1L)
+  state$new_location_map_row <- value("first-location-row")
   state$new_location_map_selection <- value(list(lat = 60, lon = -135))
   state$mapping_revision <- value(0L)
   state$locations <- shiny::reactiveVal(result$added[FALSE, ])
@@ -778,7 +998,7 @@ test_that("created locations reset the form and refresh location choices and pre
     }
     complete_location_task()
     expect_identical(state$unmapped_location_sources(), "Still missing")
-    expect_true(is.na(state$new_location_map_row()))
+    expect_null(state$new_location_map_row())
     expect_null(state$new_location_map_selection())
     expect_identical(state$locations(), result$added)
     expect_match(

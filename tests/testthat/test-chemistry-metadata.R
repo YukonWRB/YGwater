@@ -130,7 +130,7 @@ test_that("mapping labels and suggestion ranks follow the selected target", {
       '{"solid":["mass_basis","extraction"]}'
     )
   )
-  update <- function(parameter, matrix = "liquid") {
+  update <- function(parameter, matrix = "liquid", initial_values = NULL) {
     shiny::isolate(aqualink_chemistry_form$update_mapping_chemistry(
       session,
       "mapping_",
@@ -138,7 +138,8 @@ test_that("mapping labels and suggestion ranks follow the selected target", {
       matrix,
       catalogues,
       catalogues$reporting_bases,
-      suggestions
+      suggestions,
+      initial_values = initial_values
     ))
   }
   option_values <- function(message) {
@@ -187,4 +188,16 @@ test_that("mapping labels and suggestion ranks follow the selected target", {
 
   update(2L)
   expect_identical(label("chem_mass_basis"), "Solid mass basis (optional)")
+
+  update(
+    2L,
+    initial_values = list(reporting_basis_id = 2L, result_target_id = 4L)
+  )
+  expect_identical(messages$mapping_reporting_basis$value, "2")
+  expect_identical(
+    messages$mapping_chem_result_speciation_id$value,
+    character()
+  )
+  expect_identical(messages$mapping_chem_result_target_id$value, "4")
+  expect_true("4" %in% option_values(messages$mapping_chem_result_target_id))
 })

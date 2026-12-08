@@ -1427,26 +1427,40 @@ test_that("project mappings show conflicts and narrow automatic location matches
   )
 })
 
-test_that("location creation saves only the requested mappings", {
+test_that("location creation preserves source order and saves requested mappings", {
   env <- add_disc_data_mapping_environment()
   saved <- NULL
+  batches <- list()
+  statements <- character()
+  generation_error <- NULL
   local_mocked_bindings(
     AquaConnect = function(...) "mock connection",
     .package = "YGwater"
   )
   local_mocked_bindings(
     dbDisconnect = function(...) TRUE,
-    dbExecute = function(...) 1L,
+    dbExecute = function(con, statement, ...) {
+      statements <<- c(statements, statement)
+      1L
+    },
     .package = "DBI"
   )
   local_mocked_bindings(
     dbTransBegin = function(...) TRUE,
     get_elevation = function(...) NULL,
+    generateACLocationCode = function(latitude, ...) {
+      expect_identical(latitude, 60)
+      if (!is.null(generation_error)) {
+        stop(generation_error)
+      }
+      "Generated-A"
+    },
     addACLocation = function(con, df) {
+      batches[[length(batches) + 1L]] <<- df$location_code
       data.frame(
-        location_id = c(101L, 102L),
-        name = c("New A", "New B"),
-        location_code = c("A", "B")
+        location_id = 100L + match(df$name, c("New B", "New A")),
+        name = df$name,
+        location_code = df$location_code
       )
     },
     upsertImportLocationMappings = function(con, mappings, ...) {
@@ -1457,7 +1471,13 @@ test_that("location creation saves only the requested mappings", {
   request <- list(
     config = list(),
     profile = add_disc_data_test_profile(),
-    location_rows = data.frame(latitude = c(60, 61), longitude = c(-135, -136)),
+    location_rows = data.frame(
+      name = c("New A", "New B"),
+      location_code = c(NA_character_, "Custom-B"),
+      latitude = c(60, 61),
+      longitude = c(-135, -136),
+      location_type = c(1L, 1L)
+    ),
     sources = c("SW01", "MW-01"),
     names = c("New A", "New B"),
     networks = list(integer(), integer()),
@@ -1468,12 +1488,29 @@ test_that("location creation saves only the requested mappings", {
   )
   result <- env$addDiscData_run_location_create(request)
   expect_true(result$ok)
+  expect_identical(batches, list("Custom-B", "Generated-A"))
+  expect_identical(result$added$location_code, c("Generated-A", "Custom-B"))
   expect_identical(saved$source_location_code, "SW01")
   expect_identical(saved$project_id, 1L)
-  expect_identical(saved$location_id, 101L)
+  expect_identical(saved$location_id, 102L)
   expect_equal(nrow(result$added), 2L)
   expect_identical(result$sources, request$sources)
   saved <- NULL
+  for (cause in c(
+    "Unable to find a National Hydro Network basin.",
+    "National Hydro Network basin data could not be loaded."
+  )) {
+    statements <- character()
+    generation_error <- cause
+    failed <- env$addDiscData_run_location_create(request)
+    expect_false(failed$ok)
+    expect_match(failed$message, cause, fixed = TRUE)
+    expect_match(failed$message, "Enter a Location code for each affected row", fixed = TRUE)
+    expect_identical(statements, "ROLLBACK")
+    expect_null(saved)
+  }
+
+  generation_error <- NULL
   request$create_mapping <- c(FALSE, FALSE)
   expect_true(env$addDiscData_run_location_create(request)$ok)
   expect_null(saved)

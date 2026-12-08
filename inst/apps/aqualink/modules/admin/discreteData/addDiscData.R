@@ -3637,10 +3637,41 @@ addDiscData_run_location_create <- function(request) {
       active <- AquaCache::dbTransBegin(con)
       tryCatch(
         {
-          added <- AquaCache::addACLocation(
-            con = con,
-            df = location_rows
+          # Save supplied codes first so automatic generation sees them.
+          # Restore the request order for the source mappings and memberships.
+          needs_code <- !addDiscData_present(location_rows$location_code)
+          code_batches <- split(seq_len(nrow(location_rows)), needs_code)
+          added <- do.call(
+            rbind,
+            lapply(code_batches, function(rows) {
+              batch <- location_rows[rows, , drop = FALSE]
+              if (needs_code[rows[[1L]]]) {
+                batch$location_code <- tryCatch(
+                  AquaCache::generateACLocationCode(
+                    latitude = batch$latitude,
+                    longitude = batch$longitude,
+                    location_type = batch$location_type,
+                    con = con,
+                    ask = FALSE
+                  ),
+                  error = function(e) {
+                    stop(
+                      "Could not auto-generate location codes. ",
+                      conditionMessage(e),
+                      " Enter a Location code for each affected row, or clear Create location to skip it, then try again.",
+                      call. = FALSE
+                    )
+                  }
+                )
+              }
+              AquaCache::addACLocation(con = con, df = batch)
+            })
           )
+          added <- added[
+            order(unlist(code_batches, use.names = FALSE)),
+            ,
+            drop = FALSE
+          ]
           for (i in seq_along(request$sources)) {
             if (length(request$networks[[i]]) > 1L) {
               for (network_id in request$networks[[i]][-1L]) {
@@ -3736,7 +3767,8 @@ addDiscData_preview_row_label <- function(rows) {
 addDiscData_upload_plan <- function(
   rows,
   sample_key = NULL,
-  removed_samples = NULL
+  removed_samples = NULL,
+  field_result_type_ids = NULL
 ) {
   rows <- data.table::as.data.table(data.table::copy(rows))
   file_rows <- addDiscData_present(rows$source_code) &
@@ -3792,6 +3824,16 @@ addDiscData_upload_plan <- function(
     sample_key %in% omitted_keys,
     .(sample_key, source_code, source_sample_id)
   ])
+  # Field results can inherit lab metadata from workbook columns or defaults.
+  # Clear it before checking conflicts because lab_id is part of the result key.
+  rows[
+    keep & result_type_id %in% field_result_type_ids,
+    `:=`(
+      lab_id = NA_integer_,
+      lab_report_no = NA_character_,
+      lab_sample_no = NA_character_
+    )
+  ]
   list(
     df = as.data.frame(rows[keep]),
     preview_indices = which(keep),
@@ -4666,6 +4708,7 @@ addDiscData_run_upload <- function(request) {
       replace_index <- match(seq_len(nrow(df)), replace$upload_row)
       upload_rows <- setdiff(seq_len(nrow(df)), resolutions$skip)
       updated_sample_keys <- unique(df$sample_key[upload_rows])
+      written_result_ids <- integer(nrow(df))
       for (j in upload_rows) {
         result_params <- addDiscData_result_params(
           df,
@@ -4712,11 +4755,12 @@ addDiscData_run_upload <- function(request) {
               call. = FALSE
             )
           }
+          written_result_ids[[j]] <- replace$stored_id[[replacement]]
           replaced_results <- replaced_results + 1L
           next
         }
         inserting_result <- TRUE
-        DBI::dbGetQuery(
+        written_result_ids[[j]] <- DBI::dbGetQuery(
           con,
           "INSERT INTO discrete.results (
              sample_id,
@@ -4744,7 +4788,7 @@ addDiscData_run_upload <- function(request) {
              $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::jsonb, $25
            ) RETURNING result_id",
           params = unname(result_params)
-        )
+        )$result_id[[1]]
         inserting_result <- FALSE
         inserted_results <- inserted_results + 1L
       }
@@ -4863,7 +4907,10 @@ addDiscData_run_upload <- function(request) {
         inserted_results = inserted_results,
         replaced_results = replaced_results,
         kept_existing_results = resolutions$kept_existing,
-        summary = summary
+        summary = summary,
+        created_sample_ids = sample_ids[is.na(samples$existing_sample_id)],
+        written_result_ids = written_result_ids[upload_rows],
+        replaced_result_ids = as.integer(replace$stored_id)
       )
     },
     error = function(e) {
@@ -4886,6 +4933,103 @@ addDiscData_run_upload <- function(request) {
       list(ok = FALSE, message = message)
     }
   )
+}
+
+# Query by the IDs returned by this upload, since a reused sample can have
+# unrelated stored results and manual uploads do not have an import run ID.
+addDiscData_write_upload_workbook <- function(con, report, file) {
+  samples <- DBI::dbGetQuery(
+    con,
+    "SELECT s.sample_id, s.location_code, s.location_name, s.sub_location_name,
+            s.datetime AS sample_datetime_utc, s.target_datetime AS target_datetime_utc,
+            s.media_type, s.collection_method, s.sample_type, s.depth_height_m,
+            s.sample_volume_ml, s.purge_volume_l, s.purge_time_min, s.flow_rate_l_min,
+            s.wave_hgt_m AS wave_height_m, s.sample_grade_code, s.sample_grade_description,
+            s.sample_approval_code, s.sample_approval_description,
+            array_to_string(s.sample_qualifier_codes, ' | ') AS sample_qualifier_codes,
+            array_to_string(s.sample_qualifier_descriptions, ' | ') AS sample_qualifiers,
+            array_to_string(s.sample_qualifier_notes, ' | ', '') AS sample_qualifier_notes,
+            s.owner_name, s.contributor_name, s.commissioning_org_name, s.sampling_org_name,
+            (SELECT string_agg(concat_ws(' ', o.observer_first, o.observer_last),
+                               ' | ' ORDER BY o.observer_last, o.observer_first)
+             FROM discrete.sample_observers so
+             JOIN instruments.observers o USING (observer_id)
+             WHERE so.sample_id = s.sample_id AND so.observer_role = 'sampler') AS samplers,
+            (SELECT string_agg(COALESCE(g.group_name, g.group_code),
+                               ' | ' ORDER BY g.group_name, g.group_code)
+             FROM discrete.sample_group_members gm
+             JOIN discrete.sample_groups g USING (sample_group_id)
+             WHERE gm.sample_id = s.sample_id) AS sample_groups,
+            visit.start_datetime AS field_visit_start_utc, visit.purpose AS field_visit_purpose,
+            agreement.name AS data_sharing_agreement,
+            (SELECT string_agg(d.name, ' | ' ORDER BY d.name)
+             FROM discrete.sample_documents sd JOIN files.documents d USING (document_id)
+             WHERE sd.sample_id = s.sample_id) AS linked_documents,
+            src.source_code AS import_source_code, src.source_name AS import_source,
+            s.external_sample_id, s.source_adapter_function, s.note, s.no_source_update,
+            array_to_string(s.share_with, ' | ') AS share_with, s.private_expiry,
+            s.created AS created_utc, s.created_by, s.modified AS modified_utc, s.modified_by
+     FROM discrete.samples_metadata_en s
+     JOIN discrete.samples stored USING (sample_id)
+     LEFT JOIN discrete.import_sources src ON src.import_source_id = stored.import_source_id
+     LEFT JOIN field.field_visits visit ON visit.field_visit_id = s.field_visit_id
+     LEFT JOIN files.documents agreement ON agreement.document_id = s.data_sharing_agreement_id
+     WHERE s.sample_id = ANY($1::integer[])
+     ORDER BY s.sample_id",
+    params = list(sprintf(
+      "{%s}",
+      paste(report$created_sample_ids, collapse = ",")
+    ))
+  )
+  results <- DBI::dbGetQuery(
+    con,
+    "SELECT r.result_id, r.sample_id,
+            CASE WHEN r.result_id = ANY($2::integer[]) THEN 'Replaced' ELSE 'Created' END AS result_action,
+            r.location_code, r.location_name, r.sub_location_name, r.datetime AS sample_datetime_utc,
+            r.parameter_name, r.cas_number, r.result, r.units, r.result_condition,
+            r.result_condition_value, r.result_type, r.result_value_type, r.matrix_state_name,
+            r.sample_fraction, r.result_speciation, r.result_target, r.reporting_basis,
+            r.protocol_method, r.protocol_description, r.protocol_url, r.endpoint_mode, r.endpoint_ph,
+            r.analysis_conditions::text, r.lab_name, r.lab_report_no, r.lab_sample_no,
+            r.analysis_datetime AS analysis_datetime_utc, r.result_grade_code, r.result_grade_description,
+            r.result_approval_code, r.result_approval_description, stored.note,
+            r.result_no_source_update AS no_source_update,
+            array_to_string(r.result_share_with, ' | ') AS share_with, r.result_private_expiry AS private_expiry,
+            src.source_name AS import_source, profile.profile_name AS import_profile,
+            run.committed_at AS import_committed_utc,
+            r.created AS created_utc, r.created_by, r.modified AS modified_utc, r.modified_by
+     FROM discrete.results_metadata_en r
+     JOIN discrete.results stored USING (result_id)
+     LEFT JOIN discrete.import_runs run ON run.import_run_id = stored.import_run_id
+     LEFT JOIN discrete.import_sources src ON src.import_source_id = run.import_source_id
+     LEFT JOIN discrete.import_profiles profile ON profile.import_profile_id = run.import_profile_id
+     WHERE r.result_id = ANY($1::integer[])
+     ORDER BY r.sample_id, r.result_id",
+    params = list(
+      sprintf("{%s}", paste(report$written_result_ids, collapse = ",")),
+      sprintf("{%s}", paste(report$replaced_result_ids, collapse = ","))
+    )
+  )
+
+  workbook <- openxlsx::createWorkbook()
+  sheets <- list(Summary = report$summary, Samples = samples, Results = results)
+  for (sheet in names(sheets)) {
+    rows <- sheets[[sheet]]
+    openxlsx::addWorksheet(workbook, sheet)
+    if (nrow(rows)) {
+      openxlsx::writeDataTable(workbook, sheet, rows)
+    } else {
+      openxlsx::writeData(workbook, sheet, rows)
+    }
+    openxlsx::setColWidths(
+      workbook,
+      sheet,
+      cols = seq_along(rows),
+      widths = pmax(20, nchar(names(rows)) + 4)
+    )
+    openxlsx::freezePane(workbook, sheet, firstRow = TRUE)
+  }
+  openxlsx::saveWorkbook(workbook, file, overwrite = TRUE)
 }
 
 addDiscData_target_unit <- function(
@@ -5228,11 +5372,19 @@ addDiscData_style_origin_columns <- function(
   table
 }
 
+addDiscData_scroll_preview_table <- function() {
+  # Scroll the table itself so its headings and cells share a column layout.
+  htmlwidgets::JS(
+    '$(table.table().node()).wrap(\'<div class="addDiscData-preview-scroll" tabindex="0"></div>\');'
+  )
+}
+
 addDiscDataUI <- function(id) {
   ns <- NS(id)
   tagList(
     YGwater:::shiny_ui_ready(ns("ui_ready")),
     page_fluid(
+      tags$head(tags$script(src = "js/discrete_location_rows.js")),
       tags$head(tags$style(HTML(
         ".btn.addDiscData-new {
           --bs-btn-color: #fff;
@@ -5246,9 +5398,33 @@ addDiscDataUI <- function(id) {
           --bs-btn-active-bg: #143f6d;
           --bs-btn-active-border-color: #143f6d;
         }
+        .new-location-table tr.new-location-row-skipped > :not(:first-child) {
+          opacity: 0.55;
+        }
+        .new-location-table td.new-location-conflict {
+          --bs-table-bg-state: #f8d7da;
+          background-color: #f8d7da;
+        }
+        .new-location-table .new-location-conflict .form-control {
+          border-color: #b02a37;
+        }
+        .addDiscData-preview-scroll {
+          overflow-x: auto;
+        }
+        .addDiscData-preview-scroll thead {
+          font-size: 90%;
+        }
+        .addDiscData-preview-scroll tbody {
+          font-size: 80%;
+        }
         .addDiscData-sample-editor {
           --addDiscData-editor-heading: #245e57;
           --addDiscData-editor-background: #edf7f3;
+        }
+        .addDiscData-apply-field > .shiny-input-container {
+          flex: 1 1 0;
+          min-width: 0;
+          margin-bottom: 0;
         }
         .addDiscData-result-editor {
           --addDiscData-editor-heading: #275587;
@@ -5653,7 +5829,10 @@ addDiscDataUI <- function(id) {
           "Create missing locations",
           value = "create_locations",
           helpText(
-            "Create one AquaCache location for each unmapped source location in the current file preview. The English name, location type, latitude, and longitude are required. Alias and note are optional. Select any number of networks and projects; leave either field empty for none. Location codes are generated automatically; elevations are fetched from web services. If no service returns a usable elevation, it is saved as 0 m using the assumed datum and called out in the summary. New locations are visible to all users by default; remove All users before selecting access groups to restrict visibility. Use Create mapping to save a source mapping for this workbook format and the selected mapping project."
+            "Clear Create location for any source name you want to skip. Selected rows require an English name, location type, latitude, and longitude. Leave Location code empty to generate it from National Hydro Network basins, or enter a code of your own. Alias and note are optional. Select any number of networks and projects; leave either field empty for none. Elevations are fetched from web services. If no service returns a usable elevation, it is saved as 0 m using the assumed datum and called out in the summary. New locations are visible to all users by default; remove All users before selecting access groups to restrict visibility. Use Create mapping to save a source mapping for this workbook format and the selected mapping project."
+          ),
+          helpText(
+            "A red name or code cell means the value is already in use in AquaCache."
           ),
           fluidRow(
             column(
@@ -5678,11 +5857,12 @@ addDiscDataUI <- function(id) {
               )
             )
           ),
-          uiOutput(ns("new_location_rows")),
+          uiOutput(ns("new_location_rows"), class = "new-location-rows"),
           bslib::input_task_button(
             ns("create_new_locations"),
             "Create locations",
-            label_busy = "Creating new locations..."
+            label_busy = "Creating new locations...",
+            class = "new-location-submit"
           )
         )
       )
@@ -6777,7 +6957,8 @@ addDiscData <- function(id, language) {
       )
     }) |>
       bslib::bind_task_button("upload")
-    upload_summary <- reactiveVal(data.frame())
+    upload_report <- reactiveVal()
+    upload_summary <- reactive(req(upload_report())$summary)
 
     refresh_current_preview <- function(
       profile,
@@ -7043,7 +7224,8 @@ addDiscData <- function(id, language) {
         if (!isTRUE(result$ok)) {
           showNotification(
             paste("Creating locations failed:", result$message),
-            type = "error"
+            type = "error",
+            duration = 12
           )
           return()
         }
@@ -7071,7 +7253,7 @@ addDiscData <- function(id, language) {
             created_location_sources(),
             result$sources
           )))
-          new_location_map_row(NA_integer_)
+          new_location_map_row(NULL)
           new_location_map_selection(NULL)
           new_location_map_center(list(lat = 64, lon = -135, zoom = 4))
           new_location_map_zoom(NA_real_)
@@ -7108,7 +7290,7 @@ addDiscData <- function(id, language) {
         showModal(modalDialog(
           title = "New locations created",
           tags$p(
-            "Location codes are generated automatically. Elevations are fetched from web services when a usable value is available."
+            "Elevations are fetched from web services when a usable value is available."
           ),
           tags$table(
             class = "table table-sm",
@@ -9203,48 +9385,6 @@ addDiscData <- function(id, language) {
       pending_sample_group(NULL)
     })
 
-    observeEvent(
-      input$apply_sample_share_with,
-      {
-        share_values <- tryCatch(
-          addDiscData_share_selection(
-            input$edit_sample_share_with,
-            sample_share_choices
-          ),
-          error = function(e) e
-        )
-        if (inherits(share_values, "error")) {
-          showNotification(
-            paste("Invalid sample sharing selection:", share_values$message),
-            type = "error"
-          )
-          return()
-        }
-        samples <- sample_location_rows()
-        sample_keys <- as.character(
-          samples$sample_key[is.na(samples$existing_sample_id)]
-        )
-        sample_keys <- sample_keys[!is.na(sample_keys) & nzchar(sample_keys)]
-        if (!length(sample_keys)) {
-          showNotification(
-            "There are no new samples in the current upload to update.",
-            type = "warning"
-          )
-          return()
-        }
-        share_state <- sample_share_map()
-        for (key in sample_keys) {
-          share_state[[key]] <- share_values
-        }
-        sample_share_map(share_state)
-        showNotification(
-          sprintf("Applied sharing to %s new sample(s).", length(sample_keys)),
-          type = "message"
-        )
-      },
-      ignoreInit = TRUE
-    )
-
     observeEvent(input$add_manual_result, {
       if (is.na(addDiscData_int(input$manual_parameter))) {
         showNotification(
@@ -9614,6 +9754,7 @@ addDiscData <- function(id, language) {
           DT::datatable(
             summary,
             class = "display nowrap",
+            callback = addDiscData_scroll_preview_table(),
             rownames = FALSE,
             selection = list(
               mode = "single",
@@ -9623,14 +9764,7 @@ addDiscData <- function(id, language) {
               language = list(
                 emptyTable = "No samples yet. Parse a file above or create a sample below."
               ),
-              scrollX = TRUE,
-              pageLength = 10,
-              initComplete = htmlwidgets::JS(
-                "function(settings, json) {",
-                "$(this.api().table().header()).css({'font-size': '90%'});",
-                "$(this.api().table().body()).css({'font-size': '80%'});",
-                "}"
-              )
+              pageLength = 10
             )
           ),
           source_columns = c("Source sample", "Source location"),
@@ -9667,9 +9801,137 @@ addDiscData <- function(id, language) {
       )
     })
 
-    output$sample_editor <- renderUI({
-      sample_form_revision()
+    sample_editor_values <- reactive({
       row <- selected_sample_row()
+      key <- as.character(row$sample_key)
+      has_key <- length(key) == 1L && !is.na(key) && nzchar(key)
+      list(
+        row = row,
+        revision = sample_form_revision(),
+        pending_group = pending_sample_group(),
+        qualifiers = if (has_key) sample_qualifier_map()[[key]],
+        observers = if (has_key) sample_observer_map()[[key]],
+        share = if (has_key) sample_share_map()[[key]]
+      )
+    })
+    sample_editor_refresh <- reactiveVal(0L)
+    last_sample_editor_values <- NULL
+    observeEvent(sample_editor_values(), {
+      values <- sample_editor_values()
+      if (!identical(values, last_sample_editor_values)) {
+        last_sample_editor_values <<- values
+        sample_editor_refresh(sample_editor_refresh() + 1L)
+      }
+    })
+
+    sample_bulk_columns <- c(
+      media = "media_id",
+      method = "collection_method_id",
+      type = "sample_type_id",
+      group = "sample_group_id",
+      owner = "owner",
+      contributor = "contributor",
+      commissioning_org = "commissioning_org_id",
+      sampling_org = "sampling_org_id"
+    )
+    lapply(
+      c(names(sample_bulk_columns), "observers", "share_with"),
+      function(field) {
+        observeEvent(
+          input[[paste0("apply_sample_", field)]],
+          {
+            before <- sample_editor_values()
+            req(
+              !is.null(before$row),
+              is.na(before$row$existing_sample_id[[1L]])
+            )
+            samples <- sample_location_rows()
+            keys <- as.character(samples$sample_key[is.na(
+              samples$existing_sample_id
+            )])
+            keys <- keys[!is.na(keys) & nzchar(keys)]
+            req(length(keys))
+
+            selection <- input[[paste0("edit_sample_", field)]]
+            if (field == "share_with") {
+              values <- tryCatch(
+                addDiscData_share_selection(selection, sample_share_choices),
+                error = function(e) e
+              )
+              if (inherits(values, "error")) {
+                showNotification(conditionMessage(values), type = "error")
+                return()
+              }
+              share <- sample_share_map()
+              share[keys] <- list(values)
+              sample_share_map(share)
+              if (!identical(values, selection)) {
+                updateSelectizeInput(
+                  session,
+                  "edit_sample_share_with",
+                  selected = values
+                )
+              }
+            } else {
+              selection <- selection[!is.na(selection) & nzchar(selection)]
+              ids <- unique(suppressWarnings(as.integer(selection)))
+              if (anyNA(ids) || any(!grepl("^[0-9]+$", selection))) {
+                showNotification(
+                  "Choose an available value before applying it.",
+                  type = "warning"
+                )
+                return()
+              }
+              if (
+                !length(ids) && field %in% c("media", "method", "type", "owner")
+              ) {
+                showNotification(
+                  "Choose a value before applying it.",
+                  type = "warning"
+                )
+                return()
+              }
+              if (field == "observers") {
+                samplers <- sample_observer_map()
+                samplers[keys] <- list(ids)
+                sample_observer_map(samplers)
+              } else {
+                df <- data$df
+                df[[sample_bulk_columns[[field]]]][df$sample_key %in% keys] <-
+                  addDiscData_int(ids)
+                data$df <- df
+                if (field == "group") {
+                  pending_sample_group(NULL)
+                }
+              }
+            }
+
+            # The form already displays the applied value. Keep the other unsaved
+            # inputs in place while the tables refresh from the staged values.
+            if (identical(before, last_sample_editor_values)) {
+              last_sample_editor_values <<- sample_editor_values()
+            }
+            showNotification(
+              sprintf(
+                ngettext(
+                  length(keys),
+                  "Updated %d sample in this upload.",
+                  "Updated %d samples in this upload."
+                ),
+                length(keys)
+              ),
+              type = "message"
+            )
+          },
+          ignoreInit = TRUE
+        )
+      }
+    )
+
+    output$sample_editor <- renderUI({
+      sample_editor_refresh()
+      form <- isolate(sample_editor_values())
+      row <- form$row
       selected <- !is.null(row)
       if (selected && !is.na(addDiscData_int(row$existing_sample_id))) {
         return(tagList(
@@ -9702,34 +9964,34 @@ addDiscData <- function(id, language) {
         row <- addDiscData_empty_table()
         row[1, ] <- NA
       }
-      current_sample_key <- as.character(row$sample_key[[1]])
-      sample_key_present <- length(current_sample_key) == 1L &&
-        !is.na(current_sample_key) &&
-        nzchar(current_sample_key)
-      selected_qualifiers <- if (sample_key_present) {
-        sample_qualifier_map()[[current_sample_key]]
-      } else {
-        integer()
-      }
-      selected_observers <- if (sample_key_present) {
-        sample_observer_map()[[current_sample_key]]
-      } else {
-        integer()
-      }
-      selected_share <- if (sample_key_present) {
-        sample_share_map()[[current_sample_key]]
-      } else {
-        "public_reader"
-      }
-      if (is.null(selected_share) || !length(selected_share)) {
-        selected_share <- "public_reader"
+      selected_share <- if (length(form$share)) form$share else "public_reader"
+      with_apply_to_all <- function(field, label, control) {
+        if (!selected) {
+          return(control)
+        }
+        description <- paste(
+          "Apply",
+          label,
+          "to all new sample records in this upload"
+        )
+        tags$div(
+          class = "addDiscData-apply-field d-flex align-items-end gap-2 mb-3",
+          control,
+          actionButton(
+            ns(paste0("apply_sample_", field)),
+            "Apply to all",
+            class = "btn-sm btn-outline-secondary text-nowrap",
+            title = description,
+            `aria-label` = description
+          )
+        )
       }
       location_choices <- addDiscData_location_choices(
         locations(),
         include_blank = TRUE
       )
       group_rows <- sample_groups()
-      pending_group <- pending_sample_group()
+      pending_group <- form$pending_group
       selected_group <- if (is.na(row$sample_group_id[[1]])) {
         ""
       } else {
@@ -9834,60 +10096,87 @@ addDiscData <- function(id, language) {
         helpText(
           "Changing this location updates this sample only. To reuse a source label mapping, save it deliberately in the Location mappings editor."
         ),
+        if (selected) {
+          helpText(
+            "Apply to all saves just that field for every sample in this preview that will create a new AquaCache record."
+          )
+        },
         fluidRow(
           column(
-            3,
-            selectizeInput(
-              ns("edit_sample_media"),
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "media",
               "Media",
-              choices = c(
-                "Choose a value" = "",
-                stats::setNames(media$media_id, media$media_type)
-              ),
-              selected = if (is.na(row$media_id[[1]])) "" else row$media_id[[1]]
+              selectizeInput(
+                ns("edit_sample_media"),
+                "Media",
+                choices = c(
+                  "Choose a value" = "",
+                  stats::setNames(media$media_id, media$media_type)
+                ),
+                selected = if (is.na(row$media_id[[1]])) {
+                  ""
+                } else {
+                  row$media_id[[1]]
+                }
+              )
             )
           ),
           column(
-            3,
-            selectizeInput(
-              ns("edit_sample_method"),
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "method",
               "Collection method",
-              choices = c(
-                "Choose a value" = "",
-                stats::setNames(
-                  collection_methods$collection_method_id,
-                  collection_methods$collection_method
-                )
-              ),
-              selected = if (is.na(row$collection_method_id[[1]])) {
-                ""
-              } else {
-                row$collection_method_id[[1]]
-              }
+              selectizeInput(
+                ns("edit_sample_method"),
+                "Collection method",
+                choices = c(
+                  "Choose a value" = "",
+                  stats::setNames(
+                    collection_methods$collection_method_id,
+                    collection_methods$collection_method
+                  )
+                ),
+                selected = if (is.na(row$collection_method_id[[1]])) {
+                  ""
+                } else {
+                  row$collection_method_id[[1]]
+                }
+              )
             )
           ),
           column(
-            3,
-            selectizeInput(
-              ns("edit_sample_type"),
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "type",
               "Sample type",
-              choices = c(
-                "Choose a value" = "",
-                stats::setNames(
-                  sample_types$sample_type_id,
-                  sample_types$sample_type
-                )
-              ),
-              selected = if (is.na(row$sample_type_id[[1]])) {
-                ""
-              } else {
-                row$sample_type_id[[1]]
-              }
+              selectizeInput(
+                ns("edit_sample_type"),
+                "Sample type",
+                choices = c(
+                  "Choose a value" = "",
+                  stats::setNames(
+                    sample_types$sample_type_id,
+                    sample_types$sample_type
+                  )
+                ),
+                selected = if (is.na(row$sample_type_id[[1]])) {
+                  ""
+                } else {
+                  row$sample_type_id[[1]]
+                }
+              )
             )
           ),
           column(
-            3,
-            tagList(
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "group",
+              "Sample group",
               selectizeInput(
                 ns("edit_sample_group"),
                 "Sample group",
@@ -9899,50 +10188,70 @@ addDiscData <- function(id, language) {
                   )
                 ),
                 selected = selected_group
-              ),
-              actionButton(
-                ns("create_sample_group"),
-                "Create group",
-                icon = icon("plus"),
-                title = "Create a trip, field event, cooler, shipment, batch, or quality-control group"
-              ),
-              helpText(
-                "Create groups here, then assign each sample to the group it belongs to."
               )
+            ),
+            actionButton(
+              ns("create_sample_group"),
+              "Create group",
+              icon = icon("plus"),
+              title = "Create a trip, field event, cooler, shipment, batch, or quality-control group"
+            ),
+            helpText(
+              "Create groups here, then assign each sample to the group it belongs to."
             )
           )
         ),
         fluidRow(
           column(
-            3,
-            sample_organization_input(
-              "edit_sample_owner",
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "owner",
               "Owner",
-              row$owner[[1]]
+              sample_organization_input(
+                "edit_sample_owner",
+                "Owner",
+                row$owner[[1]]
+              )
             )
           ),
           column(
-            3,
-            sample_organization_input(
-              "edit_sample_contributor",
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "contributor",
               "Contributor",
-              row$contributor[[1]]
+              sample_organization_input(
+                "edit_sample_contributor",
+                "Contributor",
+                row$contributor[[1]]
+              )
             )
           ),
           column(
-            3,
-            sample_organization_input(
-              "edit_sample_commissioning_org",
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "commissioning_org",
               "Commissioning organization",
-              row$commissioning_org_id[[1]]
+              sample_organization_input(
+                "edit_sample_commissioning_org",
+                "Commissioning organization",
+                row$commissioning_org_id[[1]]
+              )
             )
           ),
           column(
-            3,
-            sample_organization_input(
-              "edit_sample_sampling_org",
+            6,
+            class = "col-xl-3",
+            with_apply_to_all(
+              "sampling_org",
               "Sampling organization",
-              row$sampling_org_id[[1]]
+              sample_organization_input(
+                "edit_sample_sampling_org",
+                "Sampling organization",
+                row$sampling_org_id[[1]]
+              )
             )
           )
         ),
@@ -10010,9 +10319,11 @@ addDiscData <- function(id, language) {
               "Wave height (m)",
               value = row$wave_height_m[[1]]
             )
-          ),
+          )
+        ),
+        fluidRow(
           column(
-            3,
+            4,
             selectizeInput(
               ns("edit_sample_grade"),
               "Sample grade",
@@ -10031,7 +10342,7 @@ addDiscData <- function(id, language) {
             )
           ),
           column(
-            3,
+            4,
             selectizeInput(
               ns("edit_sample_approval"),
               "Sample approval",
@@ -10048,6 +10359,19 @@ addDiscData <- function(id, language) {
                 row$sample_approval_type_id[[1]]
               }
             )
+          ),
+          column(
+            4,
+            selectizeInput(
+              ns("edit_sample_qualifiers"),
+              "Sample qualifiers",
+              multiple = TRUE,
+              choices = stats::setNames(
+                sample_qualifiers$qualifier_type_id,
+                sample_qualifiers$qualifier_type_description
+              ),
+              selected = as.character(form$qualifiers)
+            )
           )
         ),
         textAreaInput(
@@ -10061,59 +10385,49 @@ addDiscData <- function(id, language) {
           placeholder = "Optional sample note",
           width = "100%"
         ),
-        selectizeInput(
-          ns("edit_sample_qualifiers"),
-          "Sample qualifiers",
-          multiple = TRUE,
-          choices = stats::setNames(
-            sample_qualifiers$qualifier_type_id,
-            sample_qualifiers$qualifier_type_description
-          ),
-          selected = as.character(selected_qualifiers)
-        ),
-        selectizeInput(
-          ns("edit_sample_observers"),
-          "Sampler(s)",
-          multiple = TRUE,
-          choices = observer_choices(shiny::isolate(observers())),
-          selected = as.character(selected_observers),
-          options = list(
-            create = can_create_observer,
-            placeholder = "Select one or more samplers",
-            plugins = list("remove_button"),
-            dropdownParent = "body"
-          )
-        ),
         fluidRow(
           column(
-            8,
-            selectizeInput(
-              ns("edit_sample_share_with"),
-              label = bslib::tooltip(
-                trigger = tagList(
-                  "Visible to",
-                  bsicons::bs_icon("info-circle-fill")
-                ),
-                "To restrict visibility, remove 'All users' and select access groups, then save this sample. Use 'Apply to all new samples' to set the same sharing for all samples in this upload."
-              ),
-              choices = sample_share_choices,
-              selected = selected_share,
-              multiple = TRUE,
-              options = list(
-                placeholder = "All users",
-                plugins = list("remove_button"),
-                dropdownParent = "body"
+            6,
+            with_apply_to_all(
+              "observers",
+              "Sampler(s)",
+              selectizeInput(
+                ns("edit_sample_observers"),
+                "Sampler(s)",
+                multiple = TRUE,
+                choices = observer_choices(shiny::isolate(observers())),
+                selected = as.character(form$observers),
+                options = list(
+                  create = can_create_observer,
+                  placeholder = "Select one or more samplers",
+                  plugins = list("remove_button"),
+                  dropdownParent = "body"
+                )
               )
             )
           ),
           column(
-            4,
-            tags$div(
-              style = "padding-top: 25px;",
-              actionButton(
-                ns("apply_sample_share_with"),
-                "Apply to all new samples",
-                title = "Use this sharing selection for every new sample in the current upload"
+            6,
+            with_apply_to_all(
+              "share_with",
+              "visibility",
+              selectizeInput(
+                ns("edit_sample_share_with"),
+                label = bslib::tooltip(
+                  trigger = tagList(
+                    "Visible to",
+                    bsicons::bs_icon("info-circle-fill")
+                  ),
+                  "To restrict visibility, remove 'All users' and select one or more access groups."
+                ),
+                choices = sample_share_choices,
+                selected = selected_share,
+                multiple = TRUE,
+                options = list(
+                  placeholder = "All users",
+                  plugins = list("remove_button"),
+                  dropdownParent = "body"
+                )
               )
             )
           )
@@ -10450,15 +10764,34 @@ addDiscData <- function(id, language) {
 
     mapping_unit_conversions <- YGwater:::ac_mapping_unit_conversions(con)
 
-    output$mapping_editor <- renderUI({
+    mapping_editor_state <- reactive({
       row <- selected_mapping_row()
       if (is.null(row)) {
+        return(NULL)
+      }
+      mapping <- selected_parameter_mapping()
+      # Result edits in the preview can differ from the saved import mapping.
+      values <- as.list(row)
+      values[names(mapping)] <- mapping
+      list(
+        row = row,
+        mapping = mapping,
+        values = values,
+        token = YGwater:::shiny_ui_ready_token()
+      )
+    })
+
+    output$mapping_editor <- renderUI({
+      editor <- mapping_editor_state()
+      if (is.null(editor)) {
         return(tags$div(
           class = "text-muted",
           "Select a mapping-summary row to edit."
         ))
       }
-      applied_mapping <- selected_parameter_mapping()
+      row <- editor$row
+      applied_mapping <- editor$mapping
+      values <- editor$values
       selected_value <- function(value, default = "") {
         value <- addDiscData_first(value, default)
         if (!addDiscData_present(value)) default else as.character(value)
@@ -10490,7 +10823,7 @@ addDiscData <- function(id, language) {
             tags$p(saved_criteria)
           )
         },
-        YGwater:::shiny_ui_ready(ns("mapping_editor_ready")),
+        YGwater:::shiny_ui_ready(ns("mapping_editor_ready"), editor$token),
         selectInput(
           ns("mapping_scope"),
           "Applies to",
@@ -10514,7 +10847,7 @@ addDiscData <- function(id, language) {
               ns("mapping_parameter"),
               "AquaCache parameter and target units",
               choices = addDiscData_parameter_choices(isolate(params())),
-              selected = selected_value(row$parameter_id[[1]]),
+              selected = selected_value(values$parameter_id),
               options = list(placeholder = "Select AquaCache parameter")
             )
           ),
@@ -10527,7 +10860,7 @@ addDiscData <- function(id, language) {
                 matrix_states$matrix_state_id,
                 matrix_states$matrix_state_name
               ),
-              selected = selected_value(row$matrix_state_id[[1]], "1")
+              selected = selected_value(values$matrix_state_id, "1")
             )
           ),
           column(
@@ -10539,7 +10872,7 @@ addDiscData <- function(id, language) {
                 sample_fractions$sample_fraction_id,
                 sample_fractions$sample_fraction
               ),
-              selected = selected_value(row$sample_fraction_id[[1]])
+              selected = selected_value(values$sample_fraction_id)
             )
           )
         ),
@@ -10553,7 +10886,7 @@ addDiscData <- function(id, language) {
                 result_types$result_type_id,
                 result_types$result_type
               ),
-              selected = selected_value(row$result_type_id[[1]], "2")
+              selected = selected_value(values$result_type_id, "2")
             )
           ),
           column(
@@ -10565,7 +10898,7 @@ addDiscData <- function(id, language) {
                 result_value_types$result_value_type_id,
                 result_value_types$result_value_type
               ),
-              selected = selected_value(row$result_value_type_id[[1]], "1")
+              selected = selected_value(values$result_value_type_id, "1")
             )
           ),
           column(
@@ -10577,7 +10910,7 @@ addDiscData <- function(id, language) {
                 reporting_bases$reporting_basis_id,
                 reporting_bases$reporting_basis
               ),
-              selected = selected_value(row$reporting_basis_id[[1]])
+              selected = selected_value(values$reporting_basis_id)
             )
           )
         ),
@@ -10585,7 +10918,7 @@ addDiscData <- function(id, language) {
           ns,
           "mapping_chem_",
           chemistry_catalogues,
-          row
+          values
         ),
         discrete_protocol_input(
           ns("mapping_protocol"),
@@ -10605,7 +10938,7 @@ addDiscData <- function(id, language) {
                 selected_value(row$source_unit[[1]], "unitless"),
                 "] by"
               ),
-              value = addDiscData_num(row$conversion[[1]], 1)
+              value = addDiscData_num(values$conversion, 1)
             )
           ),
           column(
@@ -10613,7 +10946,7 @@ addDiscData <- function(id, language) {
             numericInput(
               ns("mapping_result_offset"),
               "Then add",
-              value = addDiscData_num(row$result_offset[[1]], 0)
+              value = addDiscData_num(values$result_offset, 0)
             )
           ),
           column(
@@ -10657,6 +10990,7 @@ addDiscData <- function(id, language) {
     })
 
     mapping_suggestions <- reactive(mapping_chemistry_suggestions(con))
+    initialized_mapping_editor <- reactiveVal(NULL)
     observeEvent(
       list(
         input$mapping_editor_ready,
@@ -10664,16 +10998,26 @@ addDiscData <- function(id, language) {
         input$mapping_matrix_state
       ),
       {
-        req(input$mapping_editor_ready)
+        editor <- mapping_editor_state()
+        req(
+          !is.null(editor),
+          identical(input$mapping_editor_ready, editor$token)
+        )
+        values <- editor$values
+        initializing <- !identical(initialized_mapping_editor(), editor$token)
+        parameter_id <- if (initializing) {
+          addDiscData_int(values$parameter_id)
+        } else {
+          addDiscData_int(input$mapping_parameter)
+        }
+        matrix_state_id <- if (initializing) {
+          addDiscData_int(values$matrix_state_id, 1L)
+        } else {
+          addDiscData_int(input$mapping_matrix_state, 1L)
+        }
         parameter_rows <- params()
-        parameter_index <- match(
-          addDiscData_int(input$mapping_parameter),
-          parameter_rows$parameter_id
-        )
-        matrix_index <- match(
-          addDiscData_int(input$mapping_matrix_state),
-          matrix_states$matrix_state_id
-        )
+        parameter_index <- match(parameter_id, parameter_rows$parameter_id)
+        matrix_index <- match(matrix_state_id, matrix_states$matrix_state_id)
         update_mapping_chemistry(
           session,
           "mapping_",
@@ -10681,51 +11025,43 @@ addDiscData <- function(id, language) {
           matrix_states$matrix_state_code[matrix_index],
           chemistry_catalogues,
           reporting_bases,
-          mapping_suggestions()
+          mapping_suggestions(),
+          initial_values = if (initializing) values else NULL
         )
-      }
-    )
-
-    observeEvent(
-      list(
-        input$mapping_editor_ready,
-        input$mapping_parameter,
-        input$mapping_matrix_state
-      ),
-      {
-        row <- selected_mapping_row()
-        req(!is.null(row), input$mapping_parameter)
-        target <- addDiscData_target_unit(
-          params(),
-          addDiscData_int(input$mapping_parameter),
-          addDiscData_int(input$mapping_matrix_state, 1L),
-          matrix_states
-        )
+        if (initializing) {
+          # The new controls already carry the saved multiplier and offset.
+          initialized_mapping_editor(editor$token)
+          return()
+        }
+        req(!is.na(parameter_id))
         if (
-          identical(
-            addDiscData_int(input$mapping_parameter),
-            addDiscData_int(row$parameter_id)
-          ) &&
+          identical(parameter_id, addDiscData_int(values$parameter_id)) &&
             identical(
-              addDiscData_int(input$mapping_matrix_state, 1L),
-              addDiscData_int(row$matrix_state_id, 1L)
+              matrix_state_id,
+              addDiscData_int(values$matrix_state_id, 1L)
             )
         ) {
-          # Loading a saved mapping must retain its custom multiplier and offset.
+          # Returning to the saved target restores its multiplier and offset.
           updateNumericInput(
             session,
             "mapping_conversion",
-            value = addDiscData_num(row$conversion, 1)
+            value = addDiscData_num(values$conversion, 1)
           )
           updateNumericInput(
             session,
             "mapping_result_offset",
-            value = addDiscData_num(row$result_offset, 0)
+            value = addDiscData_num(values$result_offset, 0)
           )
           return()
         }
+        target <- addDiscData_target_unit(
+          parameter_rows,
+          parameter_id,
+          matrix_state_id,
+          matrix_states
+        )
         suggestion <- YGwater:::ac_mapping_conversion(
-          row$source_unit,
+          editor$row$source_unit,
           target,
           mapping_unit_conversions
         )
@@ -10741,8 +11077,7 @@ addDiscData <- function(id, language) {
             value = suggestion$scale_b
           )
         }
-      },
-      ignoreInit = TRUE
+      }
     )
 
     output$mapping_target_unit <- renderText({
@@ -11465,6 +11800,83 @@ addDiscData <- function(id, language) {
       source[order(tolower(source))]
     })
 
+    new_location_row_keys <- reactive({
+      sources <- unmapped_location_sources()
+      context <- list(
+        data$raw_file_path,
+        data$preview_profile_key,
+        location_project_id()
+      )
+      # Keep inputs tied to their source when completed rows leave the table.
+      keys <- vapply(
+        tolower(sources),
+        function(source) {
+          rlang::hash(list(context, source))
+        },
+        character(1)
+      )
+      stats::setNames(keys, sources)
+    })
+    new_location_input_id <- function(field, row) {
+      paste0("new_location_", field, "_", row)
+    }
+    new_location_row_selected <- function(row) {
+      isTRUE(input[[new_location_input_id("create", row)]])
+    }
+
+    # Refresh when entering the tab, including locations created in other sessions.
+    observeEvent(
+      input$workflow_tabs,
+      {
+        if (identical(input$workflow_tabs, "create_locations")) {
+          locations(read_locations())
+        }
+      },
+      ignoreInit = TRUE
+    )
+
+    location_identity <- reactive({
+      current <- locations()
+      list(name = tolower(current$name), code = tolower(current$location_code))
+    })
+    new_location_conflict_ids <- reactive({
+      row_keys <- new_location_row_keys()
+      ids <- character()
+      if (!length(row_keys)) {
+        return(ids)
+      }
+      known <- location_identity()
+      for (field in c("name", "code")) {
+        field_ids <- new_location_input_id(field, unname(row_keys))
+        defaults <- if (field == "name") {
+          names(row_keys)
+        } else {
+          rep("", length(row_keys))
+        }
+        values <- vapply(
+          seq_along(field_ids),
+          function(i) {
+            trimws(addDiscData_first(input[[field_ids[[i]]]], defaults[[i]]))
+          },
+          character(1)
+        )
+        used <- !is.na(values) & nzchar(values) & tolower(values) %in% known[[field]]
+        if (any(used)) {
+          ids <- c(ids, ns(field_ids[used]))
+        }
+      }
+      ids
+    })
+    observeEvent(new_location_conflict_ids(), {
+      session$sendCustomMessage(
+        "addDiscData.locationConflicts",
+        list(
+          container = ns("new_location_rows"),
+          ids = as.list(new_location_conflict_ids())
+        )
+      )
+    })
+
     observe({
       sources <- unmapped_location_sources()
       updateSelectizeInput(
@@ -11476,8 +11888,8 @@ addDiscData <- function(id, language) {
     })
 
     output$new_location_rows <- renderUI({
-      sources <- unmapped_location_sources()
-      if (!length(sources)) {
+      row_keys <- new_location_row_keys()
+      if (!length(row_keys)) {
         return(tags$p(
           class = "text-muted",
           if (is.null(data$raw_file_path)) {
@@ -11489,7 +11901,7 @@ addDiscData <- function(id, language) {
       }
 
       input_id <- function(field, row) {
-        ns(paste0("new_location_", field, "_", row))
+        ns(new_location_input_id(field, row))
       }
       type_choices <- c(
         "Choose a type" = "",
@@ -11512,8 +11924,10 @@ addDiscData <- function(id, language) {
         tags$table(
           class = "table table-sm table-striped align-middle",
           tags$thead(tags$tr(
+            tags$th("Create location"),
             tags$th("Unmapped source location"),
             tags$th("Create mapping"),
+            tags$th("Location code"),
             tags$th("English name *"),
             tags$th(
               "Alias",
@@ -11532,28 +11946,73 @@ addDiscData <- function(id, language) {
               tabindex = "0"
             )
           )),
-          tags$tbody(lapply(seq_along(sources), function(i) {
+          tags$tbody(lapply(seq_along(row_keys), function(i) {
+            source <- names(row_keys)[[i]]
+            row <- row_keys[[i]]
+            create_id <- new_location_input_id("create", row)
+            mapping_id <- new_location_input_id("create_mapping", row)
+            code_id <- new_location_input_id("code", row)
+            name_id <- new_location_input_id("name", row)
+            create <- !identical(isolate(input[[create_id]]), FALSE)
             tags$tr(
-              tags$th(scope = "row", sources[[i]]),
-              tags$td(checkboxInput(
-                input_id("create_mapping", i),
-                NULL,
-                value = TRUE
-              )),
+              class = if (!create) "new-location-row-skipped",
+              tags$td(
+                class = "new-location-create",
+                checkboxInput(
+                  ns(create_id),
+                  tags$span(
+                    class = "visually-hidden",
+                    paste("Create location for", source)
+                  ),
+                  value = create
+                )
+              ),
+              tags$th(scope = "row", source),
+              tags$td(
+                class = "new-location-mapping",
+                checkboxInput(
+                  ns(mapping_id),
+                  tags$span(
+                    class = "visually-hidden",
+                    paste("Create mapping for", source)
+                  ),
+                  value = create &&
+                    !identical(isolate(input[[mapping_id]]), FALSE)
+                )
+              ),
+              tags$td(
+                class = "new-location-code",
+                textInput(
+                  ns(code_id),
+                  tags$span(
+                    class = "visually-hidden",
+                    paste("Location code for", source)
+                  ),
+                  value = addDiscData_first(isolate(input[[code_id]]), ""),
+                  placeholder = "Leave empty to auto generate (recommended)",
+                  width = "310px"
+                )
+              ),
+              tags$td(
+                class = "new-location-name",
+                textInput(
+                  ns(name_id),
+                  tags$span(
+                    class = "visually-hidden",
+                    paste("English name for", source)
+                  ),
+                  value = addDiscData_first(isolate(input[[name_id]]), source),
+                  width = "190px"
+                )
+              ),
               tags$td(textInput(
-                input_id("name", i),
-                NULL,
-                value = sources[[i]],
-                width = "190px"
-              )),
-              tags$td(textInput(
-                input_id("alias", i),
+                input_id("alias", row),
                 NULL,
                 value = "",
                 width = "140px"
               )),
               tags$td(selectizeInput(
-                input_id("type", i),
+                input_id("type", row),
                 NULL,
                 choices = type_choices,
                 selected = "",
@@ -11561,7 +12020,7 @@ addDiscData <- function(id, language) {
                 width = "175px"
               )),
               tags$td(numericInput(
-                input_id("latitude", i),
+                input_id("latitude", row),
                 NULL,
                 value = NA,
                 min = -90,
@@ -11570,7 +12029,7 @@ addDiscData <- function(id, language) {
                 width = "125px"
               )),
               tags$td(numericInput(
-                input_id("longitude", i),
+                input_id("longitude", row),
                 NULL,
                 value = NA,
                 min = -180,
@@ -11579,7 +12038,7 @@ addDiscData <- function(id, language) {
                 width = "125px"
               )),
               tags$td(selectizeInput(
-                input_id("network", i),
+                input_id("network", row),
                 NULL,
                 choices = network_choices,
                 selected = NULL,
@@ -11591,7 +12050,7 @@ addDiscData <- function(id, language) {
                 width = "180px"
               )),
               tags$td(selectizeInput(
-                input_id("project", i),
+                input_id("project", row),
                 NULL,
                 choices = project_choices,
                 selected = isolate(as.character(location_project_id())),
@@ -11603,7 +12062,7 @@ addDiscData <- function(id, language) {
                 width = "180px"
               )),
               tags$td(selectizeInput(
-                input_id("share_with", i),
+                input_id("share_with", row),
                 NULL,
                 choices = location_share_choices,
                 selected = "public_reader",
@@ -11616,7 +12075,7 @@ addDiscData <- function(id, language) {
                 width = "180px"
               )),
               tags$td(textAreaInput(
-                input_id("note", i),
+                input_id("note", row),
                 NULL,
                 value = "",
                 rows = 2,
@@ -11628,7 +12087,7 @@ addDiscData <- function(id, language) {
       )
     })
 
-    new_location_map_row <- reactiveVal(NA_integer_)
+    new_location_map_row <- reactiveVal(NULL)
     new_location_map_center <- reactiveVal(
       list(lat = 64, lon = -135, zoom = 4)
     )
@@ -11789,22 +12248,22 @@ addDiscData <- function(id, language) {
     observeEvent(
       input$open_new_location_map,
       {
-        sources <- unmapped_location_sources()
-        source <- as.character(input$new_location_map_target)
-        row <- match(source, sources)
-        if (is.na(row)) {
+        row_keys <- new_location_row_keys()
+        source <- addDiscData_first(input$new_location_map_target, "")
+        row <- unname(row_keys[source])
+        if (is.na(row) || !new_location_row_selected(row)) {
           showNotification(
-            "Choose an unmapped source location before opening the map.",
+            "Choose a row with Create location checked before opening the map.",
             type = "warning"
           )
           return()
         }
 
         latitude <- addDiscData_num(
-          input[[paste0("new_location_latitude_", row)]]
+          input[[new_location_input_id("latitude", row)]]
         )
         longitude <- addDiscData_num(
-          input[[paste0("new_location_longitude_", row)]]
+          input[[new_location_input_id("longitude", row)]]
         )
         has_coordinates <- is.finite(latitude) && is.finite(longitude)
         center <- if (has_coordinates) {
@@ -11900,21 +12359,25 @@ addDiscData <- function(id, language) {
           return()
         }
         row <- new_location_map_row()
-        if (is.na(row)) {
+        if (
+          is.null(row) ||
+            !row %in% new_location_row_keys() ||
+            !new_location_row_selected(row)
+        ) {
           showNotification(
-            "Choose an unmapped source location before opening the map.",
+            "Choose a row with Create location checked to set its coordinates.",
             type = "warning"
           )
           return()
         }
         updateNumericInput(
           session,
-          paste0("new_location_latitude_", row),
+          new_location_input_id("latitude", row),
           value = selection$lat
         )
         updateNumericInput(
           session,
-          paste0("new_location_longitude_", row),
+          new_location_input_id("longitude", row),
           value = selection$lon
         )
         removeModal()
@@ -11933,8 +12396,8 @@ addDiscData <- function(id, language) {
     observeEvent(
       input$create_new_locations,
       {
-        sources <- unmapped_location_sources()
-        if (!length(sources)) {
+        row_keys <- new_location_row_keys()
+        if (!length(row_keys)) {
           showNotification(
             "There are no unmapped source locations to create.",
             type = "warning"
@@ -11948,15 +12411,25 @@ addDiscData <- function(id, language) {
           )
           return()
         }
+        create <- vapply(row_keys, new_location_row_selected, logical(1))
+        if (!any(create)) {
+          showNotification(
+            "Select at least one location to create.",
+            type = "warning"
+          )
+          return()
+        }
+        sources <- names(row_keys)[create]
+        rows <- unname(row_keys[create])
         read_text <- function(field, row, default = "") {
-          value <- input[[paste0("new_location_", field, "_", row)]]
+          value <- input[[new_location_input_id(field, row)]]
           if (is.null(value) || !length(value) || is.na(value[[1]])) {
             return(default)
           }
           trimws(as.character(value[[1]]))
         }
         read_ids <- function(field, row) {
-          value <- input[[paste0("new_location_", field, "_", row)]]
+          value <- input[[new_location_input_id(field, row)]]
           if (is.null(value) || !length(value)) {
             return(integer())
           }
@@ -11970,60 +12443,63 @@ addDiscData <- function(id, language) {
         }
         read_share <- function(row) {
           addDiscData_share_selection(
-            input[[paste0("new_location_share_with_", row)]],
+            input[[new_location_input_id("share_with", row)]],
             location_share_choices
           )
         }
         names <- vapply(
-          seq_along(sources),
-          function(i) {
-            read_text("name", i)
-          },
-          character(1)
+          rows,
+          function(row) read_text("name", row),
+          character(1),
+          USE.NAMES = FALSE
         )
+        location_codes <- addDiscData_optional_text(vapply(
+          rows,
+          function(row) read_text("code", row),
+          character(1),
+          USE.NAMES = FALSE
+        ))
         aliases <- vapply(
-          seq_along(sources),
-          function(i) {
-            value <- read_text("alias", i)
+          rows,
+          function(row) {
+            value <- read_text("alias", row)
             if (nzchar(value)) value else NA_character_
           },
-          character(1)
+          character(1),
+          USE.NAMES = FALSE
         )
         types <- vapply(
-          seq_along(sources),
-          function(i) {
-            addDiscData_int(read_text("type", i))
-          },
-          integer(1)
+          rows,
+          function(row) addDiscData_int(read_text("type", row)),
+          integer(1),
+          USE.NAMES = FALSE
         )
         latitude <- vapply(
-          seq_along(sources),
-          function(i) {
-            addDiscData_num(input[[paste0("new_location_latitude_", i)]])
+          rows,
+          function(row) {
+            addDiscData_num(input[[new_location_input_id("latitude", row)]])
           },
-          numeric(1)
+          numeric(1),
+          USE.NAMES = FALSE
         )
         longitude <- vapply(
-          seq_along(sources),
-          function(i) {
-            addDiscData_num(input[[paste0("new_location_longitude_", i)]])
+          rows,
+          function(row) {
+            addDiscData_num(input[[new_location_input_id("longitude", row)]])
           },
-          numeric(1)
+          numeric(1),
+          USE.NAMES = FALSE
         )
         networks <- lapply(
-          seq_along(sources),
-          function(i) {
-            read_ids("network", i)
-          }
+          rows,
+          function(row) read_ids("network", row)
         )
         projects <- lapply(
-          seq_along(sources),
-          function(i) {
-            read_ids("project", i)
-          }
+          rows,
+          function(row) read_ids("project", row)
         )
         shares <- tryCatch(
-          lapply(seq_along(sources), read_share),
+          lapply(rows, read_share),
           error = function(e) e
         )
         if (inherits(shares, "error")) {
@@ -12044,12 +12520,13 @@ addDiscData <- function(id, language) {
           integer(1)
         )
         notes <- vapply(
-          seq_along(sources),
-          function(i) {
-            value <- read_text("note", i)
+          rows,
+          function(row) {
+            value <- read_text("note", row)
             if (nzchar(value)) value else NA_character_
           },
-          character(1)
+          character(1),
+          USE.NAMES = FALSE
         )
 
         if (any(!nzchar(names))) {
@@ -12085,6 +12562,13 @@ addDiscData <- function(id, language) {
           )
           return()
         }
+        if (anyDuplicated(tolower(location_codes[!is.na(location_codes)]))) {
+          showNotification(
+            "Each supplied location code must be unique.",
+            type = "error"
+          )
+          return()
+        }
         coordinates <- paste(
           format(latitude, digits = 12),
           format(longitude, digits = 12)
@@ -12108,7 +12592,7 @@ addDiscData <- function(id, language) {
         location_rows <- data.frame(
           name = names,
           alias = aliases,
-          location_code = rep(NA_character_, length(sources)),
+          location_code = location_codes,
           latitude = latitude,
           longitude = longitude,
           share_with = vapply(
@@ -12130,11 +12614,12 @@ addDiscData <- function(id, language) {
           path = data$raw_file_path,
           location_project_id = location_project_id(),
           create_mapping = vapply(
-            seq_along(sources),
-            function(i) {
-              isTRUE(input[[paste0("new_location_create_mapping_", i)]])
+            rows,
+            function(row) {
+              isTRUE(input[[new_location_input_id("create_mapping", row)]])
             },
-            logical(1)
+            logical(1),
+            USE.NAMES = FALSE
           ),
           sources = sources,
           names = names,
@@ -12358,6 +12843,7 @@ addDiscData <- function(id, language) {
           DT::datatable(
             display,
             class = "display nowrap",
+            callback = addDiscData_scroll_preview_table(),
             editable = list(
               target = "cell",
               disable = list(columns = disabled_columns)
@@ -12378,7 +12864,6 @@ addDiscData <- function(id, language) {
                   "No results for this sample. Create a result below."
                 }
               ),
-              scrollX = TRUE,
               pageLength = 10,
               columnDefs = list(list(
                 targets = match("Parameter", names(display)) - 1L,
@@ -12396,13 +12881,7 @@ addDiscData <- function(id, language) {
                   })()",
                   jsonlite::toJSON(as.integer(source_parameter_rows))
                 ))
-              )),
-              initComplete = htmlwidgets::JS(
-                "function(settings, json) {",
-                "$(this.api().table().header()).css({'font-size': '90%'});",
-                "$(this.api().table().body()).css({'font-size': '80%'});",
-                "}"
-              )
+              ))
             )
           ),
           source_columns = c(
@@ -12834,7 +13313,8 @@ addDiscData <- function(id, language) {
       } else {
         NULL
       },
-      removed_samples = data$removed_sample_keys
+      removed_samples = data$removed_sample_keys,
+      field_result_type_ids = field_result_type_ids
     ))
     pending_upload_review <- reactiveVal(NULL)
     upload_review_number <- reactiveVal(0L)
@@ -13441,8 +13921,7 @@ addDiscData <- function(id, language) {
         return()
       }
 
-      summary <- result$summary
-      names(summary) <- c(
+      names(result$summary) <- c(
         "Sample ID",
         "Source",
         "Source sample ID",
@@ -13451,7 +13930,7 @@ addDiscData <- function(id, language) {
         "AquaCache sub-location",
         "Sample action"
       )
-      upload_summary(summary)
+      upload_report(result)
       data$df <- addDiscData_empty_table()
       data$preview_base <- addDiscData_empty_table()
       data$removed_sample_keys <- character()
@@ -13550,11 +14029,10 @@ addDiscData <- function(id, language) {
         paste0("discrete-upload-summary-", Sys.Date(), ".xlsx")
       },
       content = function(file) {
-        openxlsx::write.xlsx(
-          upload_summary(),
-          file = file,
-          asTable = TRUE,
-          overwrite = TRUE
+        addDiscData_write_upload_workbook(
+          session$userData$AquaCache,
+          req(upload_report()),
+          file
         )
       }
     )
