@@ -2405,7 +2405,8 @@ addDiscData_parse_upload <- function(
   profile,
   negative_values_are_mdl = FALSE,
   negative_mdl_exclusions = addDiscData_negative_mdl_defaults(),
-  preprocessed = NULL
+  preprocessed = NULL,
+  keep_processed_rows = FALSE
 ) {
   # Keep all source rows until layout detection is complete. Filter by the
   # original name before converting text results or mapping database parameters.
@@ -2478,6 +2479,10 @@ addDiscData_parse_upload <- function(
       worksheet = prepared$worksheet,
       media_by_location_suffix = adapter$media_by_location_suffix
     )
+    # Keep the adapter output for preview downloads before applying import rules.
+    if (keep_processed_rows) {
+      preprocessing$rows <- prepared$rows
+    }
   }
   exclusions <- addDiscData_profile_value(
     profile,
@@ -2521,6 +2526,16 @@ addDiscData_parse_upload <- function(
     preprocessing = preprocessing
   )
   out
+}
+
+addDiscData_write_processed_workbook <- function(rows, file) {
+  openxlsx::write.xlsx(
+    rows,
+    file = file,
+    sheetName = "Preprocessed",
+    firstRow = TRUE,
+    withFilter = nrow(rows) > 0L
+  )
 }
 
 addDiscData_preprocessor_omissions <- function(report) {
@@ -3506,7 +3521,8 @@ addDiscData_run_mapping_save <- function(request) {
           request$path,
           profile,
           negative_values_are_mdl = request$negative_values_are_mdl,
-          negative_mdl_exclusions = request$negative_mdl_exclusions
+          negative_mdl_exclusions = request$negative_mdl_exclusions,
+          keep_processed_rows = TRUE
         )
         exclusion_report <- attr(parsed, "analyte_exclusions")
         location_mappings <- AquaCache::getImportLocationMappings(
@@ -5411,9 +5427,13 @@ addDiscDataUI <- function(id) {
                   )
                 ),
                 uiOutput(ns("negative_mdl_exclusion_status")),
-                bslib::input_task_button(
-                  ns("preview_file"),
-                  "Parse file"
+                tags$div(
+                  class = "d-flex flex-wrap align-items-center gap-2",
+                  bslib::input_task_button(
+                    ns("preview_file"),
+                    "Parse file"
+                  ),
+                  uiOutput(ns("processed_workbook_download"))
                 )
               )
             )
@@ -5512,8 +5532,16 @@ addDiscDataUI <- function(id) {
           uiOutput(ns("possible_sample_matches")),
           tags$div(
             class = "mb-3",
-            actionButton(ns("new_sample"), "New sample", class = "addDiscData-new"),
-            actionButton(ns("remove_sample"), "Remove sample", class = "btn-danger"),
+            actionButton(
+              ns("new_sample"),
+              "New sample",
+              class = "addDiscData-new"
+            ),
+            actionButton(
+              ns("remove_sample"),
+              "Remove sample",
+              class = "btn-danger"
+            ),
             actionButton(
               ns("review_sample_matches"),
               "Review matches for selected sample"
@@ -5570,8 +5598,16 @@ addDiscDataUI <- function(id) {
           DT::DTOutput(ns("data_table")),
           tags$div(
             class = "mb-3",
-            actionButton(ns("new_result"), "New result", class = "addDiscData-new"),
-            actionButton(ns("remove_result"), "Remove result", class = "btn-danger")
+            actionButton(
+              ns("new_result"),
+              "New result",
+              class = "addDiscData-new"
+            ),
+            actionButton(
+              ns("remove_result"),
+              "Remove result",
+              class = "btn-danger"
+            )
           ),
           bslib::accordion(
             id = ns("manual_result_accordion"),
@@ -6615,6 +6651,33 @@ addDiscData <- function(id, language) {
       addDiscData_preprocessor_instructions(adapter)
     })
 
+    processed_workbook_rows <- reactive({
+      rows <- data$analyte_exclusions$preprocessing$rows
+      req(
+        input$file,
+        !is.null(rows),
+        identical(input$entry_mode, "file"),
+        isFALSE(data$preview_is_stale),
+        identical(input$file$datapath, data$raw_file_path),
+        identical(input$import_profile, data$preview_profile_key)
+      )
+      rows
+    })
+    output$processed_workbook_download <- renderUI({
+      processed_workbook_rows()
+      downloadButton(ns("download_processed_workbook"), "See processed file")
+    })
+    output$download_processed_workbook <- downloadHandler(
+      filename = function() {
+        name <- req(input$file$name[[1L]])
+        paste0(tools::file_path_sans_ext(basename(name)), "-preprocessed.xlsx")
+      },
+      content = function(file) {
+        addDiscData_write_processed_workbook(processed_workbook_rows(), file)
+      },
+      contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
     import_worker <- YGwater:::mirai_worker_environment(c(
       "addDiscData_parse_upload",
       "addDiscData_run_mapping_save",
@@ -6639,7 +6702,8 @@ addDiscData <- function(id, language) {
                 request$path,
                 request$profile,
                 negative_values_are_mdl = request$negative_values_are_mdl,
-                negative_mdl_exclusions = request$negative_mdl_exclusions
+                negative_mdl_exclusions = request$negative_mdl_exclusions,
+                keep_processed_rows = TRUE
               )
             ),
             error = function(e) {
@@ -6753,7 +6817,8 @@ addDiscData <- function(id, language) {
           path,
           profile,
           negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
-          negative_mdl_exclusions = data$negative_mdl_exclusions
+          negative_mdl_exclusions = data$negative_mdl_exclusions,
+          keep_processed_rows = TRUE
         )
       }
       if (
