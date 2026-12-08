@@ -78,6 +78,7 @@ addDiscData_empty_table <- function() {
     mapping_status = character(),
     source_code = character(),
     source_row_number = integer(),
+    preview_removed_result_key = character(),
     stringsAsFactors = FALSE
   )
 }
@@ -298,7 +299,11 @@ addDiscData_sample_targets <- function(con, sample_ids) {
 }
 
 addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
-  if (!nrow(current) || !nrow(previous)) {
+  removed <- rep(FALSE, nrow(current))
+  if (!is.null(current$preview_removed_result_key)) {
+    removed <- !is.na(current$preview_removed_result_key)
+  }
+  if (!nrow(current) || (!nrow(previous) && !any(removed))) {
     return(recalculated)
   }
 
@@ -330,8 +335,19 @@ addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
   current_keys <- make_keys(current)
   previous_keys <- make_keys(previous)
   recalculated_keys <- make_keys(recalculated)
+  # Keep removed rows in the draft so duplicate source rows retain their order
+  # and a removal survives even when the source row temporarily disappears.
+  saved_keys <- which(addDiscData_present(current$preview_removed_result_key))
+  current_keys[saved_keys] <- current$preview_removed_result_key[saved_keys]
   previous_index <- match(current_keys, previous_keys)
   recalculated_index <- match(current_keys, recalculated_keys)
+  removed_matches <- which(removed & !is.na(recalculated_index))
+  if (length(removed_matches)) {
+    recalculated$preview_removed_result_key[recalculated_index[
+      removed_matches
+    ]] <-
+      current_keys[removed_matches]
+  }
   fallback_fields <- intersect(
     c("source_row_number", "source_sample_id"),
     key_fields
@@ -340,7 +356,7 @@ addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
     fallback_current <- make_keys(current, fallback_fields)
     fallback_previous <- make_keys(previous, fallback_fields)
     fallback_recalculated <- make_keys(recalculated, fallback_fields)
-    missing_match <- which(is.na(recalculated_index))
+    missing_match <- which(is.na(recalculated_index) & !removed)
     fallback_old <- match(fallback_current[missing_match], fallback_previous)
     fallback_new <- match(
       fallback_current[missing_match],
@@ -449,6 +465,12 @@ addDiscData_merge_preview_edits <- function(recalculated, current, previous) {
     }
   }
 
+  keep[removed] <- is.na(recalculated_index[removed])
+  if (any(removed & keep)) {
+    current$preview_removed_result_key[removed & keep] <- current_keys[
+      removed & keep
+    ]
+  }
   if (any(keep)) {
     preserved <- current[keep, names(recalculated), drop = FALSE]
     recalculated <- data.table::rbindlist(
@@ -1475,6 +1497,7 @@ addDiscData_common_rows <- function(
   out$existing_sample_id <- rep(NA_integer_, nrow(out))
   out$existing_sample_version <- rep(NA_character_, nrow(out))
   out$source_row_number <- source_row_number
+  out$preview_removed_result_key <- rep(NA_character_, nrow(out))
   out$source_matching_values <- rep("{}", nrow(out))
   out$parameter_mapping_id <- rep(NA_integer_, nrow(out))
   out
@@ -3676,8 +3699,12 @@ addDiscData_run_location_create <- function(request) {
   )
 }
 
-addDiscData_preview_result_indices <- function(rows) {
-  which(!(rows$source_code %in% "YGwater-manual" & is.na(rows$parameter_id)))
+addDiscData_preview_result_indices <- function(rows, removed_samples = NULL) {
+  which(
+    !(rows$source_code %in% "YGwater-manual" & is.na(rows$parameter_id)) &
+      !rows$sample_key %in% removed_samples &
+      is.na(rows$preview_removed_result_key)
+  )
 }
 
 addDiscData_preview_row_label <- function(rows) {
@@ -3688,33 +3715,46 @@ addDiscData_preview_row_label <- function(rows) {
   )
 }
 
-# Plan a partial upload without changing the preview. Unassigned workbook
-# results and explicitly skipped flags can be omitted; malformed mapped results
-# remain in the plan and must pass the ordinary scientific/sample validation.
-addDiscData_upload_plan <- function(rows, sample_key = NULL) {
+# Account for explicit removals, unmapped workbook results and skipped flags.
+# Included results still have to pass scientific and sample validation.
+addDiscData_upload_plan <- function(
+  rows,
+  sample_key = NULL,
+  removed_samples = NULL
+) {
   rows <- data.table::as.data.table(data.table::copy(rows))
   file_rows <- addDiscData_present(rows$source_code) &
     rows$source_code != "YGwater-manual"
   missing_parameter <- is.na(rows$parameter_id) |
     !addDiscData_present(rows$parameter_id)
   shells <- rows$source_code %in% "YGwater-manual" & missing_parameter
+  removed_sample <- !shells & rows$sample_key %in% removed_samples
+  removed_result <- !shells &
+    !removed_sample &
+    !is.na(rows$preview_removed_result_key)
+  removed <- removed_sample | removed_result
   excluded_sample <- !shells &
+    !removed &
     !is.null(sample_key) &
     !rows$sample_key %in% sample_key
   skipped <- !shells &
+    !removed &
     !excluded_sample &
     rows$result_flag_action %in% "skip_result"
   unmapped <- !shells &
+    !removed &
     !excluded_sample &
     !skipped &
     file_rows &
     missing_parameter
-  omitted <- excluded_sample | skipped | unmapped
+  omitted <- removed | excluded_sample | skipped | unmapped
   keep <- !shells & !omitted
   reason <- rep(NA_character_, nrow(rows))
   reason[unmapped] <- "No AquaCache parameter mapping"
   reason[skipped] <- "Skipped by result-flag mapping"
   reason[excluded_sample] <- "Sample excluded from this upload"
+  reason[removed_sample] <- "Sample removed from the preview"
+  reason[removed_result] <- "Result removed from the preview"
   omissions <- data.table::data.table(
     source = rows$source_code[omitted],
     parameter_code = rows$source_parameter_code[omitted],
@@ -3743,6 +3783,7 @@ addDiscData_upload_plan <- function(rows, sample_key = NULL) {
     total_results = sum(!shells),
     included_results = sum(keep),
     omitted_results = sum(omitted),
+    preview_removed_results = sum(removed),
     unmapped_results = sum(unmapped),
     sample_excluded_results = sum(excluded_sample),
     flag_skipped_results = sum(skipped),
@@ -5177,7 +5218,37 @@ addDiscDataUI <- function(id) {
     YGwater:::shiny_ui_ready(ns("ui_ready")),
     page_fluid(
       tags$head(tags$style(HTML(
-        "html body table.dataTable.dataTable.dataTable tbody tr:not(.selected) > td.addDiscData-source-column,
+        ".btn.addDiscData-new {
+          --bs-btn-color: #fff;
+          --bs-btn-bg: #2265a9;
+          --bs-btn-border-color: #2265a9;
+          --bs-btn-hover-color: #fff;
+          --bs-btn-hover-bg: #194f87;
+          --bs-btn-hover-border-color: #194f87;
+          --bs-btn-focus-shadow-rgb: 34, 101, 169;
+          --bs-btn-active-color: #fff;
+          --bs-btn-active-bg: #143f6d;
+          --bs-btn-active-border-color: #143f6d;
+        }
+        .addDiscData-sample-editor {
+          --addDiscData-editor-heading: #245e57;
+          --addDiscData-editor-background: #edf7f3;
+        }
+        .addDiscData-result-editor {
+          --addDiscData-editor-heading: #275587;
+          --addDiscData-editor-background: #edf4fb;
+        }
+        .accordion.addDiscData-editor {
+          --bs-accordion-bg: var(--addDiscData-editor-background);
+          --bs-accordion-btn-bg: var(--addDiscData-editor-heading);
+          --bs-accordion-active-bg: var(--addDiscData-editor-heading);
+          --bs-accordion-btn-color: #fff;
+          --bs-accordion-active-color: #fff;
+        }
+        .addDiscData-editor > .accordion-item > .accordion-header > .accordion-button::after {
+          filter: brightness(0) invert(1);
+        }
+        html body table.dataTable.dataTable.dataTable tbody tr:not(.selected) > td.addDiscData-source-column,
         table.dataTable thead tr > th.addDiscData-source-column {
           --bs-table-bg: #e8f1fb !important;
           --bs-table-bg-type: #e8f1fb !important;
@@ -5431,7 +5502,7 @@ addDiscDataUI <- function(id) {
           uiOutput(ns("analyte_exclusions")),
           tags$h4("Samples"),
           helpText(
-            "Select a sample to review its results or edit its details. Choose New sample below the table to start a blank entry."
+            "Select a sample to review it. Remove sample excludes the selected sample and all its results from this upload."
           ),
           tags$p(
             class = "small text-muted",
@@ -5441,7 +5512,8 @@ addDiscDataUI <- function(id) {
           uiOutput(ns("possible_sample_matches")),
           tags$div(
             class = "mb-3",
-            actionButton(ns("new_sample"), "New sample"),
+            actionButton(ns("new_sample"), "New sample", class = "addDiscData-new"),
+            actionButton(ns("remove_sample"), "Remove sample", class = "btn-danger"),
             actionButton(
               ns("review_sample_matches"),
               "Review matches for selected sample"
@@ -5453,6 +5525,7 @@ addDiscDataUI <- function(id) {
           ),
           bslib::accordion(
             id = ns("sample_detail_accordion"),
+            class = "addDiscData-editor addDiscData-sample-editor",
             open = FALSE,
             bslib::accordion_panel(
               id = ns("sample_detail_panel"),
@@ -5492,15 +5565,17 @@ addDiscDataUI <- function(id) {
           tags$hr(),
           uiOutput(ns("selected_sample_results_heading")),
           helpText(
-            "Select a result to edit it, or choose New result below the table to start a blank entry. Changes stay in this preview until you upload."
+            "Select a result to edit it or remove it from this upload. Changes apply to the current preview."
           ),
           DT::DTOutput(ns("data_table")),
           tags$div(
             class = "mb-3",
-            actionButton(ns("new_result"), "New result")
+            actionButton(ns("new_result"), "New result", class = "addDiscData-new"),
+            actionButton(ns("remove_result"), "Remove result", class = "btn-danger")
           ),
           bslib::accordion(
             id = ns("manual_result_accordion"),
+            class = "addDiscData-editor addDiscData-result-editor",
             open = FALSE,
             bslib::accordion_panel(
               id = ns("manual_result_panel"),
@@ -5597,6 +5672,7 @@ addDiscData <- function(id, language) {
     data <- reactiveValues(
       df = addDiscData_empty_table(),
       preview_base = addDiscData_empty_table(),
+      removed_sample_keys = character(),
       analyte_exclusions = NULL,
       raw_file_path = NULL,
       selected_file_path = NULL,
@@ -7238,6 +7314,7 @@ addDiscData <- function(id, language) {
       if (!same_file) {
         data$df <- addDiscData_empty_table()
         data$preview_base <- addDiscData_empty_table()
+        data$removed_sample_keys <- character()
         data$analyte_exclusions <- NULL
         sample_qualifier_map(list())
         sample_observer_map(list())
@@ -7336,17 +7413,15 @@ addDiscData <- function(id, language) {
     output$mapping_available <- renderText({
       rows <- data$df
       file_rows <- addDiscData_present(rows$source_code) &
-        !rows$source_code %in% "YGwater-manual"
+        !rows$source_code %in% "YGwater-manual" &
+        !rows$sample_key %in% data$removed_sample_keys
+      result_mapping <- is.na(rows$preview_removed_result_key) &
+        (addDiscData_present(rows$source_parameter_code) |
+          addDiscData_present(rows$source_result_flag))
+      location_mapping <- addDiscData_present(rows$source_location_name) &
+        is.na(addDiscData_blank_sample_kind(rows$source_location_name))
       available <- !is.null(data$preview_profile_key) &&
-        any(
-          file_rows &
-            (addDiscData_present(rows$source_parameter_code) |
-              (addDiscData_present(rows$source_location_name) &
-                is.na(addDiscData_blank_sample_kind(
-                  rows$source_location_name
-                ))) |
-              addDiscData_present(rows$source_result_flag))
-        )
+        any(file_rows & (result_mapping | location_mapping))
       if (available) "true" else "false"
     })
     outputOptions(output, "mapping_available", suspendWhenHidden = FALSE)
@@ -7361,19 +7436,22 @@ addDiscData <- function(id, language) {
         rows <- data$df
         rows <- rows[
           addDiscData_present(rows$source_code) &
-            !rows$source_code %in% "YGwater-manual",
+            !rows$source_code %in% "YGwater-manual" &
+            !rows$sample_key %in% data$removed_sample_keys,
           ,
           drop = FALSE
         ]
+        active_results <- is.na(rows$preview_removed_result_key)
         needs_mapping <- c(
-          parameters = any(is.na(rows$parameter_id)),
+          parameters = any(active_results & is.na(rows$parameter_id)),
           locations = any(
             addDiscData_present(rows$source_location_name) &
               is.na(addDiscData_blank_sample_kind(rows$source_location_name)) &
               is.na(rows$location_id)
           ),
           flags = any(
-            addDiscData_present(rows$source_result_flag) &
+            active_results &
+              addDiscData_present(rows$source_result_flag) &
               !addDiscData_present(rows$result_flag_action)
           )
         )
@@ -7489,6 +7567,22 @@ addDiscData <- function(id, language) {
       },
       ignoreInit = TRUE
     )
+
+    observeEvent(input$remove_sample, {
+      sample <- selected_sample_row()
+      if (is.null(sample)) {
+        showNotification("Select a sample to remove.", type = "warning")
+        return()
+      }
+      data$removed_sample_keys <- c(data$removed_sample_keys, sample$sample_key)
+      selected_sample_key(NULL)
+      selected_result_index(NULL)
+      pending_sample_group(NULL)
+      showNotification(
+        "Sample and its results removed from the preview.",
+        type = "message"
+      )
+    })
 
     pending_organization <- reactiveVal(NULL)
     lapply(names(sample_organization_inputs), function(field) {
@@ -8452,7 +8546,7 @@ addDiscData <- function(id, language) {
     }
 
     show_sample_match_review <- function(sample_key = NULL) {
-      if (!nrow(data$df)) {
+      if (!nrow(sample_location_rows())) {
         showNotification(
           "Preview a file or enter sample results first.",
           type = "message"
@@ -9061,9 +9155,10 @@ addDiscData <- function(id, language) {
           )
           return()
         }
-        sample_keys <- unique(as.character(data$df$sample_key[is.na(
-          data$df$existing_sample_id
-        )]))
+        samples <- sample_location_rows()
+        sample_keys <- as.character(
+          samples$sample_key[is.na(samples$existing_sample_id)]
+        )
         sample_keys <- sample_keys[!is.na(sample_keys) & nzchar(sample_keys)]
         if (!length(sample_keys)) {
           showNotification(
@@ -9284,7 +9379,12 @@ addDiscData <- function(id, language) {
       if (!nrow(df)) {
         return(df)
       }
-      df <- df[!duplicated(df$sample_key), , drop = FALSE]
+      df <- df[
+        !duplicated(df$sample_key) &
+          !df$sample_key %in% data$removed_sample_keys,
+        ,
+        drop = FALSE
+      ]
       df[order(df$datetime, df$source_sample_id), , drop = FALSE]
     })
 
@@ -10107,7 +10207,13 @@ addDiscData <- function(id, language) {
       if (!nrow(df) || !("source_parameter_code" %in% names(df))) {
         return(data.frame())
       }
-      df <- df[addDiscData_present(df$source_parameter_code), , drop = FALSE]
+      df <- df[
+        addDiscData_present(df$source_parameter_code) &
+          !df$sample_key %in% data$removed_sample_keys &
+          is.na(df$preview_removed_result_key),
+        ,
+        drop = FALSE
+      ]
       if (!isTRUE(input$show_all_mappings)) {
         df <- df[is.na(df$parameter_id), , drop = FALSE]
       }
@@ -10708,7 +10814,8 @@ addDiscData <- function(id, language) {
         return(data.frame())
       }
       rows <- rows[
-        addDiscData_present(rows$source_location_name) &
+        !rows$sample_key %in% data$removed_sample_keys &
+          addDiscData_present(rows$source_location_name) &
           is.na(addDiscData_blank_sample_kind(rows$source_location_name)),
         ,
         drop = FALSE
@@ -10993,7 +11100,13 @@ addDiscData <- function(id, language) {
       if (!nrow(rows) || is.null(profile) || !nrow(profile)) {
         return(data.frame())
       }
-      rows <- rows[addDiscData_present(rows$source_result_flag), , drop = FALSE]
+      rows <- rows[
+        addDiscData_present(rows$source_result_flag) &
+          !rows$sample_key %in% data$removed_sample_keys &
+          is.na(rows$preview_removed_result_key),
+        ,
+        drop = FALSE
+      ]
       if (!nrow(rows)) {
         return(data.frame())
       }
@@ -11254,6 +11367,13 @@ addDiscData <- function(id, language) {
     )
     unmapped_location_sources <- reactive({
       rows <- data$df
+      if (length(data$removed_sample_keys)) {
+        rows <- rows[
+          !rows$sample_key %in% data$removed_sample_keys,
+          ,
+          drop = FALSE
+        ]
+      }
       if (
         !nrow(rows) ||
           !all(c("source_location_name", "location_id") %in% names(rows))
@@ -12066,7 +12186,10 @@ addDiscData <- function(id, language) {
     # Manual sample shells carry collection metadata, not result data.
     selected_result_rows <- reactive({
       rows <- data$df
-      indices <- addDiscData_preview_result_indices(rows)
+      indices <- addDiscData_preview_result_indices(
+        rows,
+        data$removed_sample_keys
+      )
       indices[rows$sample_key[indices] %in% selected_sample_key()]
     })
     selected_results <- reactive({
@@ -12084,6 +12207,8 @@ addDiscData <- function(id, language) {
       rows <- selected_result_rows()
       if (length(index) == 1L && index >= 1L && index <= length(rows)) {
         selected_result_index(rows[[index]])
+      } else {
+        selected_result_index(NULL)
       }
     })
     observeEvent(
@@ -12110,6 +12235,17 @@ addDiscData <- function(id, language) {
         "result_details",
         session = session
       )
+    })
+
+    observeEvent(input$remove_result, {
+      if (is.null(selected_result_row())) {
+        showNotification("Select a result to remove.", type = "warning")
+        return()
+      }
+      # The next refresh records the source key, including duplicate occurrence.
+      data$df$preview_removed_result_key[[selected_result_index()]] <- ""
+      selected_result_index(NULL)
+      showNotification("Result removed from the preview.", type = "message")
     })
 
     result_display <- reactive({
@@ -12632,7 +12768,8 @@ addDiscData <- function(id, language) {
         as.character(selected_sample_key())
       } else {
         NULL
-      }
+      },
+      removed_samples = data$removed_sample_keys
     ))
     pending_upload_review <- reactiveVal(NULL)
     upload_review_number <- reactiveVal(0L)
@@ -12656,6 +12793,12 @@ addDiscData <- function(id, language) {
           plan$flag_skipped_results,
           plan$sample_excluded_results
         )),
+        if (plan$preview_removed_results) {
+          tags$p(sprintf(
+            "Results removed from the preview (%s).",
+            plan$preview_removed_results
+          ))
+        },
         tags$p(
           "Upload requires acknowledgement of these omissions. Included results must still pass validation."
         )
@@ -12703,7 +12846,7 @@ addDiscData <- function(id, language) {
       df <- plan$df
       if (!nrow(df)) {
         stop(
-          "No results are ready to upload. Map at least one source parameter and check any result-flag exclusions.",
+          "No results are ready to upload. Check the selected sample, preview removals and mappings, or add a result.",
           call. = FALSE
         )
       }
@@ -12761,7 +12904,10 @@ addDiscData <- function(id, language) {
       # Preserve the row numbers shown in Results for selected sample, even if
       # the upload omits intervening results or includes just one sample.
       preview <- data$df
-      visible <- addDiscData_preview_result_indices(preview)
+      visible <- addDiscData_preview_result_indices(
+        preview,
+        data$removed_sample_keys
+      )
       numbers <- data.table::rowid(preview$sample_key[visible])
       result_rows <- numbers[match(plan$preview_indices, visible)]
       validate_upload_results(df, sample_rows, result_rows)
@@ -12837,6 +12983,7 @@ addDiscData <- function(id, language) {
           unmapped_result_rows = plan$unmapped_results,
           flag_skipped_result_rows = plan$flag_skipped_results,
           sample_excluded_result_rows = plan$sample_excluded_results,
+          preview_removed_result_rows = plan$preview_removed_results,
           selected_sample_key = if (isTRUE(input$upload_selected_sample_only)) {
             selected_sample_key()
           } else {
@@ -13105,9 +13252,11 @@ addDiscData <- function(id, language) {
               )
             },
             DT::DTOutput(ns("upload_omissions")),
-            tags$p(
-              "The original workbook, including omitted samples and results, will be archived with access limits based on the samples in the preview."
-            ),
+            if (!is.null(pending$request$file)) {
+              tags$p(
+                "AquaCache will archive the original workbook, including omitted samples and results."
+              )
+            },
             checkboxInput(
               ns(paste0("acknowledge_partial_upload_", pending$review_id)),
               sprintf(
@@ -13240,6 +13389,7 @@ addDiscData <- function(id, language) {
       upload_summary(summary)
       data$df <- addDiscData_empty_table()
       data$preview_base <- addDiscData_empty_table()
+      data$removed_sample_keys <- character()
       data$analyte_exclusions <- NULL
       data$raw_file_path <- NULL
       data$preview_profile_key <- NULL
