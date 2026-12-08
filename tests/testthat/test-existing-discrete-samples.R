@@ -135,3 +135,82 @@ test_that("one-to-one suggestions distinguish duplicates and leave ties for revi
   )
   expect_identical(env$addDiscData_unambiguous_matches(candidates, source), c(1L, 4L))
 })
+
+test_that("selected and bulk reviews use the same candidate rules as preview counts", {
+  env <- existing_discrete_sample_module()
+  rows <- env$addDiscData_empty_table()[rep(NA_integer_, 4L), ]
+  rows$sample_key <- c("Routine", "Replicate", "Other", "Linked")
+  rows$source_sample_id <- rows$sample_key
+  rows$sample_type_id <- c(34L, 5L, 34L, 34L)
+  rows$location_id <- c(1L, 1L, 2L, 3L)
+  rows$datetime <- as.POSIXct("2026-06-26 16:25:00", tz = "UTC")
+  rows$existing_sample_id[4L] <- 301L
+  stored_matches <- data.frame(
+    sample_key = rep(rows$sample_key, c(2L, 2L, 1L, 1L)),
+    sample_id = c(101L, 102L, 101L, 102L, 201L, 301L),
+    sample_type_id = c(34L, 5L, 34L, 5L, 1L, 34L)
+  )
+  search <- NULL
+  env$addDiscData_find_sample_matches <- function(con, samples, hours,
+                                                field_visit_id, include_result_types) {
+    search <<- list(keys = samples$sample_key, hours = hours, details = include_result_types)
+    stored_matches[stored_matches$sample_key %in% samples$sample_key, , drop = FALSE]
+  }
+  flagged <- env$addDiscData_unlinked_sample_candidates(
+    NULL, rows, NA_integer_, exclude_linked_destinations = TRUE
+  )
+  expect_identical(search$keys, c("Routine", "Replicate", "Other"))
+  expect_false(search$details)
+  expect_identical(flagged$sample_id, c(101L, 102L, 201L))
+
+  statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1L]
+  search_assignment <- Filter(function(x) {
+    is.call(x) && identical(x[[1L]], quote(`<-`)) &&
+      identical(x[[2L]], quote(search_sample_matches))
+  }, statements)[[1L]]
+  state <- new.env(parent = env)
+  state$data <- list(raw_file_path = "fixture.xlsx", preview_is_stale = FALSE)
+  state$session <- list(userData = list(AquaCache = NULL))
+  state$input <- list()
+  state$sample_location_rows <- function() rows
+  state$sample_match_review <- function(review) state$review <- review
+  eval(search_assignment, state)
+  state$search_sample_matches(12L, "Routine")
+  expect_identical(state$review$candidates, flagged[flagged$sample_key == "Routine", ])
+  expect_identical(search, list(keys = "Routine", hours = 12L, details = TRUE))
+  state$search_sample_matches(24L, state$review$sample_key)
+  expect_identical(search$keys, "Routine")
+  expect_identical(search$hours, 24L)
+
+  state$search_sample_matches(12L)
+  expect_identical(state$review$candidates, flagged)
+
+  # A stored destination assigned elsewhere in the preview is unavailable
+  # for review, but still counts when checking whether a new upload is distinct.
+  rows$existing_sample_id[4L] <- 101L
+  state$search_sample_matches(12L, "Routine")
+  expect_equal(nrow(state$review$candidates), 0L)
+  expect_identical(env$addDiscData_unlinked_sample_candidates(
+    NULL, rows, NA_integer_, sample_key = "Routine"
+  )$sample_id, 101L)
+})
+
+test_that("conflict choices retain one result per analytical identity", {
+  env <- existing_discrete_sample_module()
+  resolve <- env$addDiscData_resolve_result_conflicts
+  conflicts <- data.frame(
+    conflict_group = c(1L, 1L, 3L, 3L, 5L),
+    upload_row = 1:5,
+    stored_id = c(12L, 12L, NA_integer_, NA_integer_, 42L),
+    stored_version = c("1", "1", NA_character_, NA_character_, "2"),
+    can_use_incoming = c(TRUE, TRUE, TRUE, TRUE, FALSE)
+  )
+  resolved <- resolve(conflicts, c("1" = 2L, "3" = 4L, "5" = 0L))
+  expect_identical(resolved$skip, c(1L, 3L, 5L))
+  expect_identical(resolved$replace$stored_id, 12L)
+  expect_identical(resolved$replace$upload_row, 2L)
+  expect_identical(resolved$kept_existing, 1L)
+  expect_error(resolve(conflicts, c("1" = 0L, "3" = 4L)), "each conflict")
+  expect_error(resolve(conflicts, c("1" = 0L, "3" = 0L, "5" = 0L)), "available")
+  expect_error(resolve(conflicts, c("1" = 0L, "3" = 4L, "5" = 5L)), "available")
+})

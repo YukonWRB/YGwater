@@ -163,7 +163,8 @@ addDiscData_find_sample_matches <- function(
   con,
   samples,
   hours = 12,
-  field_visit_id = NA_integer_
+  field_visit_id = NA_integer_,
+  include_result_types = TRUE
 ) {
   incoming <- samples[, c(
     "sample_key",
@@ -176,18 +177,26 @@ addDiscData_find_sample_matches <- function(
     "%Y-%m-%dT%H:%M:%OS6Z",
     tz = "UTC"
   )
+  result_types_sql <- if (include_result_types) {
+    "EXISTS (SELECT 1 FROM discrete.results r JOIN discrete.result_types rt
+             USING (result_type_id) WHERE r.sample_id = s.sample_id
+             AND rt.result_type = 'field') AS has_field_results,
+     EXISTS (SELECT 1 FROM discrete.results r JOIN discrete.result_types rt
+             USING (result_type_id) WHERE r.sample_id = s.sample_id
+             AND rt.result_type = 'lab') AS has_lab_results"
+  } else {
+    "FALSE AS has_field_results, FALSE AS has_lab_results"
+  }
   DBI::dbGetQuery(
     con,
-    "SELECT i.sample_key, s.sample_id, s.datetime, s.external_sample_id, mt.media_type,
+    paste0(
+      "SELECT i.sample_key, s.sample_id, s.datetime, s.external_sample_id, mt.media_type,
             s.sub_location_id, s.depth_height_m, s.sample_type_id, st.sample_type,
             COALESCE(s.modified, s.created)::text AS sample_version,
             extract(epoch FROM s.datetime - i.datetime)::double precision / 3600 AS hours_apart,
-            EXISTS (SELECT 1 FROM discrete.results r JOIN discrete.result_types rt
-                    USING (result_type_id) WHERE r.sample_id = s.sample_id
-                    AND rt.result_type = 'field') AS has_field_results,
-            EXISTS (SELECT 1 FROM discrete.results r JOIN discrete.result_types rt
-                    USING (result_type_id) WHERE r.sample_id = s.sample_id
-                    AND rt.result_type = 'lab') AS has_lab_results
+            ",
+      result_types_sql,
+      "
        FROM jsonb_to_recordset($1::jsonb) AS i(
               sample_key text, location_id integer, sub_location_id integer,
               media_id integer, datetime timestamptz)
@@ -195,17 +204,57 @@ addDiscData_find_sample_matches <- function(
           AND (i.media_id IS NULL OR s.media_id = i.media_id)
           AND s.datetime BETWEEN i.datetime - make_interval(hours => $2::integer)
                              AND i.datetime + make_interval(hours => $2::integer)
-          AND (i.sub_location_id IS NULL OR s.sub_location_id = i.sub_location_id)
+          AND (i.sub_location_id IS NULL OR s.sub_location_id IS NULL
+               OR s.sub_location_id = i.sub_location_id)
           AND ($3::integer IS NULL OR s.field_visit_id = $3)
        JOIN discrete.sample_types st USING (sample_type_id)
        JOIN public.media_types mt ON mt.media_id = s.media_id
-       ORDER BY i.sample_key, abs(extract(epoch FROM s.datetime - i.datetime)), s.sample_id",
+       ORDER BY i.sample_key, abs(extract(epoch FROM s.datetime - i.datetime)), s.sample_id"
+    ),
     params = list(
       jsonlite::toJSON(incoming, dataframe = "rows", na = "null"),
       hours,
       field_visit_id
     )
   )
+}
+
+addDiscData_unlinked_sample_candidates <- function(
+  con,
+  rows,
+  field_visit_id,
+  sample_key = NULL,
+  hours = 12L,
+  include_result_types = FALSE,
+  exclude_linked_destinations = FALSE
+) {
+  eligible <- is.na(rows$existing_sample_id) &
+    !is.na(rows$location_id) &
+    !is.na(rows$datetime) &
+    !duplicated(rows$sample_key) &
+    (is.null(sample_key) | rows$sample_key %in% sample_key)
+  if (!any(eligible)) {
+    return(data.frame())
+  }
+  samples <- rows[eligible, , drop = FALSE]
+  candidates <- addDiscData_find_sample_matches(
+    con,
+    samples,
+    hours = hours,
+    field_visit_id = field_visit_id,
+    include_result_types = include_result_types
+  )
+  # A recorded routine sample and its field replicate can share the same
+  # time and location. Prefer candidates of the incoming sample's own type.
+  # Leave other types available for review when there is no same-type record.
+  i <- match(candidates$sample_key, samples$sample_key)
+  same_type <- which(candidates$sample_type_id == samples$sample_type_id[i])
+  preferred <- !candidates$sample_key %in% candidates$sample_key[same_type]
+  preferred[same_type] <- TRUE
+  if (exclude_linked_destinations) {
+    preferred <- preferred & !candidates$sample_id %in% rows$existing_sample_id
+  }
+  candidates[preferred, , drop = FALSE]
 }
 
 # A suggestion requires one candidate of the same sample type and a compatible
@@ -3796,15 +3845,10 @@ addDiscData_result_params <- function(df, j, sample_id, import_run_id) {
   )
 }
 
-addDiscData_result_conflict_message <- function(
-  request,
-  row,
-  sample_lookup,
-  result_params,
-  con
-) {
-  df <- request$df
-  identity_columns <- c(
+# This must use the same nullable analytical identity as the database unique
+# index. Field and lab results for the same parameter have different identities.
+addDiscData_result_identity <- function() {
+  c(
     "sample_id",
     "parameter_id",
     "result_type_id",
@@ -3821,6 +3865,138 @@ addDiscData_result_conflict_message <- function(
     "lab_id",
     "analysis_datetime"
   )
+}
+
+addDiscData_find_result_conflicts <- function(con, df) {
+  linked <- which(!is.na(df$existing_sample_id))
+  if (!length(linked)) {
+    return(data.frame())
+  }
+  identity <- addDiscData_result_identity()
+  incoming <- df[linked, setdiff(identity, "sample_id")]
+  incoming$sample_id <- df$existing_sample_id[linked]
+  incoming$analysis_datetime <- format(
+    incoming$analysis_datetime,
+    "%Y-%m-%dT%H:%M:%OS6Z",
+    tz = "UTC"
+  )
+  incoming$analysis_conditions <- vapply(
+    incoming$analysis_conditions,
+    AquaCache::normalizeAnalysisConditions,
+    character(1)
+  )
+  key <- sub("^analysis_conditions$", "analysis_conditions_key", identity)
+  compare <- setdiff(key, c("sample_id", "parameter_id"))
+  conflicts <- DBI::dbGetQuery(
+    con,
+    paste0(
+      "WITH incoming AS (
+         SELECT j.position, ",
+      paste0("r.", setdiff(key, "analysis_conditions_key"), collapse = ", "),
+      ", discrete.analysis_conditions_key((j.payload->>'analysis_conditions')::jsonb)
+           AS analysis_conditions_key
+           FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS j(payload, position)
+           CROSS JOIN LATERAL jsonb_populate_record(NULL::discrete.results, j.payload) r
+       ), grouped AS (
+         SELECT *, min(position) OVER analytical_key AS conflict_group,
+                count(*) OVER analytical_key AS incoming_count
+           FROM incoming WINDOW analytical_key AS (PARTITION BY ",
+      paste(key, collapse = ", "),
+      ")
+       )
+       SELECT i.position::integer AS upload_row, i.conflict_group::integer AS conflict_group,
+              r.result_id AS stored_id, r.xmin::text AS stored_version,
+              r.result AS stored_value, r.result_condition_id AS stored_condition,
+              r.result_condition_value AS stored_limit, r.lab_sample_no AS stored_lab_sample,
+              r.lab_report_no AS stored_lab_report,
+              (r.result_id IS NULL OR (has_table_privilege('discrete.results', 'UPDATE')
+                AND r.no_source_update IS FALSE
+                AND has_table_privilege('discrete.result_aggregations', 'SELECT')
+                AND has_table_privilege('discrete.result_components', 'SELECT')
+              )) AS can_use_incoming
+         FROM grouped i
+         LEFT JOIN discrete.results r ON r.sample_id = i.sample_id
+          AND r.parameter_id = i.parameter_id
+          AND ROW(",
+      paste0("r.", compare, collapse = ", "),
+      ")
+              IS NOT DISTINCT FROM ROW(",
+      paste0("i.", compare, collapse = ", "),
+      ")
+        WHERE i.incoming_count > 1 OR r.result_id IS NOT NULL
+        ORDER BY i.position"
+    ),
+    params = list(jsonlite::toJSON(
+      incoming,
+      dataframe = "rows",
+      na = "null",
+      digits = NA
+    ))
+  )
+  conflicts$upload_row <- linked[conflicts$upload_row]
+  replaceable <- unique(conflicts$stored_id[
+    !is.na(conflicts$stored_id) & conflicts$can_use_incoming
+  ])
+  if (length(replaceable)) {
+    aggregates <- DBI::dbGetQuery(
+      con,
+      "SELECT result_id FROM discrete.result_aggregations WHERE result_id = ANY($1::integer[])
+       UNION
+       SELECT result_id FROM discrete.result_components WHERE result_id = ANY($1::integer[])",
+      params = list(paste0("{", paste(replaceable, collapse = ","), "}"))
+    )
+    conflicts$can_use_incoming[
+      conflicts$stored_id %in% aggregates$result_id
+    ] <- FALSE
+  }
+  conflicts
+}
+
+# Each group has one retained result. Choice 0 means retain the stored row.
+addDiscData_resolve_result_conflicts <- function(conflicts, choices) {
+  if (!nrow(conflicts)) {
+    return(list(skip = integer(), replace = conflicts, kept_existing = 0L))
+  }
+  groups <- split(conflicts, conflicts$conflict_group)
+  keep <- as.integer(unname(choices[names(groups)]))
+  if (length(keep) != length(groups) || anyNA(keep)) {
+    stop("Choose which result to keep for each conflict.", call. = FALSE)
+  }
+  valid <- vapply(
+    seq_along(groups),
+    function(i) {
+      g <- groups[[i]]
+      if (keep[[i]] == 0L) {
+        any(!is.na(g$stored_id))
+      } else {
+        keep[[i]] %in% g$upload_row & all(g$can_use_incoming)
+      }
+    },
+    logical(1)
+  )
+  if (any(!valid)) {
+    stop("Choose an available result for each conflict.", call. = FALSE)
+  }
+  list(
+    skip = setdiff(conflicts$upload_row, keep),
+    replace = conflicts[
+      conflicts$upload_row %in% keep & !is.na(conflicts$stored_id),
+      ,
+      drop = FALSE
+    ],
+    kept_existing = sum(keep == 0L)
+  )
+}
+
+addDiscData_result_conflict_message <- function(
+  request,
+  row,
+  sample_lookup,
+  result_params,
+  con
+) {
+  df <- request$df
+  identity_columns <- addDiscData_result_identity()
   identity <- result_params[identity_columns]
   previous <- seq_len(row - 1L)
   matching_keys <- names(sample_lookup)[
@@ -3927,7 +4103,12 @@ addDiscData_result_conflict_message <- function(
     conflict,
     ". Both use the same AquaCache parameter (",
     parameter,
-    ") and analytical details. Nothing was uploaded. Review the parameter and analysis details in the preview."
+    ") and analytical details. Nothing was uploaded. ",
+    if (is.na(df$existing_sample_id[[row]])) {
+      "Review the parameter and analysis details in the preview."
+    } else {
+      "Review the upload again to choose which result to keep."
+    }
   )
 }
 
@@ -3962,6 +4143,36 @@ addDiscData_run_upload <- function(request) {
     {
       DBI::dbExecute(con, "BEGIN")
       active <- TRUE
+
+      df <- request$df
+      candidates <- addDiscData_unlinked_sample_candidates(
+        con,
+        df,
+        addDiscData_int(request$field_visit_id)
+      )
+      if (
+        (nrow(candidates) || !is.null(request$approved_sample_matches)) &&
+          !identical(candidates, request$approved_sample_matches)
+      ) {
+        stop(
+          "Possible sample matches have changed. Review the upload again before creating new samples.",
+          call. = FALSE
+        )
+      }
+      conflicts <- addDiscData_find_result_conflicts(con, df)
+      if (
+        (nrow(conflicts) || !is.null(request$approved_result_conflicts)) &&
+          !identical(conflicts, request$approved_result_conflicts)
+      ) {
+        stop(
+          "Conflicting results have changed. Review the upload again before saving results.",
+          call. = FALSE
+        )
+      }
+      resolutions <- addDiscData_resolve_result_conflicts(
+        conflicts,
+        request$result_conflict_choices
+      )
 
       default_document_type <- function() {
         type <- DBI::dbGetQuery(
@@ -4077,10 +4288,10 @@ addDiscData_run_upload <- function(request) {
       }
       YGwater:::lock_sample_documents(con, doc_ids)
 
-      df <- request$df
       inserted_samples <- 0L
       reused_samples <- 0L
       inserted_results <- 0L
+      replaced_results <- 0L
       sample_lookup <- list()
       samples <- unique(df[, c(
         "sample_key",
@@ -4394,13 +4605,59 @@ addDiscData_run_upload <- function(request) {
         )
       }
 
-      for (j in seq_len(nrow(df))) {
+      replace <- resolutions$replace
+      replace_index <- match(seq_len(nrow(df)), replace$upload_row)
+      upload_rows <- setdiff(seq_len(nrow(df)), resolutions$skip)
+      updated_sample_keys <- unique(df$sample_key[upload_rows])
+      for (j in upload_rows) {
         result_params <- addDiscData_result_params(
           df,
           j,
           sample_lookup[[df$sample_key[[j]]]],
           import_run_id
         )
+        replacement <- replace_index[[j]]
+        if (!is.na(replacement)) {
+          updated <- DBI::dbExecute(
+            con,
+            "UPDATE discrete.results r
+                SET result = $1, result_condition_id = $2, result_condition_value = $3,
+                    lab_report_no = $4, lab_sample_no = $5, grade_type_id = $6,
+                    approval_type_id = $7, no_source_update = $8, note = $9,
+                    import_run_id = COALESCE($10::integer, r.import_run_id)
+              WHERE r.result_id = $11 AND r.sample_id = $12 AND r.xmin::text = $13
+                AND NOT r.no_source_update
+                AND NOT EXISTS (SELECT 1 FROM discrete.result_aggregations a WHERE a.result_id = r.result_id)
+                AND NOT EXISTS (SELECT 1 FROM discrete.result_components c WHERE c.result_id = r.result_id)",
+            params = unname(c(
+              result_params[c(
+                "result",
+                "result_condition_id",
+                "result_condition_value",
+                "lab_report_no",
+                "lab_sample_no",
+                "grade_type_id",
+                "approval_type_id",
+                "no_source_update",
+                "note",
+                "import_run_id"
+              )],
+              list(
+                replace$stored_id[[replacement]],
+                result_params$sample_id,
+                replace$stored_version[[replacement]]
+              )
+            ))
+          )
+          if (updated != 1L) {
+            stop(
+              "A result changed or could no longer be replaced. Review the upload again.",
+              call. = FALSE
+            )
+          }
+          replaced_results <- replaced_results + 1L
+          next
+        }
         inserting_result <- TRUE
         DBI::dbGetQuery(
           con,
@@ -4457,12 +4714,25 @@ addDiscData_run_upload <- function(request) {
                   ]]),
                   action = if (is.na(samples$existing_sample_id[[i]])) {
                     "created"
+                  } else if (samples$sample_key[[i]] %in% updated_sample_keys) {
+                    if (
+                      samples$sample_key[[i]] %in%
+                        df$sample_key[replace$upload_row]
+                    ) {
+                      "results_updated"
+                    } else {
+                      "results_added"
+                    }
                   } else {
-                    "results_added"
+                    "existing_results_kept"
                   }
                 )
               }),
-              results = inserted_results
+              results = inserted_results,
+              replaced_result_ids = as.integer(replace$stored_id),
+              kept_existing_results = resolutions$kept_existing,
+              conflict_skipped_result_rows = length(resolutions$skip),
+              confirmed_distinct_sample_keys = unique(candidates$sample_key)
             ),
             request$upload_coverage,
             list(
@@ -4471,7 +4741,10 @@ addDiscData_run_upload <- function(request) {
               )
             )
           ),
-          validation_summary = list(committed = inserted_results, errors = 0L)
+          validation_summary = list(
+            committed = inserted_results + replaced_results,
+            errors = 0L
+          )
         )
       }
 
@@ -4509,7 +4782,15 @@ addDiscData_run_upload <- function(request) {
         sample_action = ifelse(
           is.na(samples$existing_sample_id),
           "Created",
-          "Results added"
+          ifelse(
+            !samples$sample_key %in% updated_sample_keys,
+            "Existing results kept",
+            ifelse(
+              samples$sample_key %in% df$sample_key[replace$upload_row],
+              "Results updated",
+              "Results added"
+            )
+          )
         ),
         stringsAsFactors = FALSE
       )
@@ -4523,6 +4804,8 @@ addDiscData_run_upload <- function(request) {
         inserted_samples = inserted_samples,
         reused_samples = reused_samples,
         inserted_results = inserted_results,
+        replaced_results = replaced_results,
+        kept_existing_results = resolutions$kept_existing,
         summary = summary
       )
     },
@@ -5155,12 +5438,17 @@ addDiscDataUI <- function(id) {
             "Blue cells show source values; green cells show values to save in AquaCache."
           ),
           DT::DTOutput(ns("sample_location_summary")),
+          uiOutput(ns("possible_sample_matches")),
           tags$div(
             class = "mb-3",
             actionButton(ns("new_sample"), "New sample"),
             actionButton(
               ns("review_sample_matches"),
-              "Review existing sample matches"
+              "Review matches for selected sample"
+            ),
+            actionButton(
+              ns("review_all_sample_matches"),
+              "Review all existing sample matches"
             )
           ),
           bslib::accordion(
@@ -5202,7 +5490,7 @@ addDiscDataUI <- function(id) {
             )
           ),
           tags$hr(),
-          tags$h4("Results for selected sample"),
+          uiOutput(ns("selected_sample_results_heading")),
           helpText(
             "Select a result to edit it, or choose New result below the table to start a blank entry. Changes stay in this preview until you upload."
           ),
@@ -8118,7 +8406,7 @@ addDiscData <- function(id, language) {
       sample_share_map(share)
     }
 
-    search_sample_matches <- function(hours) {
+    search_sample_matches <- function(hours, sample_key = NULL) {
       if (isTRUE(data$preview_is_stale)) {
         stop("Refresh the workbook preview before finding sample matches.")
       }
@@ -8134,22 +8422,28 @@ addDiscData <- function(id, language) {
         "sample_type_id",
         "datetime"
       )
-      pending <- is.na(rows$existing_sample_id)
+      pending <- is.na(rows$existing_sample_id) &
+        (is.null(sample_key) | rows$sample_key %in% sample_key)
       eligible <- pending & !is.na(rows$location_id) & !is.na(rows$datetime)
       samples <- rows[eligible, columns, drop = FALSE]
       visit_id <- addDiscData_int(input$field_visit_id)
-      candidates <- addDiscData_find_sample_matches(
-        con,
-        samples,
+      candidates <- addDiscData_unlinked_sample_candidates(
+        session$userData$AquaCache,
+        rows,
+        visit_id,
+        sample_key,
         hours,
-        visit_id
+        include_result_types = TRUE,
+        exclude_linked_destinations = TRUE
       )
-      candidates <- candidates[
-        !candidates$sample_id %in% rows$existing_sample_id,
-      ]
       sample_match_review(list(
         samples = samples,
         candidates = candidates,
+        sample_key = sample_key,
+        source_sample_id = rows$source_sample_id[match(
+          sample_key,
+          rows$sample_key
+        )],
         hours = hours,
         visit_id = visit_id,
         incomplete = sum(pending & !eligible),
@@ -8157,7 +8451,7 @@ addDiscData <- function(id, language) {
       ))
     }
 
-    observeEvent(input$review_sample_matches, {
+    show_sample_match_review <- function(sample_key = NULL) {
       if (!nrow(data$df)) {
         showNotification(
           "Preview a file or enter sample results first.",
@@ -8168,7 +8462,7 @@ addDiscData <- function(id, language) {
       if (!can_link_existing_sample()) {
         return()
       }
-      tryCatch(search_sample_matches(12L), error = function(e) {
+      tryCatch(search_sample_matches(12L, sample_key), error = function(e) {
         sample_match_review(NULL)
         showNotification(conditionMessage(e), type = "error")
       })
@@ -8176,9 +8470,13 @@ addDiscData <- function(id, language) {
         return()
       }
       showModal(modalDialog(
-        title = "Review existing sample matches",
+        title = if (is.null(sample_key)) {
+          "Review all existing sample matches"
+        } else {
+          paste("Review matches for", sample_match_review()$source_sample_id)
+        },
         helpText(
-          "Candidates share the mapped location and use the source media when it is set. Compare collection times, sample types and existing results. Choose one destination per source sample."
+          "Destinations are samples already saved in AquaCache. Candidates of the same sample type take precedence when available."
         ),
         fluidRow(
           column(
@@ -8215,20 +8513,54 @@ addDiscData <- function(id, language) {
         size = "xl",
         easyClose = TRUE
       ))
+    }
+
+    observeEvent(input$review_sample_matches, {
+      row <- selected_sample_row()
+      if (is.null(row) || !is.na(row$existing_sample_id[[1L]])) {
+        showNotification(
+          "Select an unlinked sample in the Samples table.",
+          type = "message"
+        )
+        return()
+      }
+      show_sample_match_review(row$sample_key[[1L]])
+    })
+
+    observeEvent(input$review_all_sample_matches, {
+      show_sample_match_review()
     })
 
     observeEvent(input$search_sample_matches, {
       hours <- addDiscData_int(input$sample_match_hours)
-      req(hours %in% c(12L, 18L, 24L, 48L), !is.null(sample_match_review()))
-      tryCatch(search_sample_matches(hours), error = function(e) {
-        showNotification(conditionMessage(e), type = "error")
-      })
+      review <- req(sample_match_review())
+      req(hours %in% c(12L, 18L, 24L, 48L))
+      tryCatch(
+        search_sample_matches(hours, review$sample_key),
+        error = function(e) {
+          showNotification(conditionMessage(e), type = "error")
+        }
+      )
     })
 
     output$sample_match_summary <- renderUI({
       review <- req(sample_match_review())
+      if (!is.null(review$sample_key)) {
+        return(tags$p(
+          if (review$incomplete) {
+            "This sample needs a mapped location and collection time."
+          } else {
+            sprintf(
+              "Possible destinations for this sample within %s hours either side (%s).",
+              review$hours,
+              nrow(review$candidates)
+            )
+          }
+        ))
+      }
       tags$p(sprintf(
-        "Found candidates for %s of %s eligible samples within %s hours either side. %s need a mapped location or collection time.",
+        "Found %s possible links for %s of %s eligible samples within %s hours either side. %s need a mapped location or collection time.",
+        nrow(review$candidates),
         length(unique(review$candidates$sample_key)),
         nrow(review$samples),
         review$hours,
@@ -8240,6 +8572,14 @@ addDiscData <- function(id, language) {
       {
         review <- req(sample_match_review())
         matches <- review$candidates
+        if (!nrow(matches)) {
+          return(DT::datatable(
+            data.frame(Message = "No existing samples match this search."),
+            rownames = FALSE,
+            selection = "none",
+            options = list(dom = "t")
+          ))
+        }
         source <- review$samples[
           match(matches$sample_key, review$samples$sample_key),
         ]
@@ -8948,9 +9288,82 @@ addDiscData <- function(id, language) {
       df[order(df$datetime, df$source_sample_id), , drop = FALSE]
     })
 
+    sample_match_cache <- reactiveVal(NULL)
+    preview_sample_matches <- reactive({
+      columns <- c(
+        "sample_key",
+        "existing_sample_id",
+        "location_id",
+        "sub_location_id",
+        "media_id",
+        "sample_type_id",
+        "datetime"
+      )
+      rows <- sample_location_rows()[, columns]
+      visit <- addDiscData_int(input$field_visit_id)
+      if (isTRUE(data$preview_is_stale)) {
+        return(data.frame())
+      }
+      key <- list(rows, visit, data$preview_base)
+      previous <- isolate(sample_match_cache())
+      if (identical(key, previous$key)) {
+        return(previous$result)
+      }
+      result <- tryCatch(
+        addDiscData_unlinked_sample_candidates(
+          session$userData$AquaCache,
+          rows,
+          visit,
+          exclude_linked_destinations = TRUE
+        ),
+        error = function(e) e
+      )
+      sample_match_cache(list(key = key, result = result))
+      result
+    })
+
+    output$possible_sample_matches <- renderUI({
+      matches <- preview_sample_matches()
+      if (inherits(matches, "error")) {
+        return(tags$p(
+          class = "text-warning",
+          "Could not check for nearby existing samples."
+        ))
+      }
+      count <- length(unique(matches$sample_key))
+      if (count) {
+        tags$p(
+          class = "alert alert-warning",
+          sprintf(
+            "%s %s could match existing AquaCache samples. Review the selected sample or all unlinked samples.",
+            count,
+            if (count == 1L) "sample" else "samples"
+          )
+        )
+      }
+    })
+
+    output$selected_sample_results_heading <- renderUI({
+      row <- selected_sample_row()
+      tags$h4(
+        if (!is.null(row) && !is.na(row$existing_sample_id[[1L]])) {
+          "New results for the selected sample"
+        } else {
+          "Results for selected sample"
+        }
+      )
+    })
+
     output$sample_location_summary <- DT::renderDT(
       {
         df <- sample_location_rows()
+        candidates <- preview_sample_matches()
+        counts <- if (inherits(candidates, "error")) {
+          integer()
+        } else {
+          table(candidates$sample_key)
+        }
+        match_count <- as.integer(counts[match(df$sample_key, names(counts))])
         current_locations <- locations()
         group_rows <- sample_groups()
         location_index <- match(df$location_id, current_locations$location_id)
@@ -8986,7 +9399,15 @@ addDiscData <- function(id, language) {
           `Source location` = df$source_location_name,
           `Destination sample` = ifelse(
             is.na(df$existing_sample_id),
-            "New sample",
+            ifelse(
+              is.na(match_count),
+              "New sample",
+              sprintf(
+                "%s possible %s",
+                match_count,
+                ifelse(match_count == 1L, "match", "matches")
+              )
+            ),
             paste("AquaCache", df$existing_sample_id)
           ),
           `Sample datetime (UTC)` = format(
@@ -12213,7 +12634,8 @@ addDiscData <- function(id, language) {
         NULL
       }
     ))
-    pending_partial_upload <- reactiveVal(NULL)
+    pending_upload_review <- reactiveVal(NULL)
+    upload_review_number <- reactiveVal(0L)
 
     output$upload_coverage <- renderUI({
       plan <- upload_plan()
@@ -12242,7 +12664,7 @@ addDiscData <- function(id, language) {
 
     output$upload_omissions <- DT::renderDT(
       {
-        pending <- pending_partial_upload()
+        pending <- pending_upload_review()
         req(!is.null(pending))
         display <- pending$plan$omissions
         names(display) <- c(
@@ -12448,8 +12870,170 @@ addDiscData <- function(id, language) {
       })
     }
 
+    output$upload_sample_candidates <- DT::renderDT(
+      {
+        pending <- req(pending_upload_review())
+        candidates <- pending$candidates
+        rows <- pending$request$df
+        i <- match(candidates$sample_key, rows$sample_key)
+        locations <- addDiscData_location_labels(pending$request$locations)
+        DT::datatable(
+          data.frame(
+            Sample = rows$source_sample_id[i],
+            Location = locations[match(
+              rows$location_id[i],
+              pending$request$locations$location_id
+            )],
+            "Incoming time (UTC)" = format(
+              rows$datetime[i],
+              "%Y-%m-%d %H:%M:%S",
+              tz = "UTC"
+            ),
+            "AquaCache sample" = candidates$sample_id,
+            "Stored time (UTC)" = format(
+              candidates$datetime,
+              "%Y-%m-%d %H:%M:%S",
+              tz = "UTC"
+            ),
+            "Hours later" = round(candidates$hours_apart, 2),
+            "Stored sample type" = candidates$sample_type,
+            check.names = FALSE
+          ),
+          rownames = FALSE,
+          selection = "none",
+          options = list(pageLength = 5, scrollX = TRUE, order = list())
+        )
+      },
+      server = FALSE
+    )
+
+    upload_result_choices <- function(pending) {
+      groups <- split(pending$conflicts, pending$conflicts$conflict_group)
+      df <- pending$request$df
+      target_units <- addDiscData_target_unit(
+        params(),
+        df$parameter_id,
+        df$matrix_state_id,
+        matrix_states
+      )
+      describe <- function(
+        value,
+        condition,
+        limit,
+        unit,
+        lab_sample,
+        lab_report
+      ) {
+        text <- if (is.na(condition)) {
+          paste(format(value, digits = 12), unit)
+        } else {
+          label <- result_conditions$result_condition[
+            match(condition, result_conditions$result_condition_id)
+          ]
+          if (is.na(limit)) {
+            label
+          } else {
+            paste(label, format(limit, digits = 12), unit)
+          }
+        }
+        details <- c(
+          if (addDiscData_present(lab_sample)) paste("lab sample", lab_sample),
+          if (addDiscData_present(lab_report)) paste("report", lab_report)
+        )
+        if (length(details)) paste(c(text, details), collapse = " / ") else text
+      }
+      lapply(groups, function(group) {
+        i <- group$upload_row
+        first <- i[[1L]]
+        unit <- target_units[[first]]
+        if (is.na(unit)) {
+          unit <- ""
+        }
+        choices <- character()
+        stored <- group[1L, ]
+        if (!is.na(stored$stored_id)) {
+          choices <- stats::setNames(
+            "0",
+            paste(
+              "Keep AquaCache result",
+              stored$stored_id,
+              "|",
+              describe(
+                stored$stored_value,
+                stored$stored_condition,
+                stored$stored_limit,
+                unit,
+                stored$stored_lab_sample,
+                stored$stored_lab_report
+              )
+            )
+          )
+        }
+        if (all(group$can_use_incoming)) {
+          labels <- vapply(
+            i,
+            function(j) {
+              paste(
+                "Keep incoming result",
+                if (addDiscData_present(df$source_sample_id[[j]])) {
+                  df$source_sample_id[[j]]
+                },
+                if (!is.na(df$source_row_number[[j]])) {
+                  paste("workbook row", df$source_row_number[[j]])
+                } else {
+                  paste("preview row", pending$request$result_preview_rows[[j]])
+                },
+                "|",
+                describe(
+                  df$result[[j]],
+                  df$result_condition_id[[j]],
+                  df$result_condition_value[[j]],
+                  unit,
+                  df$lab_sample_no[[j]],
+                  df$lab_report_no[[j]]
+                )
+              )
+            },
+            character(1)
+          )
+          choices <- c(choices, stats::setNames(as.character(i), labels))
+        }
+        radioButtons(
+          ns(paste(
+            "keep_result",
+            pending$review_id,
+            group$conflict_group[[1L]],
+            sep = "_"
+          )),
+          sprintf(
+            "%s on AquaCache sample %s",
+            pending$request$result_parameter_names[[first]],
+            df$existing_sample_id[[first]]
+          ),
+          choices = choices,
+          selected = character(0)
+        )
+      })
+    }
+
     observeEvent(input$upload, {
-      pending <- tryCatch(prepare_upload_request(), error = function(e) e)
+      pending <- tryCatch(
+        {
+          review <- prepare_upload_request()
+          upload_con <- session$userData$AquaCache
+          review$candidates <- addDiscData_unlinked_sample_candidates(
+            upload_con,
+            review$request$df,
+            review$request$field_visit_id
+          )
+          review$conflicts <- addDiscData_find_result_conflicts(
+            upload_con,
+            review$request$df
+          )
+          review
+        },
+        error = function(e) e
+      )
       if (inherits(pending, "error")) {
         showNotification(
           paste("Upload could not start:", conditionMessage(pending)),
@@ -12457,89 +13041,122 @@ addDiscData <- function(id, language) {
         )
         return()
       }
-      if (!pending$plan$omitted_results) {
+      has_candidates <- nrow(pending$candidates) > 0L
+      has_conflicts <- nrow(pending$conflicts) > 0L
+      if (!pending$plan$omitted_results && !has_candidates && !has_conflicts) {
         start_upload(pending$request)
         return()
       }
-      pending_partial_upload(pending)
+      pending$review_id <- upload_review_number() + 1L
+      upload_review_number(pending$review_id)
+      pending_upload_review(pending)
       plan <- pending$plan
       showModal(modalDialog(
-        title = "Confirm partial workbook upload",
-        size = "l",
+        title = "Review upload",
+        size = "xl",
         easyClose = FALSE,
-        tags$p(sprintf(
-          "Upload %s of %s results across %s of %s samples.",
-          plan$included_results,
-          plan$total_results,
-          plan$included_samples,
-          plan$total_samples
-        )),
-        tags$p(
-          class = "text-danger",
-          sprintf("%s results will not be uploaded.", plan$omitted_results)
-        ),
-        if (nrow(plan$omitted_samples)) {
-          tags$details(
-            tags$summary(sprintf(
-              "%s samples have no included results and will not be created. Show sample names.",
-              nrow(plan$omitted_samples)
-            )),
-            tags$ul(lapply(
-              ifelse(
-                addDiscData_present(plan$omitted_samples$source_sample_id),
-                plan$omitted_samples$source_sample_id,
-                plan$omitted_samples$sample_key
-              ),
-              tags$li
-            ))
+        if (has_candidates) {
+          tagList(
+            tags$h5("Possible existing samples"),
+            tags$p(
+              "These incoming samples have nearby AquaCache samples at the same mapped location within 12 hours. Return to the preview to link any that represent the same collection."
+            ),
+            DT::DTOutput(ns("upload_sample_candidates")),
+            checkboxInput(
+              ns(paste0("acknowledge_distinct_samples_", pending$review_id)),
+              "I reviewed these matches and confirm the incoming samples should be created separately.",
+              FALSE
+            )
           )
         },
-        tags$p(
-          "The original workbook will still be attached to the imported samples."
-        ),
-        DT::DTOutput(session$ns("upload_omissions")),
-        tags$p(
-          "The complete workbook, including omitted samples and results, will be archived. Its access groups are calculated from every source sample in this preview. If whole samples are omitted, later sample edits retain the workbook's existing access limits; broader sharing requires reviewing the complete file in the document editor."
-        ),
-        checkboxInput(
-          session$ns("acknowledge_partial_upload"),
-          sprintf(
-            "I understand that %s of %s results will not be uploaded.",
-            plan$omitted_results,
-            plan$total_results
-          ),
-          FALSE
-        ),
+        if (has_conflicts) {
+          tagList(
+            tags$h5("Resolve conflicting results"),
+            tags$p(
+              "Choose one result in each group. Keeping an incoming result replaces a stored result with the same analytical identity. Protected, calculated aggregate and read-only stored results can be kept here."
+            ),
+            upload_result_choices(pending)
+          )
+        },
+        if (plan$omitted_results) {
+          tagList(
+            tags$h5("Results omitted by the preview"),
+            tags$p(sprintf(
+              "%s of %s results are included across %s of %s samples before any conflict choices.",
+              plan$included_results,
+              plan$total_results,
+              plan$included_samples,
+              plan$total_samples
+            )),
+            if (nrow(plan$omitted_samples)) {
+              tags$details(
+                tags$summary(sprintf(
+                  "%s samples have no included results. Show sample names.",
+                  nrow(plan$omitted_samples)
+                )),
+                tags$ul(lapply(
+                  ifelse(
+                    addDiscData_present(plan$omitted_samples$source_sample_id),
+                    plan$omitted_samples$source_sample_id,
+                    plan$omitted_samples$sample_key
+                  ),
+                  tags$li
+                ))
+              )
+            },
+            DT::DTOutput(ns("upload_omissions")),
+            tags$p(
+              "The original workbook, including omitted samples and results, will be archived with access limits based on the samples in the preview."
+            ),
+            checkboxInput(
+              ns(paste0("acknowledge_partial_upload_", pending$review_id)),
+              sprintf(
+                "I confirm the upload will omit %s of %s results.",
+                plan$omitted_results,
+                plan$total_results
+              ),
+              FALSE
+            )
+          )
+        },
         footer = tagList(
-          actionButton(session$ns("cancel_partial_upload"), "Cancel"),
-          shinyjs::disabled(actionButton(
-            session$ns("confirm_partial_upload"),
-            sprintf("Upload these %s results", plan$included_results),
+          actionButton(ns("cancel_upload_review"), "Back to preview"),
+          actionButton(
+            ns("confirm_upload_review"),
+            "Confirm and upload",
             class = "btn-primary"
-          ))
+          )
         )
       ))
-      # Reset the controls on every opening, including a cancelled dialog.
-      updateCheckboxInput(session, "acknowledge_partial_upload", value = FALSE)
-      shinyjs::disable("confirm_partial_upload")
     })
 
-    observeEvent(input$acknowledge_partial_upload, {
-      shinyjs::toggleState(
-        "confirm_partial_upload",
-        condition = isTRUE(input$acknowledge_partial_upload)
-      )
-    })
-
-    observeEvent(input$cancel_partial_upload, {
-      pending_partial_upload(NULL)
+    observeEvent(input$cancel_upload_review, {
+      pending_upload_review(NULL)
       removeModal()
     })
 
-    observeEvent(input$confirm_partial_upload, {
-      pending <- pending_partial_upload()
-      req(!is.null(pending))
-      if (!isTRUE(input$acknowledge_partial_upload)) {
+    observeEvent(input$confirm_upload_review, {
+      pending <- req(pending_upload_review())
+      if (
+        nrow(pending$candidates) &&
+          !isTRUE(input[[paste0(
+            "acknowledge_distinct_samples_",
+            pending$review_id
+          )]])
+      ) {
+        showNotification(
+          "Confirm that the possible matches are distinct samples.",
+          type = "error"
+        )
+        return()
+      }
+      if (
+        pending$plan$omitted_results &&
+          !isTRUE(input[[paste0(
+            "acknowledge_partial_upload_",
+            pending$review_id
+          )]])
+      ) {
         showNotification(
           "Acknowledge the omitted results before uploading.",
           type = "error"
@@ -12549,8 +13166,11 @@ addDiscData <- function(id, language) {
       # Recheck the exact approved snapshot, including group/observer/sharing
       # assignments. A change while this dialog is open requires fresh consent.
       current <- tryCatch(prepare_upload_request(), error = function(e) e)
-      if (inherits(current, "error") || !identical(current, pending)) {
-        pending_partial_upload(NULL)
+      if (
+        inherits(current, "error") ||
+          !identical(current, pending[c("request", "plan")])
+      ) {
+        pending_upload_review(NULL)
         removeModal()
         showNotification(
           if (inherits(current, "error")) {
@@ -12563,8 +13183,35 @@ addDiscData <- function(id, language) {
         return()
       }
       request <- pending$request
-      request$partial_upload_acknowledged <- TRUE
-      pending_partial_upload(NULL)
+      groups <- unique(pending$conflicts$conflict_group)
+      choices <- stats::setNames(
+        vapply(
+          groups,
+          function(group) {
+            addDiscData_int(input[[paste(
+              "keep_result",
+              pending$review_id,
+              group,
+              sep = "_"
+            )]])
+          },
+          integer(1)
+        ),
+        groups
+      )
+      valid <- tryCatch(
+        addDiscData_resolve_result_conflicts(pending$conflicts, choices),
+        error = function(e) e
+      )
+      if (inherits(valid, "error")) {
+        showNotification(conditionMessage(valid), type = "error")
+        return()
+      }
+      request$partial_upload_acknowledged <- pending$plan$omitted_results > 0L
+      request$approved_sample_matches <- pending$candidates
+      request$approved_result_conflicts <- pending$conflicts
+      request$result_conflict_choices <- choices
+      pending_upload_review(NULL)
       removeModal()
       start_upload(request)
     })
@@ -12609,12 +13256,19 @@ addDiscData <- function(id, language) {
           easyClose = TRUE,
           tags$p(
             sprintf(
-              "Created %s sample(s), used %s existing sample(s), and added %s result(s). Destination sample IDs and locations are listed below.",
+              "Created %s new samples, used %s existing samples, and added %s results.",
               result$inserted_samples,
               result$reused_samples,
               result$inserted_results
             )
           ),
+          if (result$replaced_results || result$kept_existing_results) {
+            tags$p(sprintf(
+              "Replaced %s stored results and kept %s stored results after conflict review.",
+              result$replaced_results,
+              result$kept_existing_results
+            ))
+          },
           fluidRow(
             column(
               6,

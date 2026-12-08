@@ -32,7 +32,8 @@ discrete_result_editor_fixture <- function(
     "parameter_requirement",
     "is_field_result_type"
   )
-  outputs <- c("result_editor", "manual_lab_metadata", "sample_editor_state")
+  outputs <- c("result_editor", "manual_lab_metadata", "sample_editor_state",
+    "selected_sample_results_heading", "possible_sample_matches")
   if (sample_form) {
     assignments <- c(
       assignments,
@@ -134,6 +135,7 @@ discrete_result_editor_fixture <- function(
     ns <- session$ns
     data <- reactiveValues(df = initial_rows, preview_base = initial_rows)
     pending_sample_group <- reactiveVal(NULL)
+    preview_sample_matches <- reactiveVal(data.frame())
     sample_qualifier_map <- reactiveVal(list())
     sample_observer_map <- reactiveVal(list())
     sample_share_map <- reactiveVal(list())
@@ -675,6 +677,24 @@ test_that("the complete sample form renders for selected and new samples", {
     expect_match(html, "Create new sample", fixed = TRUE)
     expect_match(html, "edit_sample_share_with", fixed = TRUE)
     expect_false(grepl("Selected sample note", html, fixed = TRUE))
+  })
+})
+
+test_that("linked samples show a new-results heading and nearby samples are flagged", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    expect_match(output$selected_sample_results_heading$html,
+      "Results for selected sample", fixed = TRUE)
+    preview_sample_matches(data.frame(sample_key = c("a", "a", "b")))
+    session$flushReact()
+    expect_match(output$possible_sample_matches$html,
+      "2 samples could match existing AquaCache samples", fixed = TRUE)
+    key <- selected_sample_row()$sample_key[[1L]]
+    data$df$existing_sample_id[data$df$sample_key == key] <- 16L
+    session$flushReact()
+    expect_match(output$selected_sample_results_heading$html,
+      "New results for the selected sample", fixed = TRUE)
   })
 })
 

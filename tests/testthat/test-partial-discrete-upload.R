@@ -162,6 +162,9 @@ test_that("result identity conflicts identify the matching preview row or databa
       0L
     },
     dbGetQuery = function(conn, statement, params = NULL) {
+      if (grepl("WITH incoming AS", statement, fixed = TRUE)) {
+        return(data.frame())
+      }
       if (grepl("FROM discrete.import_sources", statement, fixed = TRUE)) {
         return(data.frame(import_source_id = 1L, source_code = "BV"))
       }
@@ -196,4 +199,184 @@ test_that("result identity conflicts identify the matching preview row or databa
   expect_false(persisted$ok)
   expect_match(persisted$message, "AquaCache result 21 on sample 19", fixed = TRUE)
   expect_identical(commands, rep(c("BEGIN", "ROLLBACK"), 2L))
+})
+
+test_that("an unreviewed sample match or result conflict stops before writing", {
+  env <- partial_upload_environment()
+  rows <- env$addDiscData_empty_table()[NA_integer_, ]
+  rows$sample_key <- "source sample"
+  rows$existing_sample_id <- 19L
+  candidates <- data.frame(sample_key = "source sample", sample_id = 88L)
+  conflicts <- data.frame(upload_row = 1L, conflict_group = 1L, stored_id = 21L,
+    can_use_incoming = TRUE)
+  worker <- YGwater:::mirai_worker_environment("addDiscData_run_upload", source_env = env)
+  worker$addDiscData_unlinked_sample_candidates <- function(...) candidates
+  worker$addDiscData_find_result_conflicts <- function(...) conflicts
+  local_mocked_bindings(AquaConnect = function(...) "db", .package = "YGwater")
+  commands <- character()
+  local_mocked_bindings(
+    dbDisconnect = function(...) NULL,
+    dbExecute = function(conn, statement, ...) {
+      commands <<- c(commands, statement)
+      0L
+    },
+    .package = "DBI"
+  )
+  request <- list(df = rows)
+  result <- worker$addDiscData_run_upload(request)
+  expect_match(result$message, "sample matches have changed")
+  request$approved_sample_matches <- candidates
+  result <- worker$addDiscData_run_upload(request)
+  expect_match(result$message, "Conflicting results have changed")
+  request$approved_result_conflicts <- conflicts
+  result <- worker$addDiscData_run_upload(request)
+  expect_match(result$message, "each conflict")
+  expect_identical(commands, rep(c("BEGIN", "ROLLBACK"), 3L))
+})
+
+test_that("an approved replacement updates the stored result and rejects a concurrent change", {
+  env <- partial_upload_environment()
+  conflicts <- data.frame(upload_row = 1L, conflict_group = 1L, stored_id = 21L,
+    stored_version = "v1", can_use_incoming = TRUE)
+  worker <- YGwater:::mirai_worker_environment("addDiscData_run_upload", source_env = env)
+  worker$addDiscData_find_result_conflicts <- function(...) conflicts
+  df <- env$addDiscData_empty_table()[NA_integer_, ]
+  df$sample_key <- "source-measurement"
+  df$source_code <- "YGwater-manual"
+  df$location_id <- 34L
+  df$existing_sample_id <- 19L
+  df$existing_sample_version <- "current"
+  df$media_id <- 1L
+  df$result <- 7.2
+  request <- list(
+    df = df,
+    locations = data.frame(location_id = 34L, name = "Site"),
+    sub_locations = data.frame(sub_location_id = integer(), sub_location_name = character()),
+    approved_result_conflicts = conflicts,
+    result_conflict_choices = c("1" = 1L)
+  )
+  local_mocked_bindings(AquaConnect = function(...) "db", .package = "YGwater")
+  commands <- character()
+  replacement <- NULL
+  updated <- 1L
+  local_mocked_bindings(
+    dbListFields = function(...) character(),
+    dbDisconnect = function(...) NULL,
+    dbGetQuery = function(conn, statement, ...) {
+      if (grepl("FROM discrete.import_sources", statement, fixed = TRUE)) {
+        return(data.frame(import_source_id = integer(), source_code = character()))
+      }
+      if (grepl("FROM discrete.samples WHERE", statement, fixed = TRUE)) {
+        return(data.frame(sample_id = 19L, media_id = 1L, sample_version = "current"))
+      }
+      stop("Unexpected query")
+    },
+    dbExecute = function(conn, statement, params = NULL, ...) {
+      commands <<- c(commands, statement)
+      if (startsWith(statement, "UPDATE discrete.results")) {
+        replacement <<- params
+        return(updated)
+      }
+      0L
+    },
+    .package = "DBI"
+  )
+  replaced <- worker$addDiscData_run_upload(request)
+  expect_true(replaced$ok, info = replaced$message)
+  expect_identical(replaced$replaced_results, 1L)
+  expect_identical(replaced$inserted_results, 0L)
+  expect_identical(replacement[[1L]], 7.2)
+  expect_identical(replacement[11:13], list(21L, 19L, "v1"))
+  expect_identical(tail(commands, 1L), "COMMIT")
+
+  request$result_conflict_choices <- c("1" = 0L)
+  replacement <- NULL
+  kept <- worker$addDiscData_run_upload(request)
+  expect_true(kept$ok, info = kept$message)
+  expect_identical(kept$kept_existing_results, 1L)
+  expect_null(replacement)
+
+  request$result_conflict_choices <- c("1" = 1L)
+  updated <- 0L
+  refused <- worker$addDiscData_run_upload(request)
+  expect_false(refused$ok)
+  expect_match(refused$message, "result changed")
+  expect_identical(tail(commands, 1L), "ROLLBACK")
+})
+
+test_that("upload review requires confirmation of distinct samples and each conflicting result", {
+  env <- partial_upload_environment()
+  state <- new.env(parent = env)
+  state$input <- new.env()
+  state$ns <- identity
+  state$session <- list(userData = list(AquaCache = NULL))
+  state$tags <- htmltools::tags
+  for (name in c("req", "tagList", "modalDialog", "checkboxInput", "actionButton", "radioButtons")) {
+    state[[name]] <- getExportedValue("shiny", name)
+  }
+  state$showModal <- function(html) state$modal <- as.character(html)
+  state$removeModal <- function() NULL
+  state$showNotification <- function(text, ...) state$notification <- text
+  state$pending_upload_review <- function(pending) {
+    if (!missing(pending)) state$pending <- pending
+    state$pending
+  }
+  state$upload_review_number <- function(revision) {
+    if (!missing(revision)) state$revision <- revision
+    state$revision
+  }
+  state$revision <- 0L
+  state$start_upload <- function(request) state$started <- request
+  rows <- env$addDiscData_empty_table()[rep(NA_integer_, 2L), ]
+  rows$source_sample_id <- c("Linked", "New")
+  rows$sample_key <- rows$source_sample_id
+  rows$existing_sample_id[1L] <- 19L
+  rows$parameter_id <- 1L
+  rows$matrix_state_id <- 1L
+  rows$result <- c(7.2, 7.7)
+  state$params <- function() data.frame(parameter_id = 1L, unit_liquid = "pH units")
+  state$matrix_states <- data.frame(matrix_state_id = 1L, matrix_state_code = "liquid")
+  state$result_conditions <- data.frame()
+  state$prepare_upload_request <- function() {
+    list(request = list(df = rows, result_parameter_names = c("pH", "pH"),
+      result_preview_rows = c(1L, 1L)), plan = list(omitted_results = 0L))
+  }
+  state$addDiscData_unlinked_sample_candidates <- function(...) {
+    data.frame(sample_key = "New", sample_id = 91L)
+  }
+  state$addDiscData_find_result_conflicts <- function(...) {
+    data.frame(upload_row = 1L, conflict_group = 1L, stored_id = 21L,
+      stored_version = "v1", stored_value = 7.1, stored_condition = NA_integer_,
+      stored_limit = NA_real_, stored_lab_sample = NA_character_, stored_lab_report = NA_character_,
+      can_use_incoming = TRUE)
+  }
+  statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1L]
+  choice_builder <- Filter(function(x) {
+    is.call(x) && identical(x[[1]], quote(`<-`)) &&
+      identical(x[[2]], quote(upload_result_choices))
+  }, statements)[[1L]]
+  eval(choice_builder, state)
+  event_handler <- function(event) {
+    observer <- Filter(function(x) {
+      is.call(x) && identical(x[[1]], quote(observeEvent)) && identical(x[[2]], event)
+    }, statements)[[1L]]
+    eval(as.call(list(quote(`function`), pairlist(), observer[[3]])), state)
+  }
+  event_handler(quote(input$upload))()
+  expect_match(state$modal, "Possible existing samples")
+  expect_match(state$modal, "Resolve conflicting results")
+  expect_match(state$modal, "Keep AquaCache result 21")
+  expect_match(state$modal, "Keep incoming result Linked")
+  confirm <- event_handler(quote(input$confirm_upload_review))
+  confirm()
+  expect_match(state$notification, "distinct samples")
+  expect_null(state$started)
+  state$input$acknowledge_distinct_samples_1 <- TRUE
+  confirm()
+  expect_match(state$notification, "each conflict")
+  expect_null(state$started)
+  state$input$keep_result_1_1 <- "1"
+  confirm()
+  expect_identical(state$started$approved_sample_matches$sample_id, 91L)
+  expect_identical(state$started$result_conflict_choices, c("1" = 1L))
 })
