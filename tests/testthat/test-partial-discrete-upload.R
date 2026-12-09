@@ -203,11 +203,10 @@ test_that("result identity conflicts identify the matching preview row or databa
         return(data.frame(import_source_id = 1L, source_code = "BV"))
       }
       if (grepl("FROM discrete.samples WHERE", statement, fixed = TRUE)) {
-        return(data.frame(
-          sample_id = 19L,
-          media_id = 1L,
-          sample_version = "current"
-        ))
+        target <- rows[1L, ]
+        target$sample_id <- 19L
+        target$sample_version <- "current"
+        return(target)
       }
       if (grepl("INSERT INTO discrete.results", statement, fixed = TRUE)) {
         attempts <<- attempts + 1L
@@ -323,6 +322,7 @@ test_that("an approved replacement updates the stored result and rejects a concu
   df$existing_sample_version <- c("current", NA_character_)
   df$media_id <- 1L
   df$result <- 7.2
+  df$sample_note[1L] <- "Field notes from the incoming sample"
   request <- list(
     df = df,
     locations = data.frame(location_id = 34L, name = "Site"),
@@ -336,6 +336,7 @@ test_that("an approved replacement updates the stored result and rejects a concu
   local_mocked_bindings(AquaConnect = function(...) "db", .package = "YGwater")
   commands <- character()
   replacement <- NULL
+  sample_update <- NULL
   updated <- 1L
   local_mocked_bindings(
     dbListFields = function(...) character(),
@@ -348,11 +349,11 @@ test_that("an approved replacement updates the stored result and rejects a concu
         ))
       }
       if (grepl("FROM discrete.samples WHERE", statement, fixed = TRUE)) {
-        return(data.frame(
-          sample_id = 19L,
-          media_id = 1L,
-          sample_version = "current"
-        ))
+        target <- df[1L, ]
+        target$sample_id <- 19L
+        target$sample_version <- "current"
+        target$sample_note <- NA_character_
+        return(target)
       }
       if (grepl("INSERT INTO discrete.samples", statement, fixed = TRUE)) {
         return(data.frame(sample_id = 20L))
@@ -360,10 +361,17 @@ test_that("an approved replacement updates the stored result and rejects a concu
       if (grepl("INSERT INTO discrete.results", statement, fixed = TRUE)) {
         return(data.frame(result_id = 22L))
       }
+      if (grepl("SELECT result_id AS stored_id", statement, fixed = TRUE)) {
+        return(data.frame(stored_id = 21L, stored_version = "v1"))
+      }
       stop("Unexpected query")
     },
     dbExecute = function(conn, statement, params = NULL, ...) {
       commands <<- c(commands, statement)
+      if (startsWith(statement, "UPDATE discrete.samples")) {
+        sample_update <<- params
+        return(1L)
+      }
       if (startsWith(statement, "UPDATE discrete.results")) {
         replacement <<- params
         return(updated)
@@ -374,6 +382,11 @@ test_that("an approved replacement updates the stored result and rejects a concu
   )
   replaced <- worker$addDiscData_run_upload(request)
   expect_true(replaced$ok, info = replaced$message)
+  expect_identical(replaced$updated_samples, 1L)
+  expect_identical(
+    sample_update,
+    list("Field notes from the incoming sample", 19L)
+  )
   expect_identical(replaced$replaced_results, 1L)
   expect_identical(replaced$inserted_results, 1L)
   expect_identical(replaced$created_sample_ids, 20L)
@@ -398,6 +411,28 @@ test_that("an approved replacement updates the stored result and rejects a concu
   expect_false(refused$ok)
   expect_match(refused$message, "result changed")
   expect_identical(tail(commands, 1L), "ROLLBACK")
+
+  conflicts$identical_duplicate <- TRUE
+  request$approved_result_conflicts <- conflicts
+  request$result_conflict_choices <- NULL
+  replacement <- NULL
+  duplicate <- worker$addDiscData_run_upload(request)
+  expect_true(duplicate$ok, info = duplicate$message)
+  expect_identical(duplicate$identical_skipped_results, 1L)
+  expect_identical(duplicate$updated_samples, 1L)
+  expect_identical(duplicate$written_result_ids, 22L)
+  expect_null(replacement)
+
+  conflicts$identical_duplicate <- FALSE
+  conflicts$analysis_time_variant <- TRUE
+  request$approved_result_conflicts <- conflicts
+  request$result_conflict_choices <- c("1" = "1:21")
+  updated <- 1L
+  preferred_field <- worker$addDiscData_run_upload(request)
+  expect_true(preferred_field$ok, info = preferred_field$message)
+  expect_identical(preferred_field$replaced_result_ids, 21L)
+  expect_true(replacement[[14L]])
+  expect_true(is.na(replacement[[15L]]))
 })
 
 test_that("upload review requires confirmation of distinct samples and each conflicting result", {
@@ -502,6 +537,20 @@ test_that("upload review requires confirmation of distinct samples and each conf
   expect_match(state$modal, "Resolve conflicting results")
   expect_match(state$modal, "Keep AquaCache result 21")
   expect_match(state$modal, "Keep incoming result Linked")
+  variant <- state$pending
+  variant$manual_conflicts$analysis_time_variant <- TRUE
+  variant$manual_conflicts$stored_analysis_datetime <- as.POSIXct(
+    "2026-09-15 07:00:00",
+    tz = "UTC"
+  )
+  choices <- as.character(htmltools::tagList(state$upload_result_choices(
+    variant
+  )))
+  expect_match(choices, "Keep existing reading only")
+  expect_match(choices, "Keep both")
+  expect_match(choices, "Replace AquaCache result 21")
+  expect_match(choices, "2026-09-15 07:00:00 UTC")
+  expect_match(choices, "no analysis time")
   confirm <- event_handler(quote(input$confirm_upload_review))
   confirm()
   expect_match(state$notification, "distinct samples")
@@ -513,5 +562,5 @@ test_that("upload review requires confirmation of distinct samples and each conf
   state$input$keep_result_1_1 <- "1"
   confirm()
   expect_identical(state$started$approved_sample_matches$sample_id, 91L)
-  expect_identical(state$started$result_conflict_choices, c("1" = 1L))
+  expect_identical(state$started$result_conflict_choices, c("1" = "1"))
 })
