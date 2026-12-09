@@ -123,9 +123,21 @@ test_that("refreshing mappings preserves only meaningful edits and added rows", 
 test_that("one-to-one suggestions distinguish duplicates and leave ties for review", {
   env <- existing_discrete_sample_module()
   source <- data.frame(
-    sample_key = c("routine", "duplicate", "two routine candidates", "one more routine", "sub-location"),
+    sample_key = c(
+      "routine",
+      "duplicate",
+      "two routine candidates",
+      "one more routine",
+      "sub-location"
+    ),
     sample_type_id = c(34L, 5L, 34L, 34L, 34L),
-    sub_location_id = c(NA_integer_, NA_integer_, NA_integer_, NA_integer_, NA_integer_)
+    sub_location_id = c(
+      NA_integer_,
+      NA_integer_,
+      NA_integer_,
+      NA_integer_,
+      NA_integer_
+    )
   )
   candidates <- data.frame(
     sample_key = source$sample_key[c(1, 1, 2, 2, 3, 3, 4, 5)],
@@ -133,7 +145,10 @@ test_that("one-to-one suggestions distinguish duplicates and leave ties for revi
     sample_type_id = c(34L, 5L, 34L, 5L, 34L, 34L, 34L, 34L),
     sub_location_id = c(rep(NA_integer_, 7L), 9L)
   )
-  expect_identical(env$addDiscData_unambiguous_matches(candidates, source), c(1L, 4L))
+  expect_identical(
+    env$addDiscData_unambiguous_matches(candidates, source),
+    c(1L, 4L)
+  )
 })
 
 test_that("selected and bulk reviews use the same candidate rules as preview counts", {
@@ -151,23 +166,43 @@ test_that("selected and bulk reviews use the same candidate rules as preview cou
     sample_type_id = c(34L, 5L, 34L, 5L, 1L, 34L)
   )
   search <- NULL
-  env$addDiscData_find_sample_matches <- function(con, samples, hours,
-                                                field_visit_id, include_result_types) {
-    search <<- list(keys = samples$sample_key, hours = hours, details = include_result_types)
-    stored_matches[stored_matches$sample_key %in% samples$sample_key, , drop = FALSE]
+  env$addDiscData_find_sample_matches <- function(
+    con,
+    samples,
+    hours,
+    field_visit_id,
+    include_result_types
+  ) {
+    search <<- list(
+      keys = samples$sample_key,
+      hours = hours,
+      details = include_result_types
+    )
+    stored_matches[
+      stored_matches$sample_key %in% samples$sample_key,
+      ,
+      drop = FALSE
+    ]
   }
   flagged <- env$addDiscData_unlinked_sample_candidates(
-    NULL, rows, NA_integer_, exclude_linked_destinations = TRUE
+    NULL,
+    rows,
+    NA_integer_,
+    exclude_linked_destinations = TRUE
   )
   expect_identical(search$keys, c("Routine", "Replicate", "Other"))
   expect_false(search$details)
   expect_identical(flagged$sample_id, c(101L, 102L, 201L))
 
   statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1L]
-  search_assignment <- Filter(function(x) {
-    is.call(x) && identical(x[[1L]], quote(`<-`)) &&
-      identical(x[[2L]], quote(search_sample_matches))
-  }, statements)[[1L]]
+  search_assignment <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1L]], quote(`<-`)) &&
+        identical(x[[2L]], quote(search_sample_matches))
+    },
+    statements
+  )[[1L]]
   state <- new.env(parent = env)
   state$data <- list(raw_file_path = "fixture.xlsx", preview_is_stale = FALSE)
   state$session <- list(userData = list(AquaCache = NULL))
@@ -176,7 +211,10 @@ test_that("selected and bulk reviews use the same candidate rules as preview cou
   state$sample_match_review <- function(review) state$review <- review
   eval(search_assignment, state)
   state$search_sample_matches(12L, "Routine")
-  expect_identical(state$review$candidates, flagged[flagged$sample_key == "Routine", ])
+  expect_identical(
+    state$review$candidates,
+    flagged[flagged$sample_key == "Routine", ]
+  )
   expect_identical(search, list(keys = "Routine", hours = 12L, details = TRUE))
   state$search_sample_matches(24L, state$review$sample_key)
   expect_identical(search$keys, "Routine")
@@ -190,9 +228,15 @@ test_that("selected and bulk reviews use the same candidate rules as preview cou
   rows$existing_sample_id[4L] <- 101L
   state$search_sample_matches(12L, "Routine")
   expect_equal(nrow(state$review$candidates), 0L)
-  expect_identical(env$addDiscData_unlinked_sample_candidates(
-    NULL, rows, NA_integer_, sample_key = "Routine"
-  )$sample_id, 101L)
+  expect_identical(
+    env$addDiscData_unlinked_sample_candidates(
+      NULL,
+      rows,
+      NA_integer_,
+      sample_key = "Routine"
+    )$sample_id,
+    101L
+  )
 })
 
 test_that("conflict choices retain one result per analytical identity", {
@@ -213,4 +257,54 @@ test_that("conflict choices retain one result per analytical identity", {
   expect_error(resolve(conflicts, c("1" = 0L, "3" = 4L)), "each conflict")
   expect_error(resolve(conflicts, c("1" = 0L, "3" = 0L, "5" = 0L)), "available")
   expect_error(resolve(conflicts, c("1" = 0L, "3" = 4L, "5" = 5L)), "available")
+})
+
+test_that("identical results are skipped without selecting a conflict choice", {
+  env <- existing_discrete_sample_module()
+  conflicts <- data.frame(
+    conflict_group = c(1L, 1L, 3L, 3L, 5L),
+    upload_row = 1:5,
+    stored_id = c(12L, 12L, NA_integer_, NA_integer_, 42L),
+    stored_version = c("1", "1", NA_character_, NA_character_, "2"),
+    can_use_incoming = c(FALSE, FALSE, TRUE, TRUE, TRUE),
+    identical_duplicate = c(TRUE, TRUE, TRUE, TRUE, FALSE)
+  )
+  resolved <- env$addDiscData_resolve_result_conflicts(conflicts, c("5" = 5L))
+  expect_identical(resolved$skip, c(1L, 2L, 4L))
+  expect_identical(resolved$replace$stored_id, 42L)
+  expect_identical(resolved$identical_skipped, 3L)
+  expect_identical(unique(resolved$identical_stored$stored_id), 12L)
+  resolved <- env$addDiscData_resolve_result_conflicts(conflicts[1:4, ], NULL)
+  expect_identical(resolved$skip, c(1L, 2L, 4L))
+  expect_equal(nrow(resolved$replace), 0L)
+})
+
+test_that("field readings with different analysis times can coexist or replace one stored result", {
+  env <- existing_discrete_sample_module()
+  conflicts <- data.frame(
+    conflict_group = 1L,
+    upload_row = 1L,
+    stored_id = 21L,
+    stored_version = "v1",
+    can_use_incoming = TRUE,
+    identical_duplicate = FALSE,
+    analysis_time_variant = TRUE
+  )
+  resolve <- env$addDiscData_resolve_result_conflicts
+  expect_identical(resolve(conflicts, c("1" = "0"))$skip, 1L)
+  both <- resolve(conflicts, c("1" = "1"))
+  expect_length(both$skip, 0L)
+  expect_equal(nrow(both$replace), 0L)
+  expect_identical(resolve(conflicts, c("1" = "1:21"))$replace$stored_id, 21L)
+
+  protected <- conflicts
+  protected$can_use_incoming <- FALSE
+  expect_length(resolve(protected, c("1" = "1"))$skip, 0L)
+  expect_error(resolve(protected, c("1" = "1:21")), "available")
+
+  second <- transform(conflicts, conflict_group = 2L, upload_row = 2L)
+  expect_error(
+    resolve(rbind(conflicts, second), c("1" = "1:21", "2" = "2:21")),
+    "one replacement for each stored result"
+  )
 })

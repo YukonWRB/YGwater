@@ -49,9 +49,25 @@ discrete_result_editor_fixture <- function(
       "sample_editor_values",
       "sample_editor_refresh",
       "last_sample_editor_values",
-      "sample_bulk_columns"
+      "sample_bulk_columns",
+      "linked_sample_choices",
+      "linked_sample_input",
+      "read_linked_sample_input",
+      "stage_existing_samples",
+      "show_sample_link_dialog",
+      "review_sample_merge",
+      "validate_upload_samples"
     )
-    outputs <- c(outputs, "sample_editor")
+    outputs <- c(
+      outputs,
+      "sample_editor",
+      "stored_results_toggle",
+      "stored_results_table",
+      "sample_link_title",
+      "sample_link_body",
+      "sample_link_action"
+    )
+    assignments <- c(assignments, "stored_results_sample")
   }
   if (tables) {
     assignments <- c(assignments, "result_display", "result_parameter_choices")
@@ -74,7 +90,15 @@ discrete_result_editor_fixture <- function(
     quote(input$add_manual_result)
   )
   if (sample_form) {
-    events <- c(events, list(quote(sample_editor_values())))
+    events <- c(
+      events,
+      list(
+        quote(sample_editor_values()),
+        quote(input$confirm_sample_merge),
+        quote(input$save_linked_sample),
+        quote(input$unlink_existing_sample)
+      )
+    )
   }
   if (tables) {
     events <- c(
@@ -164,6 +188,18 @@ discrete_result_editor_fixture <- function(
     sample_qualifier_map <- reactiveVal(list())
     sample_observer_map <- reactiveVal(list())
     sample_share_map <- reactiveVal(list())
+    sample_link_originals <- reactiveVal(list())
+    sample_link_step <- reactiveVal(NULL)
+    pending_sample_merge <- reactiveVal(NULL)
+    sample_merge_number <- reactiveVal(0L)
+    con <- "db"
+    modal <- reactiveVal(NULL)
+    modal_opens <- reactiveVal(0L)
+    showModal <- function(ui) {
+      modal_opens(isolate(modal_opens()) + 1L)
+      modal(as.character(ui))
+    }
+    removeModal <- function() modal(NULL)
     locations <- reactiveVal(data.frame(
       location_id = 1L,
       name = "Station A",
@@ -186,7 +222,12 @@ discrete_result_editor_fixture <- function(
       collection_method_id = 1L,
       collection_method = "Bottle"
     )
-    sample_types <- data.frame(sample_type_id = 1L, sample_type = "Routine")
+    sample_types <- data.frame(
+      sample_type_id = 1L,
+      sample_type = "Routine",
+      requires_location = TRUE,
+      requires_sample_group = FALSE
+    )
     organizations <- reactiveVal(data.frame(
       organization_id = 1L,
       name = "Organization"
@@ -989,6 +1030,115 @@ test_that("linked samples show a new-results heading and nearby samples are flag
       output$selected_sample_results_heading$html,
       "New results for the selected sample",
       fixed = TRUE
+    )
+  })
+})
+
+test_that("linked sample metadata fills blanks and supports custom conflict choices", {
+  fixture <- discrete_result_editor_fixture(sample_form = TRUE)
+  shiny::testServer(fixture$server, {
+    key <- "file-a"
+    ix <- which(data$df$sample_key == key)
+    data$df$sample_note[ix] <- "Field note from the workbook"
+    data$df$purge_volume_l[ix] <- 6
+    data$df$location_id[ix] <- 1L
+    data$df$media_id[ix] <- 1L
+    data$df$owner[ix] <- 1L
+    data$df$collection_method_id[ix] <- 1L
+    data$df$sample_type_id[ix] <- 1L
+    target <- data$df[ix[1L], ]
+    target$sample_id <- 16L
+    target$sample_version <- "current"
+    target$share_json <- '["editors"]'
+    target$sample_note <- ""
+    target$purge_volume_l <- 4
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    show_sample_link_dialog(
+      "Review matches",
+      "Existing samples",
+      action = shiny::actionButton(
+        ns("stage_sample_matches"),
+        "Use selected matches"
+      ),
+      size = "l"
+    )
+    session$flushReact()
+    expect_match(output$sample_link_body$html, "Existing samples")
+    review_sample_merge(key, target)
+    session$flushReact()
+
+    expect_true(all(is.na(data$df$existing_sample_id[ix])))
+    expect_identical(modal_opens(), 1L)
+    expect_identical(output$sample_link_title, "Review linked sample metadata")
+    expect_match(output$sample_link_action$html, "Link samples")
+    expect_match(output$sample_link_body$html, "AquaCache · 4", fixed = TRUE)
+    expect_match(output$sample_link_body$html, "Incoming · 6", fixed = TRUE)
+    expect_false(grepl(
+      "Field note from the workbook",
+      output$sample_link_body$html,
+      fixed = TRUE
+    ))
+    session$setInputs(
+      merge_sample_1_1_purge_volume_l = "custom",
+      merge_sample_1_1_purge_volume_l_custom = 5,
+      confirm_sample_merge = 1L
+    )
+    expect_null(modal())
+    expect_identical(data$df$existing_sample_id[ix], rep(16L, length(ix)))
+    expect_identical(data$df$purge_volume_l[ix], rep(5, length(ix)))
+    expect_identical(sample_share_map()[[key]], "editors")
+    expect_match(output$sample_editor$html, "Field note from the workbook")
+    expect_match(
+      output$sample_editor$html,
+      "Pending updates include Purge volume",
+      fixed = TRUE
+    )
+    expect_match(
+      output$stored_results_toggle$html,
+      "Show existing AquaCache results"
+    )
+    expect_false(grepl(
+      'checked="checked"',
+      output$stored_results_toggle$html,
+      fixed = TRUE
+    ))
+    old_results <- selected_results()$result
+    local_mocked_bindings(
+      dbGetQuery = function(con, statement, params) {
+        expect_identical(params, list(16L))
+        data.frame(Parameter = "Water temperature", `Result value` = 7.5)
+      },
+      .package = "DBI"
+    )
+    session$setInputs(show_stored_results = TRUE)
+    expect_match(output$stored_results_table, "Water temperature")
+    expect_identical(selected_results()$result, old_results)
+    session$setInputs(
+      linked_sample_datetime = "2026-11-01 12:00:00",
+      linked_sample_collection_method_id = "1",
+      linked_sample_sample_type_id = "1",
+      linked_sample_owner = "1",
+      linked_sample_purge_volume_l = 5,
+      linked_sample_sample_note = "Edited field note",
+      save_linked_sample = 1L
+    )
+    expect_identical(
+      data$df$sample_note[ix],
+      rep("Edited field note", length(ix))
+    )
+    session$setInputs(unlink_existing_sample = 1L)
+    expect_identical(data$df$purge_volume_l[ix], rep(6, length(ix)))
+    expect_identical(
+      data$df$sample_note[ix],
+      rep("Field note from the workbook", length(ix))
+    )
+    target$purge_volume_l <- 6
+    review_sample_merge(key, target)
+    expect_null(modal())
+    expect_identical(data$df$existing_sample_id[ix], rep(16L, length(ix)))
+    expect_identical(
+      data$df$sample_note[ix],
+      rep("Field note from the workbook", length(ix))
     )
   })
 })
