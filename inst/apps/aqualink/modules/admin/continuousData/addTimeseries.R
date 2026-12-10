@@ -50,7 +50,7 @@ addTimeseriesUI <- function(id) {
   )
 }
 
-addTimeseries <- function(id, language) {
+addTimeseries <- function(id, language, discovery_prefill = NULL) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -76,6 +76,8 @@ addTimeseries <- function(id, language) {
     pending_transmission_mapping <- reactiveVal(NULL)
     preferred_transmission_route_id <- reactiveVal(NULL)
     preferred_secondary_transmission_route_id <- reactiveVal(NULL)
+    discovery_draft <- reactiveVal(NULL)
+    rendered_discovery <- NULL
     route_creation_target <- reactiveVal("primary")
     route_edit_id <- reactiveVal(NULL)
     route_modal_config <- reactiveVal("{}")
@@ -1884,6 +1886,30 @@ addTimeseries <- function(id, language) {
         )
       }
 
+      selected_record <- DBI::dbGetQuery(
+        con,
+        "SELECT instrument_id, start_datetime, end_datetime
+         FROM public.locations_metadata_instruments
+         WHERE metadata_id = $1",
+        params = list(deployment_metadata_id)
+      )
+      if (nrow(selected_record) != 1L) {
+        stop(
+          "The selected deployment record could not be found. Reload the module and try again."
+        )
+      }
+      proposed_plan <- instrument_deployment_plan_from_values(list(
+        instrument_id = selected_record$instrument_id[[1L]],
+        start_datetime = selected_record$start_datetime[[1L]],
+        end_datetime = selected_record$end_datetime[[1L]],
+        timeseries_ids = timeseries_id
+      ))
+      instrument_deployment_assert_no_conflicts(
+        con,
+        proposed_plan,
+        exclude_metadata_ids = deployment_metadata_id
+      )
+
       DBI::dbExecute(
         con,
         "
@@ -1914,10 +1940,27 @@ addTimeseries <- function(id, language) {
     }
 
     getModuleData <- function() {
-      moduleData$source_adapters <- AquaCache::getSourceAdapterCapabilities(
-        con = session$userData$AquaCache,
-        data_domain = "continuous"
+      source_capabilities <- tryCatch(
+        AquaCache::getSourceAdapterCapabilities(
+          con = session$userData$AquaCache,
+          data_domain = "continuous"
+        ),
+        error = function(e) e
       )
+      moduleData$source_adapters_error <- if (
+        inherits(source_capabilities, "error")
+      ) {
+        conditionMessage(source_capabilities)
+      } else {
+        NULL
+      }
+      moduleData$source_adapters <- if (
+        inherits(source_capabilities, "error")
+      ) {
+        data.frame(source_fx = character(), stringsAsFactors = FALSE)
+      } else {
+        source_capabilities
+      }
       moduleData$source_fx <- sort(unique(
         as.character(moduleData$source_adapters$source_fx)
       ))
@@ -2166,6 +2209,52 @@ addTimeseries <- function(id, language) {
     }
 
     getModuleData() # Initial data load
+
+    if (!is.null(discovery_prefill)) {
+      observeEvent(
+        discovery_prefill(),
+        {
+          draft <- discovery_prefill()
+          req(draft$source_fx %in% moduleData$source_fx)
+          selected_tsid(NULL)
+          pending_aggregation_methods(list())
+          pending_transmission_mapping(NULL)
+          preferred_transmission_route_id(NULL)
+          preferred_secondary_transmission_route_id(NULL)
+          source_args_secondary_existing(NA_character_)
+          source_args_secondary_existing_source(NA_character_)
+          source_args_existing(source_adapter_args_json(draft$source_fx_args))
+          source_args_existing_source(draft$source_fx)
+          discovery_draft(draft)
+        },
+        priority = 50
+      )
+
+      # Start watching edits once the browser has bound the prefilled form.
+      observeEvent(
+        list(input$main_ready, input$location, input$source_fx, input$mode),
+        {
+          draft <- discovery_draft()
+          if (
+            !is.null(draft) &&
+              identical(input$main_ready, draft$token) &&
+              (!identical(input$mode, "add") ||
+                !identical(
+                  nullable_integer(input$location),
+                  draft$location_id
+                ) ||
+                !identical(nullable_text(input$source_fx), draft$source_fx))
+          ) {
+            discovery_draft(NULL)
+            if (identical(source_args_existing_source(), draft$source_fx)) {
+              source_args_existing(NA_character_)
+              source_args_existing_source(NA_character_)
+            }
+          }
+        },
+        ignoreInit = TRUE
+      )
+    }
 
     qc_target_parameter_name <- function() {
       if (identical(input$mode, "modify")) {
@@ -3676,8 +3765,38 @@ addTimeseries <- function(id, language) {
         "Apply a linear offset correction."
       )
       bounds <- default_correction_bounds()
+      # Dedicated forecast series can share the attributes of their observed
+      # counterpart. Offer the existing priorities and the next free number.
+      priorities <- moduleData$timeseries$sensor_priority
+      additional_priorities <- sort(unique(c(
+        4L,
+        priorities[priorities > 3L],
+        max(c(3L, priorities), na.rm = TRUE) + 1L
+      )))
+      draft <- if (is.null(discovery_prefill)) NULL else discovery_prefill()
+      if (identical(draft$token, rendered_discovery)) {
+        draft <- NULL
+      }
+      if (!is.null(draft) && !draft$source_fx %in% moduleData$source_fx) {
+        draft <- NULL
+      }
+      if (!is.null(draft)) {
+        rendered_discovery <<- draft$token
+      }
       tagList(
-        YGwater:::shiny_ui_ready(ns("main_ready")),
+        YGwater:::shiny_ui_ready(
+          ns("main_ready"),
+          token = draft$token %||% YGwater:::shiny_ui_ready_token()
+        ),
+        if (!is.null(draft)) {
+          tags$p(
+            class = "alert alert-info",
+            paste("Source selected from discovery", draft$label),
+            if (isTruthy(draft$unit)) paste0(" (", draft$unit, ")"),
+            tags$br(),
+            "Review the location, parameter, units, and source settings before adding the timeseries."
+          )
+        },
         actionButton(
           ns("reload_module"),
           "Reload module data",
@@ -3728,6 +3847,7 @@ addTimeseries <- function(id, language) {
                 moduleData$locations$location_id,
                 moduleData$locations$name
               ),
+              selected = draft$location_id,
               multiple = TRUE,
               options = list(maxItems = 1, placeholder = 'Select a location'),
               width = "100%"
@@ -3878,7 +3998,12 @@ addTimeseries <- function(id, language) {
         selectizeInput(
           ns("sensor_priority"),
           "Sensor priority",
-          choices = c("Primary" = 1, "Secondary" = 2, "Tertiary" = 3),
+          choices = c(
+            "Primary" = 1,
+            "Secondary" = 2,
+            "Tertiary" = 3,
+            additional_priorities
+          ),
           selected = 1,
           multiple = TRUE,
           options = list(maxItems = 1, placeholder = 'Select sensor priority'),
@@ -3939,7 +4064,7 @@ addTimeseries <- function(id, language) {
           ),
         accordion(
           id = ns("accordion2"),
-          open = FALSE,
+          open = if (is.null(draft)) FALSE else "source_fx_panel",
           accordion_panel(
             id = ns("instrument_association_panel"),
             title = "Instrument association (optional)",
@@ -3968,9 +4093,17 @@ addTimeseries <- function(id, language) {
           accordion_panel(
             id = ns("source_fx_panel"),
             title = "Auto-download options",
+            value = "source_fx_panel",
             splitLayout(
               cellWidths = c("50%", "50%"),
               verticalLayout(
+                if (!is.null(moduleData$source_adapters_error)) {
+                  div(
+                    class = "alert alert-warning",
+                    tags$strong("Auto-download options are unavailable. "),
+                    "This database lists a source function that the installed AquaCache package cannot load. Basic timeseries settings remain available; ask an administrator to reconcile the source-function catalog with the installed package."
+                  )
+                },
                 # htmlOutput to tell the user when they should use the source functions and what the arguments are
                 tags$div(
                   class = "alert alert-info",
@@ -3980,6 +4113,7 @@ addTimeseries <- function(id, language) {
                   ns("source_fx"),
                   "Primary source function",
                   choices = moduleData$source_fx,
+                  selected = draft$source_fx,
                   multiple = TRUE,
                   options = list(
                     maxItems = 1,
@@ -4420,6 +4554,21 @@ addTimeseries <- function(id, language) {
       source_field <- ""
       value_multiplier <- 1
       value_offset <- 0
+      draft <- discovery_draft()
+      if (
+        !secondary &&
+          is.null(mapping) &&
+          !is.null(draft) &&
+          identical(input$mode, "add") &&
+          identical(location_id, draft$location_id) &&
+          identical(
+            as.integer(selected_route),
+            draft$form_values$transmission_route_id
+          ) &&
+          identical(nullable_text(input$source_fx), draft$source_fx)
+      ) {
+        source_field <- safe_text(draft$form_values$source_field)
+      }
       if (!is.null(mapping)) {
         source_field <- safe_text(mapping$source_field[[1]])
         value_multiplier <- as.numeric(mapping$value_multiplier[[1]])
@@ -5574,6 +5723,13 @@ addTimeseries <- function(id, language) {
         return(invisible(NULL))
       }
 
+      capability <- if (secondary) {
+        secondary_adapter_capability()
+      } else {
+        current_adapter_capability()
+      }
+      credential_arguments <- source_adapter_credential_arguments(capability)
+
       source_test_role(role)
       source_test_run_id(source_test_run_id() + 1L)
       source_test_state(list(status = "ready"))
@@ -5593,6 +5749,19 @@ addTimeseries <- function(id, language) {
             "the test does not save returned measurements or import history."
           )
         ),
+        if (length(credential_arguments)) {
+          tagList(
+            source_adapter_credentials_ui(
+              ns,
+              "source_test_",
+              credential_arguments
+            ),
+            tags$p(
+              class = "text-muted",
+              "Credentials entered here are used for this test only."
+            )
+          )
+        },
         splitLayout(
           cellWidths = c("50%", "50%"),
           shinyWidgets::airDatepickerInput(
@@ -5698,56 +5867,84 @@ addTimeseries <- function(id, language) {
       )
     })
 
+    source_test_worker_env <- new.env(parent = asNamespace("YGwater"))
+    source_test_worker_env$source_adapter_decode_args <-
+      source_adapter_decode_args
+    environment(source_test_worker_env$source_adapter_decode_args) <-
+      source_test_worker_env
+    source_test_worker_env$source_adapter_test <- source_adapter_test
+    environment(source_test_worker_env$source_adapter_test) <-
+      source_test_worker_env
+    source_test_worker_env$source_adapter_test_result_text <-
+      source_adapter_test_result_text
+    environment(source_test_worker_env$source_adapter_test_result_text) <-
+      source_test_worker_env
+
     source_test_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = TRUE, expr = {
-        tryCatch(
-          {
-            con <- AquaCache::AquaConnect(
-              name = request$config$dbName,
-              host = request$config$dbHost,
-              port = request$config$dbPort,
-              username = request$config$dbUser,
-              password = request$config$dbPass,
-              silent = TRUE
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
-            DBI::dbExecute(con, "SET default_transaction_read_only = on")
-            test_warnings <- character()
-            result <- withCallingHandlers(
-              source_adapter_test(
+      mirai::mirai(
+        {
+          tryCatch(
+            {
+              con <- AquaCache::AquaConnect(
+                name = request$config$dbName,
+                host = request$config$dbHost,
+                port = request$config$dbPort,
+                username = request$config$dbUser,
+                password = request$config$dbPass,
+                silent = TRUE,
+                check = FALSE
+              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
+              DBI::dbExecute(con, "SET default_transaction_read_only = on")
+              test_warnings <- character()
+              result <- withCallingHandlers(
+                source_test_worker_env$source_adapter_test(
+                  source_fx = request$source_fx,
+                  source_fx_args = request$source_fx_args,
+                  start_datetime = request$start_datetime,
+                  end_datetime = request$end_datetime,
+                  con = con,
+                  temporary_args = request$temporary_args
+                ),
+                warning = function(warning) {
+                  if (!length(request$temporary_args)) {
+                    test_warnings <<- c(
+                      test_warnings,
+                      conditionMessage(warning)
+                    )
+                  }
+                  invokeRestart("muffleWarning")
+                }
+              )
+              list(
+                ok = TRUE,
+                run_id = request$run_id,
                 source_fx = request$source_fx,
-                source_fx_args = request$source_fx_args,
                 start_datetime = request$start_datetime,
                 end_datetime = request$end_datetime,
-                con = con
-              ),
-              warning = function(warning) {
-                test_warnings <<- c(
-                  test_warnings,
-                  conditionMessage(warning)
-                )
-                invokeRestart("muffleWarning")
-              }
-            )
-            list(
-              ok = TRUE,
-              run_id = request$run_id,
-              source_fx = request$source_fx,
-              start_datetime = request$start_datetime,
-              end_datetime = request$end_datetime,
-              output = source_adapter_test_result_text(result),
-              warnings = test_warnings
-            )
-          },
-          error = function(error) {
-            list(
-              ok = FALSE,
-              run_id = request$run_id,
-              message = conditionMessage(error)
-            )
-          }
-        )
-      })
+                output = source_test_worker_env$source_adapter_test_result_text(
+                  result
+                ),
+                warnings = test_warnings
+              )
+            },
+            error = function(error) {
+              list(
+                ok = FALSE,
+                run_id = request$run_id,
+                message = if (length(request$temporary_args)) {
+                  "The source test failed. Check the source settings, credentials, and selected dates."
+                } else {
+                  conditionMessage(error)
+                }
+              )
+            }
+          )
+        },
+        request = request,
+        source_test_worker_env = source_test_worker_env,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bslib::bind_task_button("run_source_test")
 
@@ -5808,11 +6005,17 @@ addTimeseries <- function(id, language) {
             "dbUser",
             "dbPass"
           )]
+          temporary_args <- source_adapter_temporary_credentials(
+            input,
+            "source_test_",
+            source_adapter_credential_arguments(capability)
+          )
           list(
             run_id = run_id,
             config = task_config,
             source_fx = source_fx,
             source_fx_args = source_fx_args,
+            temporary_args = temporary_args,
             start_datetime = start_datetime,
             end_datetime = end_datetime
           )
@@ -5827,6 +6030,11 @@ addTimeseries <- function(id, language) {
       )
       if (is.null(test_request)) {
         return()
+      }
+      if (length(test_request$temporary_args)) {
+        updateCheckboxInput(session, "source_test_enabled", value = FALSE)
+        updateTextInput(session, "source_test_username", value = "")
+        updateTextInput(session, "source_test_password", value = "")
       }
 
       source_test_state(list(
@@ -5862,7 +6070,7 @@ addTimeseries <- function(id, language) {
         )]
       ))
     }) |>
-      bindEvent(source_test_task$result(), ignoreInit = TRUE)
+      bindEvent(source_test_task$result())
 
     # Show the user a modal with example arguments for the selected source function
     observeEvent(input$args_example, {
@@ -7401,6 +7609,7 @@ addTimeseries <- function(id, language) {
 
     # Observe row selection and update inputs accordingly
     observeEvent(input$ts_table_rows_selected, {
+      req(identical(input$mode, "modify"))
       sel <- input$ts_table_rows_selected
       if (length(sel) > 0) {
         tsid <- moduleData$timeseries_display[sel, "timeseries_id"]
@@ -7943,6 +8152,34 @@ addTimeseries <- function(id, language) {
       ignoreNULL = TRUE
     )
 
+    # These helpers are sourced into the app environment rather than the
+    # package namespace. Bind them locally so the isolated worker environment
+    # can copy their definitions and dependencies explicitly.
+    share_with_to_array <- share_with_to_array
+    timeseries_transmission_mapping <- timeseries_transmission_mapping
+    timeseries_sync_transmission_mapping <- timeseries_sync_transmission_mapping
+
+    add_timeseries_worker_env <- YGwater:::mirai_worker_environment(
+      helper_names = c(
+        "aggregation_step_or",
+        "aggregation_step_value",
+        "active_deployment_association_rows",
+        "deployment_has_signal_rows",
+        "get_or_create_location_z_id",
+        "insert_aggregation_method_draft",
+        "instrument_deployment_assert_no_conflicts",
+        "instrument_deployment_plan_from_values",
+        "nullable_integer",
+        "nullable_numeric",
+        "nullable_text",
+        "row_has_timeseries",
+        "share_with_to_array",
+        "timeseries_sync_transmission_mapping",
+        "update_timeseries_instrument_association"
+      ),
+      source_env = environment()
+    )
+
     # Add a new timeseries #############
     # Create an extendedTask to add a new timeseries
     addNewTimeseries <- ExtendedTask$new(
@@ -7970,329 +8207,361 @@ addTimeseries <- function(id, language) {
         default_corrections,
         aggregation_methods
       ) {
-        promises::future_promise(seed = TRUE, expr = {
-          con <- NULL
-          transaction_active <- FALSE
-          tryCatch(
-            {
-              # Make a connection
-              con <- AquaConnect(
-                name = config$dbName,
-                host = config$dbHost,
-                port = config$dbPort,
-                username = config$dbUser,
-                password = config$dbPass,
-                silent = TRUE
-              )
-              on.exit(DBI::dbDisconnect(con)) # Disconnect when done
+        mirai::mirai(
+          with(add_timeseries_worker_env, {
+            con <- NULL
+            transaction_active <- FALSE
+            worker_step <- "connecting to the database"
+            tryCatch(
+              {
+                # Make a connection
+                con <- YGwater::AquaConnect(
+                  name = config$dbName,
+                  host = config$dbHost,
+                  port = config$dbPort,
+                  username = config$dbUser,
+                  password = config$dbPass,
+                  silent = TRUE
+                )
+                on.exit(DBI::dbDisconnect(con)) # Disconnect when done
 
-              # start a transaction
-              DBI::dbBegin(con)
-              transaction_active <- TRUE
+                # start a transaction
+                worker_step <- "starting the database transaction"
+                DBI::dbBegin(con)
+                transaction_active <- TRUE
 
-              if (is.null(sub_loc)) {
-                sub_loc <- NA
-              } else if (nzchar(sub_loc)) {
-                sub_loc <- as.numeric(sub_loc)
-              } else {
-                sub_loc <- NA
-              }
+                if (is.null(sub_loc)) {
+                  sub_loc <- NA
+                } else if (nzchar(sub_loc)) {
+                  sub_loc <- as.numeric(sub_loc)
+                } else {
+                  sub_loc <- NA
+                }
 
-              active_fetch <- source_assignments[
-                source_assignments$active &
-                  !is.na(source_assignments$fetch_priority),
-                ,
-                drop = FALSE
-              ]
-              if (nrow(active_fetch) > 0L) {
-                active_fetch <- active_fetch[
-                  order(active_fetch$fetch_priority),
+                active_fetch <- source_assignments[
+                  source_assignments$active &
+                    !is.na(source_assignments$fetch_priority),
                   ,
                   drop = FALSE
                 ]
-                source_fx <- active_fetch$source_fx[[1L]]
-                if (source_fx == "downloadNWIS") {
-                  # NWIS data is only available from 2007 onwards, and errors if a date in the 1900s or earlier is specified.
-                  end_datetime <- "2000-01-01"
-                } else {
-                  end_datetime <- "1800-01-01"
-                }
-              } else {
-                source_fx <- NA
-                end_datetime <- NA
-              }
-
-              z <- nullable_numeric(z)
-              existing_z <- get_or_create_location_z_id(
-                con = con,
-                location_id = loc,
-                sub_location_id = sub_loc,
-                z_value = z
-              )
-
-              # Make a new entry to the timeseries table
-              new_timeseries <- DBI::dbGetQuery(
-                con,
-                "INSERT INTO continuous.timeseries (location_id, sub_location_id, timezone_daily_calc, z_id, parameter_id, media_id, matrix_state_id, sensor_priority, aggregation_type_id, record_rate, default_owner, share_with, note, end_datetime) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT ON CONSTRAINT timeseries_unique DO NOTHING RETURNING timeseries_id;",
-                params = list(
-                  as.numeric(loc),
-                  ifelse(is.na(sub_loc), NA, sub_loc),
-                  as.numeric(tz),
-                  ifelse(is.na(existing_z), NA, existing_z),
-                  as.numeric(parameter),
-                  as.numeric(media),
-                  as.numeric(matrix_state),
-                  as.numeric(priority),
-                  as.numeric(agg_type),
-                  rate,
-                  as.numeric(owner),
-                  share_with_to_array(share_with),
-                  if (nzchar(note)) note else NA,
-                  ifelse(is.na(end_datetime), NA, end_datetime)
-                )
-              )
-
-              if (nrow(new_timeseries) == 0L) {
-                DBI::dbRollback(con)
-                transaction_active <- FALSE
-                return(list(
-                  status = "error",
-                  timeseries_id = NA_integer_,
-                  message = "A timeseries already exists with this combination. Timeseries must be unique by location, parameter, aggregation type, media, matrix state, record rate, elevation/depth (z), sensor priority, sub-location, and timeseries type. Change at least one of these fields or modify the existing timeseries."
-                ))
-              }
-
-              new_timeseries_id <- new_timeseries[1, 1]
-
-              if (length(aggregation_methods) > 0L) {
-                for (method in aggregation_methods) {
-                  insert_aggregation_method_draft(
-                    con,
-                    new_timeseries_id,
-                    method
-                  )
-                }
-              }
-
-              if (nrow(source_assignments) > 0L) {
-                for (row_idx in seq_len(nrow(source_assignments))) {
-                  DBI::dbExecute(
-                    con,
-                    "INSERT INTO continuous.timeseries_source_adapters (
-                       timeseries_id, source_fx, source_fx_args,
-                       fetch_priority, synchronize_priority, active
-                     ) VALUES ($1, $2, $3::jsonb, $4, $5, $6)",
-                    params = list(
-                      new_timeseries_id,
-                      source_assignments$source_fx[[row_idx]],
-                      source_assignments$source_fx_args[[row_idx]],
-                      source_assignments$fetch_priority[[row_idx]],
-                      source_assignments$synchronize_priority[[row_idx]],
-                      source_assignments$active[[row_idx]]
-                    )
-                  )
-                }
-              }
-
-              if (nrow(qc_assignments) > 0L) {
-                AquaCache::setTimeseriesQCRules(
-                  con,
-                  new_timeseries_id,
-                  qc_assignments
-                )
-              }
-
-              timeseries_sync_transmission_mapping(
-                con = con,
-                timeseries_id = new_timeseries_id,
-                mapping = transmission_mappings
-              )
-
-              update_timeseries_instrument_association(
-                con = con,
-                timeseries_id = new_timeseries_id,
-                deployment_metadata_id = instrument_deployment
-              )
-
-              if (
-                !is.null(default_corrections) &&
-                  nrow(default_corrections) > 0
-              ) {
-                for (row_idx in seq_len(nrow(default_corrections))) {
-                  DBI::dbExecute(
-                    con,
-                    paste(
-                      "INSERT INTO continuous.corrections",
-                      "(timeseries_id, start_datetime, end_datetime, correction_type,",
-                      " value1, value2, timestep_window, equation)",
-                      "VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL)"
-                    ),
-                    params = list(
-                      as.integer(new_timeseries_id),
-                      default_corrections$start_dt[[row_idx]],
-                      default_corrections$end_dt[[row_idx]],
-                      as.integer(default_corrections$correction_type[[
-                        row_idx
-                      ]]),
-                      as.numeric(default_corrections$value1[[row_idx]]),
-                      if (is.na(default_corrections$value2[[row_idx]])) {
-                        NA_real_
-                      } else {
-                        as.numeric(default_corrections$value2[[row_idx]])
-                      }
-                    )
-                  )
-                }
-              }
-
-              # Commit configuration before external network work. A temporary
-              # provider failure must not erase a valid timeseries and mapping.
-              DBI::dbCommit(con)
-              transaction_active <- FALSE
-
-              # Fetch historical data if source_fx is provided.
-              if (!is.na(source_fx)) {
-                AquaCache::getNewContinuous(
-                  con = con,
-                  timeseries_id = new_timeseries_id
-                )
-                new_start <- DBI::dbGetQuery(
-                  con,
-                  "SELECT MIN(datetime) FROM continuous.measurements_continuous WHERE timeseries_id = $1",
-                  params = list(new_timeseries_id)
-                )[1, 1]
-                # If new_start is NA if means there's no data, so set it to end_datetime
-                if (!is.na(new_start)) {
-                  DBI::dbExecute(
-                    con,
-                    "UPDATE continuous.timeseries SET start_datetime = $1 WHERE timeseries_id = $2",
-                    params = list(new_start, new_timeseries_id)
-                  )
-                }
-
-                # Now conditionally check for HYDAT historical data
-                if (source_fx == "downloadWSC") {
-                  param_name <- data$parameters[
-                    data$parameters$parameter_id == parameter,
-                    "param_name"
+                if (nrow(active_fetch) > 0L) {
+                  active_fetch <- active_fetch[
+                    order(active_fetch$fetch_priority),
+                    ,
+                    drop = FALSE
                   ]
-                  if (param_name %in% c("water level", "water flow")) {
-                    suppressMessages(AquaCache::update_hydat(
-                      timeseries_id = new_timeseries_id,
-                      force_update = TRUE,
-                      con = con
-                    ))
+                  source_fx <- active_fetch$source_fx[[1L]]
+                  if (source_fx == "downloadECCCPrognos") {
+                    end_datetime <- NA
+                  } else if (source_fx == "downloadNWIS") {
+                    # NWIS data is only available from 2007 onwards, and errors if a date in the 1900s or earlier is specified.
+                    end_datetime <- "2000-01-01"
+                  } else {
+                    end_datetime <- "1800-01-01"
+                  }
+                } else {
+                  source_fx <- NA
+                  end_datetime <- NA
+                }
+
+                z <- nullable_numeric(z)
+                worker_step <- "resolving elevation or depth"
+                existing_z <- get_or_create_location_z_id(
+                  con = con,
+                  location_id = loc,
+                  sub_location_id = sub_loc,
+                  z_value = z
+                )
+
+                # Make a new entry to the timeseries table
+                worker_step <- "inserting the timeseries"
+                new_timeseries <- DBI::dbGetQuery(
+                  con,
+                  "INSERT INTO continuous.timeseries (location_id, sub_location_id, timezone_daily_calc, z_id, parameter_id, media_id, matrix_state_id, sensor_priority, aggregation_type_id, record_rate, default_owner, share_with, note, end_datetime) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT ON CONSTRAINT timeseries_unique DO NOTHING RETURNING timeseries_id;",
+                  params = list(
+                    as.numeric(loc),
+                    ifelse(is.na(sub_loc), NA, sub_loc),
+                    as.numeric(tz),
+                    ifelse(is.na(existing_z), NA, existing_z),
+                    as.numeric(parameter),
+                    as.numeric(media),
+                    as.numeric(matrix_state),
+                    as.numeric(priority),
+                    as.numeric(agg_type),
+                    rate,
+                    as.numeric(owner),
+                    share_with_to_array(share_with),
+                    if (nzchar(note)) note else NA,
+                    ifelse(is.na(end_datetime), NA, end_datetime)
+                  )
+                )
+
+                if (nrow(new_timeseries) == 0L) {
+                  DBI::dbRollback(con)
+                  transaction_active <- FALSE
+                  return(list(
+                    status = "error",
+                    timeseries_id = NA_integer_,
+                    message = "A timeseries already exists with this combination. Timeseries must be unique by location, parameter, aggregation type, media, matrix state, record rate, elevation/depth (z), sensor priority, sub-location, and timeseries type. Change at least one of these fields or modify the existing timeseries."
+                  ))
+                }
+
+                new_timeseries_id <- new_timeseries[1, 1]
+                if (identical(source_fx, "downloadECCCPrognos")) {
+                  DBI::dbExecute(
+                    con,
+                    "UPDATE continuous.timeseries SET default_show = FALSE WHERE timeseries_id = $1",
+                    params = list(new_timeseries_id)
+                  )
+                }
+
+                if (length(aggregation_methods) > 0L) {
+                  worker_step <- "saving aggregation methods"
+                  for (method in aggregation_methods) {
+                    insert_aggregation_method_draft(
+                      con,
+                      new_timeseries_id,
+                      method
+                    )
                   }
                 }
 
-                # Ensure that there are records in measurements_continuous and/or measurements_calculated_daily
-                mcd <- DBI::dbGetQuery(
-                  con,
-                  "SELECT MIN(date) FROM continuous.measurements_calculated_daily WHERE timeseries_id = $1",
-                  params = list(new_timeseries_id)
-                )[1, 1]
-                mc <- DBI::dbGetQuery(
-                  con,
-                  "SELECT MIN(datetime) FROM continuous.measurements_continuous WHERE timeseries_id = $1",
-                  params = list(new_timeseries_id)
-                )[1, 1]
+                if (nrow(source_assignments) > 0L) {
+                  worker_step <- "saving source adapter settings"
+                  for (row_idx in seq_len(nrow(source_assignments))) {
+                    DBI::dbExecute(
+                      con,
+                      "INSERT INTO continuous.timeseries_source_adapters (
+                       timeseries_id, source_fx, source_fx_args,
+                       fetch_priority, synchronize_priority, active
+                     ) VALUES ($1, $2, $3::jsonb, $4, $5, $6)",
+                      params = list(
+                        new_timeseries_id,
+                        source_assignments$source_fx[[row_idx]],
+                        source_assignments$source_fx_args[[row_idx]],
+                        source_assignments$fetch_priority[[row_idx]],
+                        source_assignments$synchronize_priority[[row_idx]],
+                        source_assignments$active[[row_idx]]
+                      )
+                    )
+                  }
+                }
 
-                if (is.na(mcd) && is.na(mc)) {
+                if (nrow(qc_assignments) > 0L) {
+                  worker_step <- "saving quality control settings"
+                  AquaCache::setTimeseriesQCRules(
+                    con,
+                    new_timeseries_id,
+                    qc_assignments
+                  )
+                }
+
+                worker_step <- "saving transmission mappings"
+                timeseries_sync_transmission_mapping(
+                  con = con,
+                  timeseries_id = new_timeseries_id,
+                  mapping = transmission_mappings
+                )
+
+                worker_step <- "saving the instrument association"
+                update_timeseries_instrument_association(
+                  con = con,
+                  timeseries_id = new_timeseries_id,
+                  deployment_metadata_id = instrument_deployment
+                )
+
+                if (
+                  !is.null(default_corrections) &&
+                    nrow(default_corrections) > 0
+                ) {
+                  worker_step <- "saving automatic corrections"
+                  for (row_idx in seq_len(nrow(default_corrections))) {
+                    DBI::dbExecute(
+                      con,
+                      paste(
+                        "INSERT INTO continuous.corrections",
+                        "(timeseries_id, start_datetime, end_datetime, correction_type,",
+                        " value1, value2, timestep_window, equation)",
+                        "VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL)"
+                      ),
+                      params = list(
+                        as.integer(new_timeseries_id),
+                        default_corrections$start_dt[[row_idx]],
+                        default_corrections$end_dt[[row_idx]],
+                        as.integer(default_corrections$correction_type[[
+                          row_idx
+                        ]]),
+                        as.numeric(default_corrections$value1[[row_idx]]),
+                        if (is.na(default_corrections$value2[[row_idx]])) {
+                          NA_real_
+                        } else {
+                          as.numeric(default_corrections$value2[[row_idx]])
+                        }
+                      )
+                    )
+                  }
+                }
+
+                # Commit configuration before external network work. A temporary
+                # provider failure must not erase a valid timeseries and mapping.
+                worker_step <- "committing the timeseries configuration"
+                DBI::dbCommit(con)
+                transaction_active <- FALSE
+
+                if (identical(source_fx, "downloadECCCPrognos")) {
+                  forecasts <- AquaCache::updateECCCPrognos(
+                    con = con,
+                    timeseries_ids = new_timeseries_id
+                  )
+                  saved <- sum(forecasts$rows_written, na.rm = TRUE)
                   return(list(
-                    status = "saved_no_data",
+                    status = if (saved > 0L) "saved_data" else "saved_no_data",
                     timeseries_id = as.integer(new_timeseries_id),
-                    message = if (isTRUE(allow_empty_initial_fetch)) {
-                      paste(
-                        "Timeseries configuration was saved. The source had",
-                        "no measurements available in the current retrieval",
-                        "window."
-                      )
-                    } else {
-                      paste(
-                        "Timeseries configuration was saved, but the source",
-                        "returned no measurements. Verify its arguments."
-                      )
-                    }
+                    message = sprintf(
+                      "Forecast timeseries configured. %s forecast value(s) were saved.",
+                      saved
+                    )
                   ))
                 }
-                return(list(
-                  status = "saved_data",
-                  timeseries_id = as.integer(new_timeseries_id),
-                  message = "Timeseries and initial measurements were saved."
-                ))
-              } else {
-                return(list(
-                  status = "saved_no_source",
-                  timeseries_id = as.integer(new_timeseries_id),
-                  message = "Timeseries was saved without an automatic source."
-                ))
-              }
-            },
-            error = function(e) {
-              if (
-                isTRUE(transaction_active) &&
-                  !is.null(con) &&
-                  DBI::dbIsValid(con)
-              ) {
-                try(DBI::dbRollback(con), silent = TRUE)
-              }
-              if (!isTRUE(transaction_active) && !is.null(con)) {
-                return(list(
-                  status = "saved_fetch_failed",
-                  timeseries_id = if (exists("new_timeseries_id")) {
-                    as.integer(new_timeseries_id)
-                  } else {
-                    NA_integer_
-                  },
-                  message = paste(
-                    "Timeseries configuration was saved, but the initial",
-                    "fetch failed:",
-                    conditionMessage(e)
+
+                # Fetch historical data if source_fx is provided.
+                if (!is.na(source_fx)) {
+                  AquaCache::getNewContinuous(
+                    con = con,
+                    timeseries_id = new_timeseries_id
                   )
-                ))
-              } else {
-                return(list(
-                  status = "error",
-                  timeseries_id = NA_integer_,
-                  message = paste(
-                    "Error adding timeseries:",
-                    conditionMessage(e)
-                  )
-                ))
-              }
-            },
-            warning = function(w) {
-              if (
-                isTRUE(transaction_active) &&
-                  !is.null(con) &&
-                  DBI::dbIsValid(con)
-              ) {
-                try(DBI::dbRollback(con), silent = TRUE)
-                return(list(
-                  status = "error",
-                  timeseries_id = NA_integer_,
-                  message = paste(
-                    "Failure due to warning when adding timeseries:",
-                    conditionMessage(w)
-                  )
-                ))
-              }
-              list(
-                status = "saved_fetch_failed",
-                timeseries_id = if (exists("new_timeseries_id")) {
-                  as.integer(new_timeseries_id)
+                  new_start <- DBI::dbGetQuery(
+                    con,
+                    "SELECT MIN(datetime) FROM continuous.measurements_continuous WHERE timeseries_id = $1",
+                    params = list(new_timeseries_id)
+                  )[1, 1]
+                  # If new_start is NA if means there's no data, so set it to end_datetime
+                  if (!is.na(new_start)) {
+                    DBI::dbExecute(
+                      con,
+                      "UPDATE continuous.timeseries SET start_datetime = $1 WHERE timeseries_id = $2",
+                      params = list(new_start, new_timeseries_id)
+                    )
+                  }
+
+                  # Now conditionally check for HYDAT historical data
+                  if (source_fx == "downloadWSC") {
+                    param_name <- data$parameters[
+                      data$parameters$parameter_id == parameter,
+                      "param_name"
+                    ]
+                    if (param_name %in% c("water level", "water flow")) {
+                      suppressMessages(AquaCache::update_hydat(
+                        timeseries_id = new_timeseries_id,
+                        force_update = TRUE,
+                        con = con
+                      ))
+                    }
+                  }
+
+                  # Ensure that there are records in measurements_continuous and/or measurements_calculated_daily
+                  mcd <- DBI::dbGetQuery(
+                    con,
+                    "SELECT MIN(date) FROM continuous.measurements_calculated_daily WHERE timeseries_id = $1",
+                    params = list(new_timeseries_id)
+                  )[1, 1]
+                  mc <- DBI::dbGetQuery(
+                    con,
+                    "SELECT MIN(datetime) FROM continuous.measurements_continuous WHERE timeseries_id = $1",
+                    params = list(new_timeseries_id)
+                  )[1, 1]
+
+                  if (is.na(mcd) && is.na(mc)) {
+                    return(list(
+                      status = "saved_no_data",
+                      timeseries_id = as.integer(new_timeseries_id),
+                      message = if (isTRUE(allow_empty_initial_fetch)) {
+                        paste(
+                          "Timeseries configuration was saved. The source had",
+                          "no measurements available in the current retrieval",
+                          "window."
+                        )
+                      } else {
+                        paste(
+                          "Timeseries configuration was saved, but the source",
+                          "returned no measurements. Verify its arguments."
+                        )
+                      }
+                    ))
+                  }
+                  return(list(
+                    status = "saved_data",
+                    timeseries_id = as.integer(new_timeseries_id),
+                    message = "Timeseries and initial measurements were saved."
+                  ))
                 } else {
-                  NA_integer_
-                },
-                message = paste(
-                  "Timeseries configuration was saved, but the initial",
-                  "fetch raised a warning:",
-                  conditionMessage(w)
-                )
-              )
-            }
-          )
-        })
+                  return(list(
+                    status = "saved_no_source",
+                    timeseries_id = as.integer(new_timeseries_id),
+                    message = "Timeseries was saved without an automatic source."
+                  ))
+                }
+              },
+              error = function(e) {
+                if (
+                  isTRUE(transaction_active) &&
+                    !is.null(con) &&
+                    DBI::dbIsValid(con)
+                ) {
+                  try(DBI::dbRollback(con), silent = TRUE)
+                }
+                if (!isTRUE(transaction_active) && !is.null(con)) {
+                  return(list(
+                    status = "saved_fetch_failed",
+                    timeseries_id = if (exists("new_timeseries_id")) {
+                      as.integer(new_timeseries_id)
+                    } else {
+                      NA_integer_
+                    },
+                    message = paste(
+                      "Timeseries configuration was saved, but the initial",
+                      "fetch failed:",
+                      conditionMessage(e)
+                    )
+                  ))
+                } else {
+                  return(list(
+                    status = "error",
+                    timeseries_id = NA_integer_,
+                    message = paste(
+                      "Error adding timeseries:",
+                      conditionMessage(e)
+                    )
+                  ))
+                }
+              }
+            )
+          }),
+          config = config,
+          loc = loc,
+          sub_loc = sub_loc,
+          tz = tz,
+          z = z,
+          parameter = parameter,
+          media = media,
+          matrix_state = matrix_state,
+          priority = priority,
+          agg_type = agg_type,
+          rate = rate,
+          owner = owner,
+          note = note,
+          source_assignments = source_assignments,
+          qc_assignments = qc_assignments,
+          allow_empty_initial_fetch = allow_empty_initial_fetch,
+          transmission_mappings = transmission_mappings,
+          instrument_deployment = instrument_deployment,
+          data = data,
+          share_with = share_with,
+          default_corrections = default_corrections,
+          aggregation_methods = aggregation_methods,
+          add_timeseries_worker_env = add_timeseries_worker_env,
+          .compute = "YGwater_aqualink"
+        )
       } # end of ExtendedTask$new
     ) |>
       bslib::bind_task_button("add_timeseries")
@@ -8636,6 +8905,7 @@ addTimeseries <- function(id, language) {
       pending_transmission_mapping(NULL)
       preferred_transmission_route_id(NULL)
       preferred_secondary_transmission_route_id(NULL)
+      discovery_draft(NULL)
 
       # Reset all fields
       updateSelectizeInput(session, "location", selected = character(0))
@@ -8717,67 +8987,105 @@ addTimeseries <- function(id, language) {
       updateTextAreaInput(session, "note", value = "")
     })
 
-    fetch_modified_timeseries <- function(timeseries_id) {
-      config <- session$userData$config
-      fetch_promise <- promises::future_promise(seed = TRUE, expr = {
-        con <- AquaCache::AquaConnect(
-          name = config$dbName,
-          host = config$dbHost,
-          port = config$dbPort,
-          username = config$dbUser,
-          password = config$dbPass,
-          silent = TRUE
-        )
-        on.exit(DBI::dbDisconnect(con))
-        AquaCache::getNewContinuous(
-          con = con,
-          timeseries_id = timeseries_id
-        )
-      })
-
-      promises::then(
-        fetch_promise,
-        onFulfilled = function(result) {
-          added <- if (
-            is.data.frame(result) &&
-              "rows_added" %in% names(result)
-          ) {
-            sum(result$rows_added, na.rm = TRUE)
-          } else {
-            NA_integer_
-          }
-          showNotification(
-            if (is.na(added)) {
-              paste(
-                "Timeseries updated and the source fetch completed.",
-                "Review synchronization history for details."
+    fetch_modified_task <- ExtendedTask$new(function(request) {
+      mirai::mirai(
+        {
+          con <- NULL
+          tryCatch(
+            {
+              con <- YGwater::AquaConnect(
+                name = config$dbName,
+                host = config$dbHost,
+                port = config$dbPort,
+                username = config$dbUser,
+                password = config$dbPass,
+                silent = TRUE
               )
-            } else {
-              paste(
-                "Timeseries updated and source fetch completed:",
-                added,
-                "new measurement(s)."
-              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
+              result <- if (identical(source_fx, "downloadECCCPrognos")) {
+                AquaCache::updateECCCPrognos(
+                  con = con,
+                  timeseries_ids = timeseries_id
+                )
+              } else {
+                AquaCache::getNewContinuous(
+                  con = con,
+                  timeseries_id = timeseries_id
+                )
+              }
+              list(ok = TRUE, result = result)
             },
-            type = "message",
-            duration = 10
+            error = function(error) {
+              list(ok = FALSE, message = conditionMessage(error))
+            }
           )
-          invisible(result)
         },
-        onRejected = function(error) {
-          showNotification(
-            paste(
-              "Timeseries configuration was saved, but the source fetch",
-              "failed:",
-              conditionMessage(error)
-            ),
-            type = "warning",
-            duration = 15
-          )
-          invisible(NULL)
-        }
+        config = request$config,
+        timeseries_id = request$timeseries_id,
+        source_fx = request$source_fx,
+        .compute = "YGwater_aqualink"
       )
-      invisible(fetch_promise)
+    })
+
+    observeEvent(fetch_modified_task$result(), {
+      result <- fetch_modified_task$result()
+      if (is.null(result)) {
+        return()
+      }
+      if (!isTRUE(result$ok)) {
+        showNotification(
+          paste(
+            "Timeseries configuration was saved, but the source fetch",
+            "failed:",
+            result$message
+          ),
+          type = "warning",
+          duration = 15
+        )
+        return()
+      }
+
+      fetch_result <- result$result
+      added <- if (
+        is.data.frame(fetch_result) &&
+          "rows_added" %in% names(fetch_result)
+      ) {
+        sum(fetch_result$rows_added, na.rm = TRUE)
+      } else {
+        NA_integer_
+      }
+      showNotification(
+        if (is.na(added)) {
+          paste(
+            "Timeseries updated and the source fetch completed.",
+            "Review synchronization history for details."
+          )
+        } else {
+          paste(
+            "Timeseries updated and source fetch completed:",
+            added,
+            "new measurement(s)."
+          )
+        },
+        type = "message",
+        duration = 10
+      )
+    })
+
+    fetch_modified_timeseries <- function(timeseries_id, source_fx) {
+      config <- session$userData$config[c(
+        "dbName",
+        "dbHost",
+        "dbPort",
+        "dbUser",
+        "dbPass"
+      )]
+      fetch_modified_task$invoke(list(
+        config = config,
+        timeseries_id = timeseries_id,
+        source_fx = source_fx
+      ))
+      invisible(NULL)
     }
 
     # Modify existing timeseries ###############
@@ -9400,7 +9708,7 @@ addTimeseries <- function(id, language) {
                 type = "message",
                 duration = 8
               )
-              fetch_modified_timeseries(selected_timeseries_id)
+              fetch_modified_timeseries(selected_timeseries_id, input_source_fx)
             } else {
               showNotification(
                 "Timeseries updated successfully!",

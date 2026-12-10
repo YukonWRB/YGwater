@@ -130,9 +130,13 @@ discrete_mapping_panels_fixture <- function() {
   }
   statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
   wanted <- c(
+    "refreshed_parameters",
+    "params",
     "mapping_rows",
+    "mapping_summary",
     "selected_mapping_row",
     "selected_parameter_mapping",
+    "mapping_editor_state",
     "mapping_editor",
     "location_mapping_rows",
     "result_flag_mapping_rows",
@@ -143,8 +147,10 @@ discrete_mapping_panels_fixture <- function() {
   env$panel_expressions <- Filter(
     function(x) {
       is.call(x) &&
-        identical(x[[1]], quote(`<-`)) &&
-        tail(as.character(x[[2]]), 1L) %in% wanted
+        ((identical(x[[1]], quote(`<-`)) &&
+          tail(as.character(x[[2]]), 1L) %in% wanted) ||
+          (identical(x[[1]], quote(observeEvent)) &&
+            identical(x[[2]], quote(input$refresh_parameters))))
     },
     statements
   )
@@ -178,33 +184,54 @@ discrete_mapping_panels_fixture <- function() {
     selected_profile <- function() {
       data.frame(source_code = "LAB", profile_code = "workbook")
     }
-    params <- function() {
-      data.frame(
-        parameter_id = 1L,
-        param_name = "Acenaphthene",
-        unit_liquid = "mg/L",
-        unit_solid = NA_character_,
-        unit_gas = NA_character_
-      )
+    database_parameters <- reactiveVal(data.frame(
+      parameter_id = 1L,
+      param_name = "Acenaphthene",
+      cas_number = "83-32-9",
+      unit_liquid = "mg/L",
+      unit_solid = NA_character_,
+      unit_gas = NA_character_
+    ))
+    read_parameters <- function() {
+      catalogue <- isolate(database_parameters())
+      if (inherits(catalogue, "error")) {
+        stop(catalogue)
+      }
+      catalogue
     }
     matrix_states <- data.frame(
-      matrix_state_id = 1L,
-      matrix_state_name = "Liquid"
+      matrix_state_id = 1:2,
+      matrix_state_code = c("liquid", "solid"),
+      matrix_state_name = c("Liquid", "Solid")
     )
     sample_fractions <- data.frame(
       sample_fraction_id = 1L,
       sample_fraction = "Total"
     )
-    result_types <- data.frame(result_type_id = 2L, result_type = "Lab")
+    result_types <- data.frame(
+      result_type_id = 1:2,
+      result_type = c("Field", "Lab")
+    )
     result_value_types <- data.frame(
-      result_value_type_id = 1L,
-      result_value_type = "Direct"
+      result_value_type_id = 1:2,
+      result_value_type = c("Direct", "Calculated")
     )
     reporting_bases <- data.frame(
       reporting_basis_id = 1L,
       reporting_basis = "As reported"
     )
-    chemistry_catalogues <- list()
+    chemistry_catalogues <- list(
+      result_speciations = data.frame(
+        result_speciation_id = 4L,
+        result_speciation = "Retired form",
+        active = FALSE
+      ),
+      result_targets = data.frame(
+        result_target_id = 5L,
+        result_target = "Dissolved material",
+        active = TRUE
+      )
+    )
     protocols_methods <- function() {
       data.frame(protocol_method_id = 21L, protocol_name = "EPA 8270")
     }
@@ -219,6 +246,63 @@ discrete_mapping_panels_fixture <- function() {
   environment(server) <- env
   list(env = env, server = server)
 }
+
+test_that("refreshing the parameter picker preserves the import preview and mapping draft", {
+  fixture <- discrete_mapping_panels_fixture()
+  updates <- list()
+  notifications <- list()
+  fixture$env$updateSelectizeInput <- function(
+    session,
+    inputId,
+    choices,
+    selected
+  ) {
+    updates[[inputId]] <<- list(choices = choices, selected = selected)
+  }
+  fixture$env$showNotification <- function(ui, type) {
+    notifications[[type]] <<- ui
+  }
+  shiny::testServer(fixture$server, {
+    data$df$sample_note <- "Edited sample note"
+    data$df$note <- "Edited result note"
+    data$preview_base <- fixture$env$initial_rows
+    data$preview_is_stale <- FALSE
+    before <- reactiveValuesToList(data)
+    session$setInputs(
+      mapping_summary_rows_selected = 1L,
+      mapping_parameter = "1",
+      mapping_conversion = 0.25
+    )
+    summary_before <- output$mapping_summary
+    editor_before <- output$mapping_editor$html
+    expect_match(editor_before, "Acenaphthene (CAS 83-32-9)", fixed = TRUE)
+    new_parameter <- database_parameters()
+    new_parameter$parameter_id <- 2L
+    new_parameter$param_name <- "Newly created parameter"
+    new_parameter$cas_number <- "67-64-1"
+    database_parameters(rbind(database_parameters(), new_parameter))
+    expect_identical(params()$parameter_id, 1L)
+
+    session$setInputs(refresh_parameters = 1L)
+    expect_identical(params()$parameter_id, c(1L, 2L))
+    choices <- updates$mapping_parameter$choices
+    expect_identical(
+      names(choices[choices == "2"]),
+      "Newly created parameter (CAS 67-64-1) [Liquid: mg/L]"
+    )
+    expect_identical(updates$mapping_parameter$selected, "1")
+    expect_identical(input$mapping_conversion, 0.25)
+    expect_identical(output$mapping_summary, summary_before)
+    expect_identical(output$mapping_editor$html, editor_before)
+    expect_identical(reactiveValuesToList(data), before)
+
+    database_parameters(simpleError("Connection unavailable"))
+    session$setInputs(refresh_parameters = 2L)
+    expect_match(notifications$error, "Connection unavailable")
+    expect_identical(params()$parameter_id, c(1L, 2L))
+    expect_identical(reactiveValuesToList(data), before)
+  })
+})
 
 test_that("each mapping table can show unresolved or already mapped values", {
   fixture <- discrete_mapping_panels_fixture()
@@ -281,9 +365,14 @@ test_that("parameter editors identify the selected method and default to its eff
       list(
         import_mapping_id = 100L,
         profile_specific = TRUE,
+        source_match = '{"parameter_code":"Acenaphthene","unit":"ug/L","source.Method":"FAKE"}',
         protocol_method_id = 21L
       ),
-      list(import_mapping_id = 101L, profile_specific = FALSE),
+      list(
+        import_mapping_id = 101L,
+        profile_specific = FALSE,
+        source_match = '{"parameter_code":"Acenaphthene","unit":"ug/L"}'
+      ),
       list(import_mapping_id = 102L, profile_specific = FALSE)
     )
     session$setInputs(show_all_mappings = TRUE)
@@ -319,8 +408,104 @@ test_that("parameter editors identify the selected method and default to its eff
     expect_match(output$mapping_editor$html, "Method = E641A", fixed = TRUE)
     expect_match(
       output$mapping_editor$html,
+      "Workbook match fields",
+      fixed = TRUE
+    )
+    expect_match(
+      output$mapping_editor$html,
+      "<p>parameter_code = Acenaphthene, unit = ug/L</p>",
+      fixed = TRUE
+    )
+    expect_match(
+      output$mapping_editor$html,
       'value="source" selected',
       fixed = TRUE
+    )
+  })
+})
+
+test_that("the mapping form opens with values from the saved mapping", {
+  fixture <- discrete_mapping_panels_fixture()
+  shiny::testServer(fixture$server, {
+    other <- transform(
+      database_parameters(),
+      parameter_id = 2L,
+      param_name = "Other"
+    )
+    refreshed_parameters(rbind(database_parameters(), other))
+    data$df$parameter_mapping_id <- c(100L, NA_integer_, 100L)
+    data$preview_mapping_snapshot$mappings$parameters <- list(list(
+      import_mapping_id = 100L,
+      parameter_id = 2L,
+      matrix_state_id = 2L,
+      sample_fraction_id = 1L,
+      result_type_id = 1L,
+      result_value_type_id = 2L,
+      reporting_basis_id = 1L,
+      result_speciation_id = 4L,
+      result_target_id = 5L,
+      endpoint_mode = "fixed",
+      endpoint_ph = 5.1,
+      analysis_conditions = '{"mass_basis":"dry","extraction":"water"}',
+      protocol_method_id = 21L,
+      conversion = 0.25,
+      result_offset = -3
+    ))
+    session$setInputs(show_all_mappings = TRUE)
+    session$setInputs(
+      mapping_summary_rows_selected = match(
+        100L,
+        mapping_rows()$parameter_mapping_id
+      )
+    )
+    form <- xml2::read_html(output$mapping_editor$html)
+    selection <- function(id) {
+      xml2::xml_attr(
+        xml2::xml_find_first(
+          form,
+          sprintf(
+            "//select[@id='%s']/option[@selected]",
+            ns(paste0("mapping_", id))
+          )
+        ),
+        "value"
+      )
+    }
+    expected <- c(
+      parameter = "2",
+      matrix_state = "2",
+      sample_fraction = "1",
+      result_type = "1",
+      result_value_type = "2",
+      reporting_basis = "1",
+      chem_result_speciation_id = "4",
+      chem_result_target_id = "5",
+      chem_endpoint_mode = "fixed",
+      chem_mass_basis = "dry",
+      protocol = "21"
+    )
+    expect_identical(
+      vapply(names(expected), selection, character(1), USE.NAMES = FALSE),
+      unname(expected)
+    )
+    input_value <- function(id) {
+      xml2::xml_attr(
+        xml2::xml_find_first(
+          form,
+          sprintf("//input[@id='%s']", ns(paste0("mapping_", id)))
+        ),
+        "value"
+      )
+    }
+    expect_identical(input_value("chem_endpoint_ph"), "5.1")
+    expect_identical(input_value("conversion"), "0.25")
+    expect_identical(input_value("result_offset"), "-3")
+    expect_identical(
+      xml2::xml_text(xml2::xml_find_first(
+        form,
+        sprintf("//textarea[@id='%s']", ns("mapping_chem_analysis_conditions"))
+      )),
+      '{"extraction":"water"}'
     )
   })
 })
@@ -404,7 +589,10 @@ test_that("saving one method overrides a broader workbook mapping for that metho
   refreshed <- env$addDiscData_apply_mappings(rows, NULL, "xlr")
   expect_identical(refreshed$parameter_mapping_id, c(3L, 1L, NA_integer_))
   expect_equal(refreshed$result, c(0.002, 2, 2))
-  expect_identical(refreshed$protocol_method_id, c(21L, NA_integer_, NA_integer_))
+  expect_identical(
+    refreshed$protocol_method_id,
+    c(21L, NA_integer_, NA_integer_)
+  )
 })
 
 test_that("flag selection renders from preview metadata without a connection", {

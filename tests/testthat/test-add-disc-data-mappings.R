@@ -150,13 +150,14 @@ test_that("missing workbook defaults remain empty in parsed preview rows", {
   expect_false(is.na(rows$datetime))
 })
 
-test_that("unmapped parameter choices start with an explicit blank", {
+test_that("parameter choices retain the blank option and show CAS numbers when available", {
   env <- add_disc_data_mapping_environment()
   parameters <- data.frame(
-    parameter_id = c(654L, 10L),
-    param_name = c("(r)-dichlorprop", "aluminum"),
-    unit_liquid = c("mg/l", "mg/l"),
-    unit_solid = c("mg/kg", "mg/kg"),
+    parameter_id = c(654L, 10L, 11L, 12L),
+    param_name = c("benzene", "aluminum", "conductivity", "acetone"),
+    cas_number = c("71-43-2", NA_character_, "  ", " 67-64-1 "),
+    unit_liquid = c("mg/l", "mg/l", NA_character_, NA_character_),
+    unit_solid = c("mg/kg", "mg/kg", NA_character_, NA_character_),
     unit_gas = NA_character_
   )
   matrix_states <- data.frame(
@@ -166,9 +167,16 @@ test_that("unmapped parameter choices start with an explicit blank", {
 
   choices <- env$addDiscData_parameter_choices(parameters)
 
-  expect_identical(unname(choices[[1]]), "")
-  expect_identical(names(choices)[[1]], "Select AquaCache parameter")
-  expect_match(names(choices)[[2]], "Liquid: mg/l", fixed = TRUE)
+  expect_identical(
+    choices,
+    c(
+      "Select AquaCache parameter" = "",
+      "benzene (CAS 71-43-2) [Liquid: mg/l; Solid: mg/kg]" = "654",
+      "aluminum [Liquid: mg/l; Solid: mg/kg]" = "10",
+      "conductivity" = "11",
+      "acetone (CAS 67-64-1)" = "12"
+    )
+  )
   expect_identical(
     env$addDiscData_target_unit(
       parameters,
@@ -238,11 +246,11 @@ test_that("source-specific result-flag mappings use typed detection limits", {
     source_parameter_code = "Aluminum, dissolved",
     source_parameter_name = "Aluminum, dissolved",
     source_unit = "ug/L",
-    result_raw = "10",
-    result_flag = "ND",
-    result_flag_column = "Qual",
-    reporting_detection_limit = 20,
-    note = "Source note"
+    result_raw = c("10", "11", "12"),
+    result_flag = c("ND", " nd ", "ND"),
+    result_flag_column = c("Qual", " qual ", "Other"),
+    reporting_detection_limit = c(20, 45, 60),
+    note = c("Source note", NA, NA)
   )
   env$addDiscData_fetch_mappings <- function(...) {
     data.frame(
@@ -260,29 +268,36 @@ test_that("source-specific result-flag mappings use typed detection limits", {
   }
   env$addDiscData_fetch_result_flag_mappings <- function(...) {
     data.frame(
-      import_result_flag_mapping_id = 1L,
-      source_flag_column = "Qual",
+      import_result_flag_mapping_id = 1:2,
+      source_flag_column = c("Qual", NA),
       source_flag_value = "ND",
-      result_condition_id = 1L,
-      result_condition_value_source = "reporting_detection_limit",
+      result_condition_id = c(1L, NA_integer_),
+      result_condition_value_source = c("reporting_detection_limit", "none"),
       result_condition_value_literal = NA_real_,
-      result_action = "set_result_null",
-      note_template = "Not detected by the laboratory.",
+      result_action = c("set_result_null", "note_only"),
+      note_template = c("Not detected by the laboratory.", "Generic flag."),
       priority = 10L,
-      profile_specific = TRUE
+      profile_specific = c(TRUE, FALSE)
     )
   }
 
   mapped <- env$addDiscData_apply_mappings(rows, con = NULL)
   mapped_again <- env$addDiscData_apply_mappings(mapped, con = NULL)
 
-  expect_true(is.na(mapped$result))
-  expect_identical(mapped$result_condition_id, 1L)
-  expect_equal(mapped$result_condition_value, 0.02)
-  expect_identical(mapped$result_flag_action, "set_result_null")
+  expect_equal(mapped$result, c(NA_real_, NA_real_, 0.012))
+  expect_identical(mapped$result_condition_id, c(1L, 1L, NA_integer_))
+  expect_equal(mapped$result_condition_value, c(0.02, 0.045, NA_real_))
+  expect_identical(
+    mapped$result_flag_action,
+    c("set_result_null", "set_result_null", "note_only")
+  )
   expect_identical(
     mapped$note,
-    "Source note; Not detected by the laboratory."
+    c(
+      "Source note; Not detected by the laboratory.",
+      "Not detected by the laboratory.",
+      "Generic flag."
+    )
   )
   expect_identical(mapped_again$note, mapped$note)
 })
@@ -1412,26 +1427,40 @@ test_that("project mappings show conflicts and narrow automatic location matches
   )
 })
 
-test_that("location creation saves only the requested mappings", {
+test_that("location creation preserves source order and saves requested mappings", {
   env <- add_disc_data_mapping_environment()
   saved <- NULL
+  batches <- list()
+  statements <- character()
+  generation_error <- NULL
   local_mocked_bindings(
     AquaConnect = function(...) "mock connection",
     .package = "YGwater"
   )
   local_mocked_bindings(
     dbDisconnect = function(...) TRUE,
-    dbExecute = function(...) 1L,
+    dbExecute = function(con, statement, ...) {
+      statements <<- c(statements, statement)
+      1L
+    },
     .package = "DBI"
   )
   local_mocked_bindings(
     dbTransBegin = function(...) TRUE,
     get_elevation = function(...) NULL,
+    generateACLocationCode = function(latitude, ...) {
+      expect_identical(latitude, 60)
+      if (!is.null(generation_error)) {
+        stop(generation_error)
+      }
+      "Generated-A"
+    },
     addACLocation = function(con, df) {
+      batches[[length(batches) + 1L]] <<- df$location_code
       data.frame(
-        location_id = c(101L, 102L),
-        name = c("New A", "New B"),
-        location_code = c("A", "B")
+        location_id = 100L + match(df$name, c("New B", "New A")),
+        name = df$name,
+        location_code = df$location_code
       )
     },
     upsertImportLocationMappings = function(con, mappings, ...) {
@@ -1442,7 +1471,13 @@ test_that("location creation saves only the requested mappings", {
   request <- list(
     config = list(),
     profile = add_disc_data_test_profile(),
-    location_rows = data.frame(latitude = c(60, 61), longitude = c(-135, -136)),
+    location_rows = data.frame(
+      name = c("New A", "New B"),
+      location_code = c(NA_character_, "Custom-B"),
+      latitude = c(60, 61),
+      longitude = c(-135, -136),
+      location_type = c(1L, 1L)
+    ),
     sources = c("SW01", "MW-01"),
     names = c("New A", "New B"),
     networks = list(integer(), integer()),
@@ -1453,12 +1488,29 @@ test_that("location creation saves only the requested mappings", {
   )
   result <- env$addDiscData_run_location_create(request)
   expect_true(result$ok)
+  expect_identical(batches, list("Custom-B", "Generated-A"))
+  expect_identical(result$added$location_code, c("Generated-A", "Custom-B"))
   expect_identical(saved$source_location_code, "SW01")
   expect_identical(saved$project_id, 1L)
-  expect_identical(saved$location_id, 101L)
+  expect_identical(saved$location_id, 102L)
   expect_equal(nrow(result$added), 2L)
   expect_identical(result$sources, request$sources)
   saved <- NULL
+  for (cause in c(
+    "Unable to find a National Hydro Network basin.",
+    "National Hydro Network basin data could not be loaded."
+  )) {
+    statements <- character()
+    generation_error <- cause
+    failed <- env$addDiscData_run_location_create(request)
+    expect_false(failed$ok)
+    expect_match(failed$message, cause, fixed = TRUE)
+    expect_match(failed$message, "Enter a Location code for each affected row", fixed = TRUE)
+    expect_identical(statements, "ROLLBACK")
+    expect_null(saved)
+  }
+
+  generation_error <- NULL
   request$create_mapping <- c(FALSE, FALSE)
   expect_true(env$addDiscData_run_location_create(request)$ok)
   expect_null(saved)

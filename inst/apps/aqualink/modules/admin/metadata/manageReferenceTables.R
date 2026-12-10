@@ -524,10 +524,8 @@ reference_table_configs <- function() {
     matrix_states = list(
       key = "matrix_states",
       title = "Matrix States",
-      description = paste(
-        "Manage the physical matrix states used to resolve parameter units",
-        "across continuous, discrete, and raster data."
-      ),
+      description = "Matrix states determine which parameter units apply to continuous, discrete, and raster data.",
+      read_only_message = "This view is read-only. Editing requires the PostgreSQL CREATEROLE privilege and write access to matrix states.",
       schema = "public",
       table = "matrix_states",
       pk = "matrix_state_id",
@@ -1994,7 +1992,7 @@ referenceTableManager <- function(
     output$panel_intro <- renderUI({
       tagList(
         tags$p(class = "text-muted", config$description),
-        if (length(config$insert_only)) {
+        if (editable && length(config$insert_only)) {
           tags$p(
             class = "text-muted small",
             "Definitions are set when creating an entry. For existing entries, edit French translations or active status; create a new entry for a different definition."
@@ -2009,9 +2007,9 @@ referenceTableManager <- function(
               "widely referenced elsewhere in the application."
             )
           } else {
-            paste(
-              "This view is read-only.",
-              "Records are maintained by their responsible workflow."
+            reference_default(
+              config$read_only_message,
+              "This view is read-only."
             )
           }
         )
@@ -2026,7 +2024,7 @@ referenceTableManager <- function(
         tags$strong("Mode: "),
         if (!editable) {
           if (is.null(record_id)) {
-            "Reviewing history"
+            "Viewing records"
           } else {
             paste(
               "Selected",
@@ -2063,9 +2061,9 @@ referenceTableManager <- function(
             )
           } else {
             paste(
-              "Use the column filters to review",
+              "Use the column filters to browse.",
               row_count,
-              "recent record(s)."
+              "record(s) currently available."
             )
           }
         )
@@ -2212,6 +2210,8 @@ referenceTableManager <- function(
           )
           return()
         }
+        # An observer from a previous login must not save through its old connection.
+        req(identical(con, session$userData$AquaCache))
         values <- tryCatch(
           reference_collect_values(input, config$columns),
           error = function(e) e
@@ -2309,7 +2309,10 @@ parameter_relationship_keys <- function(df) {
 
 fetch_parameter_records <- function(con, config) {
   raw <- reference_fetch_records(con, config)
-  raw$relationship_summary <- ""
+  raw$relationship_summary <- rep.int("", nrow(raw))
+  if (!nrow(raw)) {
+    return(raw)
+  }
 
   relationships <- DBI::dbGetQuery(
     con,
@@ -2326,7 +2329,7 @@ fetch_parameter_records <- function(con, config) {
     )
   )
 
-  if (!nrow(raw) || !nrow(relationships)) {
+  if (!nrow(relationships)) {
     return(raw)
   }
 
@@ -4250,9 +4253,13 @@ parameter_save_button <- function(
   )
 }
 
-parameterManagerUI <- function(id) {
+parameterManagerUI <- function(id, editable = TRUE) {
   ns <- NS(id)
   config <- reference_table_configs()[["parameters"]]
+  if (!editable) {
+    config$editable <- FALSE
+    return(referenceTableManagerUI(id, config))
+  }
 
   bslib::layout_sidebar(
     YGwater:::shiny_ui_ready(ns("ui_ready")),
@@ -4361,13 +4368,15 @@ parameterManagerUI <- function(id) {
   )
 }
 
-manageParameters <- function(id, language) {
+manageParameters <- function(id, language, editable = TRUE) {
   configs <- reference_table_configs()
   for (table in names(parameter_suggestion_tables())) {
+    config <- configs[[table]]
+    config$editable <- editable
     referenceTableManager(
       id = paste0(id, "_", table),
       language = language,
-      config = configs[[table]],
+      config = config,
       notification_module_id = "manageParameters"
     )
   }
@@ -4507,14 +4516,18 @@ manageParameters <- function(id, language) {
       }
 
       field_choices <- reference_load_choices(con, config$columns)
-      relationship_choices <- fetch_parameter_relationship_choices(con)
       raw <- fetch_parameter_records(con, config)
       display <- reference_build_display_data(raw, config, field_choices)
 
-      editor_data$field_choices <- field_choices
-      editor_data$relationship_choices <- relationship_choices
       editor_data$records_raw <- raw
       editor_data$records_display <- display
+      if (!editable) {
+        return(invisible(NULL))
+      }
+
+      relationship_choices <- fetch_parameter_relationship_choices(con)
+      editor_data$field_choices <- field_choices
+      editor_data$relationship_choices <- relationship_choices
 
       session$onFlushed(
         function() {
@@ -4552,10 +4565,14 @@ manageParameters <- function(id, language) {
         tags$p(class = "text-muted", config$description),
         tags$p(
           class = "text-muted small",
-          paste(
-            "Save updates the selected parameter and synchronizes its",
-            "parameter group / sub-group links and suggested analytical choices."
-          )
+          if (editable) {
+            paste(
+              "Save updates the selected parameter and synchronizes its",
+              "parameter group / sub-group links and suggested analytical choices."
+            )
+          } else {
+            "This view is read-only."
+          }
         )
       )
     })
@@ -4566,7 +4583,9 @@ manageParameters <- function(id, language) {
 
       tags$p(
         tags$strong("Mode: "),
-        if (is.null(record_id)) {
+        if (!editable) {
+          "Viewing records"
+        } else if (is.null(record_id)) {
           "New parameter record"
         } else {
           paste("Editing", config$id_label, record_id)
@@ -4584,7 +4603,7 @@ manageParameters <- function(id, language) {
         tags$p(
           class = "text-muted",
           paste(
-            "Select a row to load it into the form.",
+            if (editable) "Select a row to load it into the form.",
             row_count,
             "record(s) currently available."
           )
@@ -4604,7 +4623,7 @@ manageParameters <- function(id, language) {
         DT::datatable(
           display,
           rownames = FALSE,
-          selection = "single",
+          selection = if (editable) "single" else "none",
           filter = "top",
           colnames = unname(reference_display_labels(config, names(display))),
           options = list(
@@ -4623,6 +4642,20 @@ manageParameters <- function(id, language) {
       server = TRUE
     )
     outputOptions(output, "records_table", suspendWhenHidden = FALSE)
+
+    observeEvent(input$reload, {
+      selected_id <- current_record_id()
+      refresh_editor(selected_id = selected_id)
+    })
+    observeEvent(
+      input$ui_ready,
+      refresh_editor(),
+      once = TRUE,
+      ignoreInit = TRUE
+    )
+    if (!editable) {
+      return(invisible(NULL))
+    }
 
     output$relationships_table <- DT::renderDT(
       {
@@ -4656,11 +4689,6 @@ manageParameters <- function(id, language) {
       server = FALSE
     )
     outputOptions(output, "relationships_table", suspendWhenHidden = FALSE)
-
-    observeEvent(input$reload, {
-      selected_id <- current_record_id()
-      refresh_editor(selected_id = selected_id)
-    })
 
     observeEvent(input$new_record, {
       clear_parameter_editor(
@@ -5427,6 +5455,7 @@ manageParameters <- function(id, language) {
     }
 
     save_parameter <- function() {
+      req(identical(con, session$userData$AquaCache))
       if (parameter_save_busy) {
         return(invisible(FALSE))
       }
@@ -5650,6 +5679,7 @@ manageParameters <- function(id, language) {
     observeEvent(
       input$confirm_unit_change,
       {
+        req(identical(con, session$userData$AquaCache))
         if (parameter_save_busy) {
           return()
         }
@@ -5838,265 +5868,25 @@ manageParameters <- function(id, language) {
       },
       ignoreInit = TRUE
     )
-
-    observeEvent(
-      input$ui_ready,
-      refresh_editor(),
-      once = TRUE,
-      ignoreInit = TRUE
-    )
   })
 }
 
-manageOrganizationsUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["organizations"]]
-  )
-}
-
-manageOrganizations <- function(id, language) {
-  config <- reference_table_configs()[["organizations"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageOrganizations"
-  )
-}
-
-manageNetworksUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["networks"]]
-  )
-}
-
-manageNetworks <- function(id, language) {
-  config <- reference_table_configs()[["networks"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageNetworks"
-  )
-}
-
-manageProjectsUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["projects"]]
-  )
-}
-
-manageProjects <- function(id, language) {
-  config <- reference_table_configs()[["projects"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageProjects"
-  )
-}
-
-manageNetworkProjectTypesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["network_project_types"]]
-  )
-}
-
-manageNetworkProjectTypes <- function(id, language) {
-  config <- reference_table_configs()[["network_project_types"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageNetworkProjectTypes"
-  )
-}
-
-manageLocationTypesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["location_types"]]
-  )
-}
-
-manageLocationTypes <- function(id, language) {
-  config <- reference_table_configs()[["location_types"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageLocationTypes"
-  )
-}
-
-manageMediaTypesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["media_types"]]
-  )
-}
-
-manageMediaTypes <- function(id, language) {
-  config <- reference_table_configs()[["media_types"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageMediaTypes"
-  )
-}
-
-manageMatrixStatesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["matrix_states"]]
-  )
-}
-
-manageMatrixStates <- function(id, language) {
-  config <- reference_table_configs()[["matrix_states"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageMatrixStates"
-  )
-}
-
-manageParameterGroupsUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["parameter_groups"]]
-  )
-}
-
-manageParameterGroups <- function(id, language) {
-  config <- reference_table_configs()[["parameter_groups"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageParameterGroups"
-  )
-}
-
-manageParameterSubGroupsUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["parameter_sub_groups"]]
-  )
-}
-
-manageParameterSubGroups <- function(id, language) {
-  config <- reference_table_configs()[["parameter_sub_groups"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageParameterSubGroups"
-  )
-}
-
-manageParametersUI <- function(id) {
+manageParametersUI <- function(id, editable = TRUE) {
   configs <- reference_table_configs()
   panels <- lapply(names(parameter_suggestion_tables()), function(table) {
+    config <- configs[[table]]
+    config$editable <- editable
     bslib::nav_panel(
-      configs[[table]]$title,
-      referenceTableManagerUI(paste0(id, "_", table), config = configs[[table]])
+      config$title,
+      referenceTableManagerUI(paste0(id, "_", table), config = config)
     )
   })
   do.call(
     bslib::navset_tab,
-    c(list(bslib::nav_panel("Parameters", parameterManagerUI(id))), panels)
-  )
-}
-
-manageCommunicationProtocolFamiliesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["communication_protocol_families"]]
-  )
-}
-
-manageCommunicationProtocolFamilies <- function(id, language) {
-  config <- reference_table_configs()[["communication_protocol_families"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageCommunicationProtocolFamilies"
-  )
-}
-
-manageCommunicationProtocolsUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["communication_protocols"]]
-  )
-}
-
-manageCommunicationProtocols <- function(id, language) {
-  config <- reference_table_configs()[["communication_protocols"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageCommunicationProtocols"
-  )
-}
-
-manageTransmissionMethodFamiliesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["transmission_method_families"]]
-  )
-}
-
-manageTransmissionMethodFamilies <- function(id, language) {
-  config <- reference_table_configs()[["transmission_method_families"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageTransmissionMethodFamilies"
-  )
-}
-
-manageTransmissionMethodsUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["transmission_methods"]]
-  )
-}
-
-manageTransmissionMethods <- function(id, language) {
-  config <- reference_table_configs()[["transmission_methods"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageTransmissionMethods"
-  )
-}
-
-manageTransmissionComponentRolesUI <- function(id) {
-  referenceTableManagerUI(
-    id,
-    config = reference_table_configs()[["transmission_component_roles"]]
-  )
-}
-
-manageTransmissionComponentRoles <- function(id, language) {
-  config <- reference_table_configs()[["transmission_component_roles"]]
-  referenceTableManager(
-    id = id,
-    language = language,
-    config = config,
-    notification_module_id = "manageTransmissionComponentRoles"
+    c(
+      list(bslib::nav_panel("Parameters", parameterManagerUI(id, editable))),
+      panels
+    )
   )
 }
 

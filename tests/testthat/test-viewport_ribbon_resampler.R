@@ -297,3 +297,86 @@ test_that("adaptive subplots resample against independent x windows", {
   expect_equal(as.POSIXct(layout$xaxis$range, tz = "UTC"), xlim$xaxis)
   expect_equal(as.POSIXct(layout$xaxis2$range, tz = "UTC"), xlim$xaxis2)
 })
+
+test_that("viewport line selection retains first tied extrema and missing runs", {
+  dt <- data.table::data.table(
+    x = seq_len(11L),
+    y = c(5, -5, -5, 90, 90, 7, NA, 12, 10, 14, 13)
+  )
+  original <- data.table::copy(dt)
+  result <- viewport_ribbon_resample(dt, n_bins = 1L)
+  expect_identical(result$line$.row_id, c(1L, 2L, 4L, 6L, 8L, 9L, 10L, 11L))
+  expect_identical(result$line$.run, rep(1:2, each = 4L))
+  expect_equal(dt, original)
+})
+
+test_that("adaptive traces keep the visible envelope and recover detail on zoom", {
+  stamp <- as.POSIXct("2026-01-01", tz = "UTC")
+  y <- c(0, 9, 0, 5, 5, 0, -9, 0, -5, 0)
+  observations <- data.table::data.table(datetime = stamp + seq_along(y) * 600, value = y)
+  payload <- list(series = list(list(trace_data = observations)))
+  wide <- viewport_adaptive_plot(payload, n_bins = 1L)
+  expect_identical(wide$summaries[[1L]]$line$line$.row_id, c(1L, 2L, 7L, 10L))
+  expect_false(plotly::plotly_build(wide$plot)$x$data[[1L]]$line$simplify)
+
+  narrow <- viewport_adaptive_plot(payload, xlim = observations$datetime[c(3L, 10L)], n_bins = 8L)
+  line <- narrow$summaries[[1L]]$line$line
+  points <- c(4L, 5L, 9L)
+  expect_identical(line$y[match(observations$datetime[points], line$x)], y[points])
+})
+
+test_that("off-screen peaks cannot displace the visible extrema", {
+  observations <- data.table::data.table(x = 0:7, y = c(100, 0, 0, 8, 0, -7, 0, 110))
+  line <- viewport_ribbon_resample(
+    observations, xlim = c(1, 6), n_bins = 1L, stable_gaps = TRUE
+  )$line
+  expect_equal(line[.bin == 1L, y], c(0, 8, -7, 0))
+  expect_equal(line[.bin != 1L, x], c(0L, 7L))
+})
+
+test_that("zoom between observations retains the segment or the recording gap", {
+  observations <- data.table::data.table(
+    x = c(1:10, 30:40) * 600,
+    y = seq_len(21L)
+  )
+  prepared <- viewport_ribbon_prepare(observations, "x", stable_gaps = TRUE)
+  within <- viewport_ribbon_resample(
+    observations, xlim = c(2450, 2550), stable_gaps = TRUE, prepared = prepared
+  )
+  expect_equal(within$line$x, c(2400, 3000))
+  expect_length(unique(within$line$.run), 1L)
+  outage <- viewport_ribbon_resample(
+    observations, xlim = c(11000, 11500), stable_gaps = TRUE, prepared = prepared
+  )
+  expect_equal(outage$line$x, c(6000, 18000))
+  expect_length(unique(outage$line$.run), 2L)
+})
+
+test_that("zooming one subplot only rebuilds and restyles its displayed trace", {
+  stamp <- as.POSIXct("2026-01-01", tz = "UTC")
+  trace <- data.table::data.table(datetime = stamp + (1:100) * 3600, value = 1:100)
+  payload <- viewport_prepare_adaptive_payload(list(series = list(
+    list(trace_data = trace, xaxis = "x", yaxis = "y"),
+    list(trace_data = trace, xaxis = "x2", yaxis = "y2")
+  )))
+  limits <- list(xaxis = range(trace$datetime), xaxis2 = range(trace$datetime))
+  full <- viewport_adaptive_plot(payload, xlim = limits, build_plot = FALSE)
+  limits$xaxis <- trace$datetime[c(10L, 20L)]
+  resample <- viewport_ribbon_resample
+  calls <- 0L
+  local_mocked_bindings(
+    viewport_ribbon_resample = function(...) {
+      calls <<- calls + 1L
+      resample(...)
+    },
+    .package = "YGwater"
+  )
+  zoom <- viewport_adaptive_plot(
+    payload, xlim = limits, build_plot = FALSE, previous_view = full$view
+  )
+  expect_identical(calls, 1L)
+  patch <- viewport_trace_patch(full$trace_bundle$traces, zoom$trace_bundle$traces)
+  expect_identical(patch$indices, 0L)
+  expect_equal(patch$data$x, list(I(zoom$trace_bundle$traces[[1L]]$x)))
+  expect_identical(full$trace_bundle$traces[[2L]], zoom$trace_bundle$traces[[2L]])
+})

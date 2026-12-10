@@ -28,17 +28,18 @@ discrete_protocol_input <- function(id, protocols, selected = NULL) {
   )
 }
 
+discrete_protocol_catalogue <- function(con) {
+  DBI::dbGetQuery(
+    con,
+    "SELECT protocol_method_id, protocol_name FROM discrete.protocols_methods
+     ORDER BY protocol_name, protocol_method_id"
+  )
+}
+
 # Shared by the mapping and result editors. Each context identifies the
 # current form so a modal cannot assign a method to a different selected row.
 discrete_protocol_server <- function(input, session, con, contexts) {
-  read_protocols <- function() {
-    DBI::dbGetQuery(
-      con,
-      "SELECT protocol_method_id, protocol_name FROM discrete.protocols_methods
-       ORDER BY protocol_name, protocol_method_id"
-    )
-  }
-  protocols <- shiny::reactiveVal(read_protocols())
+  protocols <- shiny::reactiveVal(discrete_protocol_catalogue(con))
   pending <- shiny::reactiveVal(NULL)
   ns <- session$ns
   for (id in names(contexts)) {
@@ -50,7 +51,7 @@ discrete_protocol_server <- function(input, session, con, contexts) {
           context <- contexts[[field]]()
           name <- trimws(input[[paste0(field, "_create")]])
           shiny::req(!is.null(context), nzchar(name))
-          catalogue <- read_protocols()
+          catalogue <- discrete_protocol_catalogue(con)
           existing <- match(
             tolower(name),
             tolower(trimws(catalogue$protocol_name))
@@ -175,7 +176,7 @@ discrete_protocol_server <- function(input, session, con, contexts) {
           }
           list(
             id = existing$protocol_method_id[[1]],
-            catalogue = read_protocols()
+            catalogue = discrete_protocol_catalogue(con)
           )
         }),
         error = identity

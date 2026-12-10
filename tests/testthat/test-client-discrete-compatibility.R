@@ -227,7 +227,7 @@ test_that("report matrices and SD calculations distinguish result value types", 
   }
 })
 
-test_that("plots resolve matrix units and show a guideline for one result", {
+test_that("plots resolve matrix units and show applicable guideline markers", {
   rows <- client_discrete_fixture()[1, ]
   rows$name <- rows$location_name
   rows$name_fr <- rows$location_name_fr
@@ -256,22 +256,6 @@ test_that("plots resolve matrix units and show a guideline for one result", {
     rows[[field]] <- NA
   }
   local_mocked_bindings(
-    ac_parameter_unit_select_sql = function(
-      con,
-      parameter_alias,
-      output_alias,
-      ...,
-      matrix_state_alias = NULL
-    ) {
-      if (is.null(matrix_state_alias)) {
-        return("fallback_units AS units")
-      }
-      expect_identical(matrix_state_alias, "r")
-      "public.get_parameter_unit_name(p.parameter_id, r.matrix_state_id) AS units"
-    },
-    .package = "YGwater"
-  )
-  local_mocked_bindings(
     dbGetQuery = function(conn, statement, ...) {
       if (grepl("SELECT DISTINCT l.location_id", statement, fixed = TRUE)) {
         return(data.frame(
@@ -293,7 +277,13 @@ test_that("plots resolve matrix units and show a guideline for one result", {
       if (grepl("r.result_type_id", statement, fixed = TRUE)) {
         expect_match(
           statement,
-          "public.get_parameter_unit_name(p.parameter_id, r.matrix_state_id) AS units",
+          "WITH selected_samples AS MATERIALIZED",
+          fixed = TRUE
+        )
+        expect_match(statement, "result_units AS MATERIALIZED", fixed = TRUE)
+        expect_match(
+          statement,
+          "public.get_parameter_unit_name(pairs.parameter_id, pairs.matrix_state_id) AS units",
           fixed = TRUE
         )
         return(rows)
@@ -350,4 +340,22 @@ test_that("plots resolve matrix units and show a guideline for one result", {
       )
     }
   }
+
+  rows <- rows[rep(1L, 2L), ]
+  rows$result_id <- c(101L, 102L)
+  rows$matrix_state_id <- c(2L, 1L)
+  rows$matrix_state <- c("Solid", "Liquid")
+  rows$units <- c("mg/kg", "mg/L")
+  mixed <- plotDiscrete(
+    start = "2026-10-01",
+    end = "2026-10-02",
+    sample_ids = 10L,
+    dbSource = "AC",
+    dbCon = "test_connection",
+    target_datetime = FALSE
+  )
+  title <- plotly::plotly_build(mixed)$x$layout$yaxis$title
+  expect_length(title, 1L)
+  expect_match(title, "mg/kg", fixed = TRUE)
+  expect_match(title, "mg/L", fixed = TRUE)
 })

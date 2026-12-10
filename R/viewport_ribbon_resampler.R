@@ -266,6 +266,38 @@ viewport_add_inferred_gap_markers <- function(
 }
 
 
+viewport_ribbon_prepare <- function(data, x_col, stable_gaps = FALSE, gap_multiplier = 20) {
+  dt <- if (data.table::is.data.table(data)) data else data.table::as.data.table(data)
+  x <- as.numeric(dt[[x_col]])
+  if (nrow(dt) && !any(is.finite(x))) {
+    stop("`data` must contain finite x values.")
+  }
+  if (is.unsorted(x, na.rm = TRUE)) {
+    dt <- data.table::copy(dt)
+    data.table::setorderv(dt, x_col)
+    x <- as.numeric(dt[[x_col]])
+  }
+  gaps <- NULL
+  if (isTRUE(stable_gaps)) {
+    # Infer the recording cadence on the complete trace so outages do not
+    # become connected lines when a zoom window contains only a few readings.
+    cadence <- viewport_infer_cadence_seconds(x)
+    step <- diff(x)
+    if (any(is.finite(cadence))) {
+      i <- seq_along(step)
+      gaps <- which(is.finite(cadence[i]) & is.finite(x[i + 1L]) & x[i + 1L] > x[i] + cadence[i])
+    } else {
+      positive <- step[is.finite(step) & step > 0]
+      threshold <- stats::median(positive) * gap_multiplier
+      if (!is.finite(threshold) || threshold <= 0) {
+        threshold <- Inf
+      }
+      gaps <- which(step > threshold)
+    }
+  }
+  list(data = dt, x = x, gaps = gaps)
+}
+
 #' Resample line and band data for a given x-axis viewport
 #' @param data Table containing the line or band observations.
 #' @param x_col Name of the x-axis column.
@@ -278,6 +310,9 @@ viewport_add_inferred_gap_markers <- function(
 #' @param pad_fraction Fraction of the displayed range to include beyond each end.
 #' @param gap_multiplier Multiple of the median step used to detect gaps
 #'   when no sampling cadence can be inferred.
+#' @param prepared Optional ordered data and timestamps from `viewport_ribbon_prepare()`.
+#' @param stable_gaps Use gaps inferred from the complete trace and retain
+#'   observations bracketing the window, including when zoomed between readings.
 #' @return A list with the resampled `line`, `bands`, and viewport metadata.
 #' @keywords internal
 #' @noRd
@@ -291,9 +326,14 @@ viewport_ribbon_resample <- function(
   xlim = NULL,
   n_bins = 700L,
   pad_fraction = 0.02,
-  gap_multiplier = 20
+  gap_multiplier = 20,
+  prepared = NULL,
+  stable_gaps = FALSE
 ) {
-  dt <- data.table::as.data.table(data)
+  if (is.null(prepared) || (isTRUE(stable_gaps) && is.null(prepared$gaps))) {
+    prepared <- viewport_ribbon_prepare(data, x_col, stable_gaps, gap_multiplier)
+  }
+  dt <- prepared$data
 
   if (!nrow(dt)) {
     return(list(
@@ -312,22 +352,13 @@ viewport_ribbon_resample <- function(
     ))
   }
 
-  x_all_num <- as.numeric(dt[[x_col]])
-  if (!any(is.finite(x_all_num))) {
-    stop("`data` must contain finite x values.")
-  }
+  x_all_num <- prepared$x
   if (!is.null(line_hover_x_col) && !(line_hover_x_col %in% names(dt))) {
     line_hover_x_col <- NULL
   }
   if (!is.null(band_hover_x_col) && !(band_hover_x_col %in% names(dt))) {
     band_hover_x_col <- NULL
   }
-  if (is.unsorted(x_all_num, na.rm = TRUE)) {
-    dt <- data.table::copy(dt)
-    data.table::setorderv(dt, x_col)
-    x_all_num <- as.numeric(dt[[x_col]])
-  }
-
   xlim_num <- NULL
   window_rows <- nrow(dt)
   visible <- NULL
@@ -376,13 +407,16 @@ viewport_ribbon_resample <- function(
     keep_first_idx <- lower_bound(x_all_num, xlim_num[1] - pad)
     keep_last_idx <- upper_bound(x_all_num, xlim_num[2] + pad)
 
-    if (keep_first_idx <= keep_last_idx) {
+    if (
+      keep_first_idx <= keep_last_idx ||
+        (isTRUE(stable_gaps) && keep_first_idx > 1L && keep_first_idx <= nrow(dt))
+    ) {
       first_idx <- max(1L, keep_first_idx - 1L)
       last_idx <- min(nrow(dt), keep_last_idx + 1L)
-      visible <- data.table::copy(dt[first_idx:last_idx])
+      visible <- dt[first_idx:last_idx]
       visible[, .row_id := first_idx:last_idx]
     } else {
-      visible <- data.table::copy(dt[0])
+      visible <- dt[0]
       visible[, .row_id := integer(0)]
     }
   }
@@ -392,16 +426,9 @@ viewport_ribbon_resample <- function(
     visible[, .row_id := .I]
   }
 
-  visible <- viewport_add_inferred_gap_markers(
-    dt = visible,
-    x_col = x_col,
-    line_col = line_col,
-    row_id_col = ".row_id"
-  )
-  inferred_cadence_available <- isTRUE(attr(
-    visible,
-    "viewport_inferred_cadence_available"
-  ))
+  if (!isTRUE(stable_gaps)) {
+    visible <- viewport_add_inferred_gap_markers(visible, x_col, line_col)
+  }
 
   if (!nrow(visible)) {
     if (!is.null(xlim_num)) {
@@ -434,47 +461,45 @@ viewport_ribbon_resample <- function(
   }
 
   visible_x_num <- as.numeric(visible[[x_col]])
-  visible_diffs <- diff(visible_x_num)
-  visible_diffs <- visible_diffs[is.finite(visible_diffs) & visible_diffs > 0]
-  raw_gap_threshold <- if (length(visible_diffs) > 0) {
-    stats::median(visible_diffs) * gap_multiplier
-  } else {
-    Inf
-  }
-
-  if (!is.finite(raw_gap_threshold) || raw_gap_threshold <= 0) {
-    raw_gap_threshold <- Inf
-  }
-
-  visible[, .run := 1L]
-  if (
+  if (isTRUE(stable_gaps)) {
+    visible[, .run := findInterval(.row_id - 1L, prepared$gaps) + 1L]
+  } else if (
     nrow(visible) > 1 &&
-      !isTRUE(inferred_cadence_available)
+      !isTRUE(attr(visible, "viewport_inferred_cadence_available"))
   ) {
-    visible[,
-      .run := cumsum(c(
-        1L,
-        diff(as.numeric(get(x_col))) > raw_gap_threshold
-      ))
-    ]
+    visible_diffs <- diff(visible_x_num)
+    positive_diffs <- visible_diffs[is.finite(visible_diffs) & visible_diffs > 0]
+    threshold <- if (length(positive_diffs)) {
+      stats::median(positive_diffs) * gap_multiplier
+    } else {
+      Inf
+    }
+    if (!is.finite(threshold) || threshold <= 0) {
+      threshold <- Inf
+    }
+    visible[, .run := cumsum(c(1L, visible_diffs > threshold))]
+  } else {
+    visible[, .run := 1L]
   }
 
-  span_visible <- diff(range(visible_x_num, na.rm = TRUE))
-  if (!is.finite(span_visible) || span_visible <= 0) {
+  # Measure line bins on the displayed range. Outside observations get
+  # separate bins so an off-screen spike cannot replace a visible extremum.
+  viewport_bins <- !is.null(line_col) && !is.null(xlim_num) &&
+    is.finite(diff(xlim_num)) && diff(xlim_num) > 0
+  bin_range <- if (viewport_bins) xlim_num else range(visible_x_num, na.rm = TRUE)
+  span <- diff(bin_range)
+  if (!is.finite(span) || span <= 0) {
     visible[, .bin := 1L]
   } else {
     n_bins <- max(1L, as.integer(n_bins))
-    bin_width <- span_visible / n_bins
-    x_min <- min(visible_x_num, na.rm = TRUE)
-    visible[,
-      .bin := pmin(
-        n_bins,
-        pmax(
-          1L,
-          as.integer(floor((as.numeric(get(x_col)) - x_min) / bin_width)) + 1L
-        )
-      )
-    ]
+    bin_width <- span / n_bins
+    bin_index <- floor((visible_x_num - bin_range[1L]) / bin_width) + 1L
+    bins <- as.integer(pmin(n_bins, pmax(1L, bin_index)))
+    if (viewport_bins) {
+      bins[which(visible_x_num < bin_range[1L])] <- 0L
+      bins[which(visible_x_num > bin_range[2L])] <- n_bins + 1L
+    }
+    visible[, .bin := bins]
   }
 
   line_dt <- data.table::data.table(
@@ -489,37 +514,42 @@ viewport_ribbon_resample <- function(
       stop("`line_col` was not found in `data`.")
     }
 
-    if (nrow(visible) > 1) {
-      visible[,
-        .line_run := cumsum(c(
-          1L,
-          diff(.run) != 0L |
-            utils::head(is.na(get(line_col)), -1L)
-        ))
-      ]
+    line_cols <- unique(c(x_col, line_col, line_hover_x_col, ".row_id"))
+    line_values <- visible[[line_col]]
+    # Bins are contiguous within runs of sorted timestamps.
+    if (
+      typeof(line_values) %in% c("integer", "double") && !is.object(line_values) &&
+        identical(is.unsorted(visible_x_num), FALSE) && !anyNA(visible$.bin) &&
+        !anyNA(visible$.run)
+    ) {
+      selected <- .Call(
+        C_continuous_viewport_line_indices,
+        as.numeric(line_values), visible$.bin, visible$.run
+      )
+      row_positions <- selected[[1L]]
+      columns <- c(".bin", line_cols)
+      values <- lapply(stats::setNames(columns, columns), function(column) {
+        visible[[column]][row_positions]
+      })
+      line_dt <- data.table::setDT(c(list(.run = selected[[2L]]), values))
     } else {
-      visible[, .line_run := 1L]
+      visible[, .line_run := cumsum(c(
+        1L, diff(.run) != 0L | utils::head(is.na(line_values), -1L)
+      ))]
+      line_dt <- visible[
+        !is.na(line_values),
+        {
+          local <- .SD
+          local[unique(c(1L, which.min(local[[line_col]]), which.max(local[[line_col]]), .N))]
+        },
+        by = .(.run = .line_run, .bin),
+        .SDcols = line_cols
+      ]
+      data.table::setorderv(line_dt, ".row_id")
+      line_dt <- unique(line_dt, by = ".row_id")
     }
 
-    line_dt <- visible[
-      !is.na(get(line_col)),
-      {
-        local <- .SD
-        idx <- unique(c(
-          1L,
-          which.min(local[[line_col]]),
-          which.max(local[[line_col]]),
-          .N
-        ))
-        local[idx]
-      },
-      by = .(.run = .line_run, .bin),
-      .SDcols = unique(c(x_col, line_col, line_hover_x_col, ".row_id"))
-    ]
-
     if (nrow(line_dt) > 0) {
-      data.table::setorderv(line_dt, c(".row_id"))
-      line_dt <- unique(line_dt, by = ".row_id")
       data.table::setnames(
         line_dt,
         old = c(x_col, line_col),
@@ -596,7 +626,7 @@ viewport_ribbon_resample <- function(
       visible_rows = nrow(visible),
       line_rows = nrow(line_dt),
       band_rows = band_row_count,
-      n_bins = if (nrow(visible) > 0) max(visible$.bin) else 0L,
+      n_bins = if (viewport_bins) n_bins else max(visible$.bin),
       x_window = if (is.null(xlim)) range(dt[[x_col]]) else sort(xlim),
       x_visible = range(visible[[x_col]])
     )
@@ -614,6 +644,7 @@ viewport_ribbon_resample <- function(
 #' @param line_legendgroup Plotly legend group for the line.
 #' @param band_showlegend Logical flag or named flags for the ribbon legend entries.
 #' @param band_legendgroups Optional named mapping from ribbons to legend groups.
+#' @param simplify_line Allow Plotly to simplify the line after sampling.
 #' @return A list of trace definitions, number of traces, and client point count.
 #' @keywords internal
 #' @noRd
@@ -627,7 +658,8 @@ viewport_ribbon_trace_bundle <- function(
   line_showlegend = TRUE,
   line_legendgroup = line_name,
   band_showlegend = TRUE,
-  band_legendgroups = NULL
+  band_legendgroups = NULL,
+  simplify_line = TRUE
 ) {
   if (is.null(band_styles)) {
     band_styles <- list(
@@ -769,13 +801,17 @@ viewport_ribbon_trace_bundle <- function(
       )
     }
 
+    line_style <- list(color = line_color, width = line_width)
+    if (!isTRUE(simplify_line)) {
+      line_style$simplify <- FALSE
+    }
     traces[[length(traces) + 1L]] <- list(
       x = x_out,
       y = y_out,
       type = "scatter",
       mode = "lines",
       connectgaps = FALSE,
-      line = list(color = line_color, width = line_width),
+      line = line_style,
       name = line_name,
       legendgroup = line_legendgroup,
       showlegend = isTRUE(line_showlegend),
@@ -1406,6 +1442,32 @@ viewport_layout_apply_xlim <- function(
   layout
 }
 
+# Prepare numeric timestamps once for subsequent binary searches. The ordered
+# tables are read-only and can share their storage with the download data.
+viewport_prepare_adaptive_payload <- function(payload) {
+  payload$series <- lapply(payload$series, function(item) {
+    x_col <- if (is.null(item$x_col)) "datetime" else item$x_col
+    y_col <- if (is.null(item$y_col)) "value" else item$y_col
+    range_x_col <- if (is.null(item$range_x_col)) x_col else item$range_x_col
+    if (all(c(x_col, y_col) %in% names(item$trace_data))) {
+      item$prepared_trace <- viewport_ribbon_prepare(item$trace_data, x_col, stable_gaps = TRUE)
+    }
+    if (range_x_col %in% names(item$range_data)) {
+      item$prepared_range <- viewport_ribbon_prepare(item$range_data, range_x_col)
+    }
+    item
+  })
+  payload
+}
+
+viewport_xlim_key <- function(xlim) {
+  if (is.list(xlim) && !inherits(xlim, "POSIXt")) {
+    lapply(xlim, as.numeric)
+  } else {
+    as.numeric(xlim)
+  }
+}
+
 #' Resample multiple series and build an adaptive Plotly plot
 #' @param payload List with series data and metadata, plus optional layout,
 #'   configuration, and status bands.
@@ -1414,8 +1476,11 @@ viewport_layout_apply_xlim <- function(
 #' @param n_bins Target number of resampling bins per series.
 #' @param legend_orientation Optional Plotly legend orientation.
 #' @param build_plot Whether to construct a Plotly widget.
+#' @param previous_view Cached geometry for the same immutable plot payload.
+#' @param keep_summaries Retain the resampled tables as well as the display traces.
 #' @return A list of trace definitions and counts, per-series summaries, and
-#'   the widget or `NULL` when only traces and summaries were requested.
+#'   the widget or `NULL` when only traces and summaries were requested. The
+#'   `view` member can be reused for unchanged axes.
 #' @keywords internal
 #' @noRd
 viewport_adaptive_plot <- function(
@@ -1424,7 +1489,9 @@ viewport_adaptive_plot <- function(
   xlim = NULL,
   n_bins = 700L,
   legend_orientation = NULL,
-  build_plot = TRUE
+  build_plot = TRUE,
+  previous_view = NULL,
+  keep_summaries = TRUE
 ) {
   series <- payload$series
   if (is.null(series) || length(series) == 0) {
@@ -1432,13 +1499,12 @@ viewport_adaptive_plot <- function(
   }
 
   traces <- list()
-  summaries <- vector("list", length(series))
+  series_views <- vector("list", length(series))
   client_points <- 0L
+  reuse_series <- identical(previous_view$n_bins, n_bins)
 
   for (i in seq_along(series)) {
     item <- series[[i]]
-    trace_dt <- data.table::as.data.table(item$trace_data)
-    range_dt <- data.table::as.data.table(item$range_data)
     meta <- item$meta
     if (is.null(meta)) {
       meta <- list()
@@ -1460,6 +1526,14 @@ viewport_adaptive_plot <- function(
         sub("^x", "xaxis", item$xaxis)
       }
       item_xlim <- xlim[[item_xaxis]]
+    }
+    window_key <- viewport_xlim_key(item_xlim)
+    previous <- if (reuse_series) previous_view$series[[i]] else NULL
+    if (!is.null(previous) && identical(previous$window, window_key)) {
+      series_views[[i]] <- previous
+      traces <- c(traces, previous$traces)
+      client_points <- client_points + previous$client_points
+      next
     }
 
     line_name <- if (!is.null(item$line_name)) {
@@ -1486,21 +1560,23 @@ viewport_adaptive_plot <- function(
 
     line_summary <- NULL
     if (
-      nrow(trace_dt) > 0 &&
-        all(c(x_col, y_col) %in% names(trace_dt))
+      NROW(item$trace_data) > 0 &&
+        all(c(x_col, y_col) %in% names(item$trace_data))
     ) {
       line_summary <- viewport_ribbon_resample(
-        data = trace_dt,
+        data = item$trace_data,
         x_col = x_col,
         line_col = y_col,
         line_hover_x_col = item$line_hover_x_col,
         xlim = item_xlim,
-        n_bins = n_bins
+        n_bins = n_bins,
+        prepared = item$prepared_trace,
+        stable_gaps = TRUE
       )
     }
 
     band_summary <- NULL
-    if (nrow(range_dt) > 0) {
+    if (NROW(item$range_data) > 0) {
       band_defs <- item$band_defs
       if (is.null(band_defs)) {
         band_defs <- meta$band_defs
@@ -1519,16 +1595,17 @@ viewport_adaptive_plot <- function(
       required_band_cols <- unique(unlist(band_defs, use.names = FALSE))
       if (
         length(band_defs) > 0 &&
-          all(c(range_x_col, required_band_cols) %in% names(range_dt))
+          all(c(range_x_col, required_band_cols) %in% names(item$range_data))
       ) {
         band_summary <- viewport_ribbon_resample(
-          data = range_dt,
+          data = item$range_data,
           x_col = range_x_col,
           line_col = NULL,
           bands = band_defs,
           band_hover_x_col = item$range_hover_x_col,
           xlim = item_xlim,
-          n_bins = n_bins
+          n_bins = n_bins,
+          prepared = item$prepared_range
         )
       }
     }
@@ -1569,7 +1646,8 @@ viewport_adaptive_plot <- function(
       } else {
         TRUE
       },
-      band_legendgroups = item$band_legendgroups
+      band_legendgroups = item$band_legendgroups,
+      simplify_line = FALSE
     )
     item_traces <- item_bundle$traces
     item_traces <- lapply(
@@ -1587,13 +1665,20 @@ viewport_adaptive_plot <- function(
 
     traces <- c(traces, item_traces)
     client_points <- client_points + item_bundle$client_points
-    summaries[[i]] <- list(line = line_summary, bands = band_summary)
+    series_views[[i]] <- list(
+      window = window_key,
+      traces = item_traces,
+      client_points = item_bundle$client_points,
+      summary = if (keep_summaries) list(line = line_summary, bands = band_summary)
+    )
   }
 
-  status_bundle <- viewport_status_band_trace_bundle(
-    payload$status_bands,
-    xlim = xlim
-  )
+  window_key <- viewport_xlim_key(xlim)
+  status_bundle <- if (identical(previous_view$window, window_key)) {
+    previous_view$status
+  } else {
+    viewport_status_band_trace_bundle(payload$status_bands, xlim = xlim)
+  }
   if (status_bundle$trace_count > 0) {
     traces <- c(traces, status_bundle$traces)
     client_points <- client_points + status_bundle$client_points
@@ -1646,6 +1731,34 @@ viewport_adaptive_plot <- function(
       trace_count = length(traces),
       client_points = client_points
     ),
-    summaries = summaries
+    summaries = if (keep_summaries) lapply(series_views, `[[`, "summary"),
+    view = list(n_bins = n_bins, window = window_key, series = series_views, status = status_bundle)
   )
+}
+
+# Plotly.restyle takes one array per changed trace, including one-point arrays.
+# Return NULL when the browser needs to replace traces of a different shape.
+viewport_trace_patch <- function(previous, current) {
+  if (length(previous) != length(current)) {
+    return(NULL)
+  }
+  indices <- which(!vapply(seq_along(current), function(i) {
+    identical(previous[[i]], current[[i]])
+  }, logical(1)))
+  columns <- c("x", "y", "text")
+  same_style <- vapply(indices, function(i) {
+    before <- previous[[i]]
+    after <- current[[i]]
+    identical(before[setdiff(names(before), columns)], after[setdiff(names(after), columns)])
+  }, logical(1))
+  if (!all(same_style)) {
+    return(NULL)
+  }
+  data <- lapply(stats::setNames(columns, columns), function(column) {
+    lapply(current[indices], function(trace) {
+      value <- trace[[column]]
+      if (!is.null(value)) I(value)
+    })
+  })
+  list(indices = indices - 1L, data = data)
 }

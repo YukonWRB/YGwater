@@ -756,20 +756,76 @@ map_params_module_data <- function(con, env = .GlobalEnv) {
 
 
 # locations map module #########
+map_location_cache_signature <- function(con) {
+  # Check the rows visible to this connection, including deletions and changes
+  # in sharing. The map uses UTC dates, so times within a day are immaterial.
+  # Hash only result keys and classifications. Measurement values aren't used.
+  DBI::dbGetQuery(
+    con,
+    paste(
+      "SELECT (
+         SELECT md5(COALESCE(string_agg(entry, chr(10) ORDER BY entry COLLATE \"C\"), ''))
+         FROM (
+           SELECT jsonb_build_array('locations', location_id, location_code, name,
+                    name_fr, latitude, longitude, location_type)::text AS entry
+           FROM public.locations
+           UNION ALL SELECT jsonb_build_array('location_types', type_id, type, type_fr)::text
+           FROM public.location_types
+           UNION ALL SELECT jsonb_build_array('timeseries', timeseries_id, location_id,
+                    parameter_id, media_id, (start_datetime AT TIME ZONE 'UTC')::date,
+                    (end_datetime AT TIME ZONE 'UTC')::date)::text
+           FROM continuous.timeseries AS ts
+           WHERE",
+      continuous_timeseries_has_measurements_sql,
+      "    UNION ALL SELECT jsonb_build_array('samples', sample_id, location_id, media_id,
+                     (datetime AT TIME ZONE 'UTC')::date)::text
+           FROM discrete.samples
+           UNION ALL SELECT jsonb_build_array('projects', project_id, name, name_fr)::text
+           FROM public.projects
+           UNION ALL SELECT jsonb_build_array('networks', network_id, name, name_fr)::text
+           FROM public.networks
+           UNION ALL SELECT jsonb_build_array('locations_projects', location_id, project_id)::text
+           FROM public.locations_projects
+           UNION ALL SELECT jsonb_build_array('locations_networks', location_id, network_id)::text
+           FROM public.locations_networks
+           UNION ALL SELECT jsonb_build_array('media_types', media_id, media_type, media_type_fr)::text
+           FROM public.media_types
+           UNION ALL SELECT jsonb_build_array('parameters', parameter_id, param_name, param_name_fr)::text
+           FROM public.parameters
+           UNION ALL SELECT jsonb_build_array('parameter_relationships', parameter_id, group_id, sub_group_id)::text
+           FROM public.parameter_relationships
+           UNION ALL SELECT jsonb_build_array('parameter_groups', group_id, group_name, group_name_fr)::text
+           FROM public.parameter_groups
+         ) AS map_rows
+       ) AS metadata,
+       count(*)::text AS result_count,
+       bit_xor(hash_record_extended(ROW(result_id, sample_id, parameter_id, matrix_state_id), 0))::text AS results,
+       bit_xor(hash_record_extended(ROW(result_id, sample_id, parameter_id, matrix_state_id), 1))::text AS results_second_hash
+       FROM discrete.results"
+    )
+  )
+}
+
 map_location_module_data <- function(con, env = .GlobalEnv) {
   info <- DBI::dbGetInfo(con)
+  key <- paste(
+    "map_location_module_data",
+    info$host,
+    info$port,
+    info$dbname,
+    info$user,
+    sep = ":"
+  )
+  ttl <- 7 * 24 * 60 * 60
   get_cached(
-    key = paste(
-      "map_location_module_data",
-      info$host,
-      info$port,
-      info$dbname,
-      info$user,
-      sep = ":"
-    ),
+    key = key,
     env = env,
-    fetch_fun = function() {
+    fetch_fun = function() DBI::dbWithTransaction(con, {
+      # Store the signature and its data from the same committed snapshot.
+      DBI::dbExecute(con, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
       list(
+        cache_signature = map_location_cache_signature(con),
+        popup_cache = new.env(parent = emptyenv()),
         locations = dbGetQueryDT(
           con,
           "SELECT
@@ -797,51 +853,31 @@ map_location_module_data <- function(con, env = .GlobalEnv) {
         ),
         timeseries = dbGetQueryDT(
           con,
+          # Keep separate date ranges per matrix state for the year filter and
+          # popup. Join parameter names after grouping the discrete results.
           paste(
-            "SELECT ts.timeseries_id, ts.location_id, p.param_name,",
-            "p.param_name_fr,",
-            ac_parameter_unit_select_sql(
-              con,
-              "p",
-              "units",
-              matrix_state_alias = "ts",
-              media_alias = "ts"
-            ),
-            ", ms.matrix_state_name AS matrix_state, m.media_type,",
-            "ts.media_id, ts.parameter_id, ts.aggregation_type_id,",
-            "ts.start_datetime, ts.end_datetime, lz.z_meters AS z,",
-            "'continuous' AS data_type",
-            "FROM continuous.timeseries AS ts",
-            "LEFT JOIN public.parameters AS p ON ts.parameter_id = p.parameter_id",
-            "LEFT JOIN public.matrix_states AS ms",
-            "ON ts.matrix_state_id = ms.matrix_state_id",
-            "LEFT JOIN public.media_types AS m ON ts.media_id = m.media_id",
-            "LEFT JOIN public.locations_z lz ON ts.z_id = lz.z_id",
-            "WHERE",
+            "SELECT ts.location_id, ts.parameter_id, ts.media_id,
+                    'continuous' AS data_type,
+                    (ts.start_datetime AT TIME ZONE 'UTC')::date AS start_date,
+                    (ts.end_datetime AT TIME ZONE 'UTC')::date AS end_date,
+                    p.param_name, p.param_name_fr
+             FROM continuous.timeseries AS ts
+             LEFT JOIN public.parameters AS p ON p.parameter_id = ts.parameter_id
+             WHERE",
             continuous_timeseries_has_measurements_sql,
-            "UNION ALL",
-            "SELECT MIN(r.result_id) AS timeseries_id, s.location_id,",
-            "p.param_name, p.param_name_fr,",
-            ac_parameter_unit_select_sql(
-              con,
-              "p",
-              "units",
-              matrix_state_alias = "r",
-              media_alias = "s"
-            ),
-            ", ms.matrix_state_name AS matrix_state, m.media_type,",
-            "s.media_id, r.parameter_id, NULL AS aggregation_type_id,",
-            "MIN(s.datetime) AS start_datetime, MAX(s.datetime) AS end_datetime,",
-            "MIN(s.depth_height_m) AS z, 'discrete' AS data_type",
-            "FROM discrete.results r",
-            "JOIN discrete.samples s ON r.sample_id = s.sample_id",
-            "LEFT JOIN public.parameters p ON r.parameter_id = p.parameter_id",
-            "LEFT JOIN public.matrix_states ms",
-            "ON r.matrix_state_id = ms.matrix_state_id",
-            "LEFT JOIN public.media_types m ON s.media_id = m.media_id",
-            "GROUP BY s.location_id, p.parameter_id, p.param_name,",
-            "p.param_name_fr, r.matrix_state_id, ms.matrix_state_name,",
-            "m.media_type, s.media_id, r.parameter_id"
+            "UNION ALL
+             SELECT coverage.location_id, coverage.parameter_id, coverage.media_id,
+                    'discrete' AS data_type, coverage.start_date, coverage.end_date,
+                    p.param_name, p.param_name_fr
+             FROM (
+               SELECT s.location_id, r.parameter_id, s.media_id,
+                      (MIN(s.datetime) AT TIME ZONE 'UTC')::date AS start_date,
+                      (MAX(s.datetime) AT TIME ZONE 'UTC')::date AS end_date
+               FROM discrete.results AS r
+               JOIN discrete.samples AS s ON s.sample_id = r.sample_id
+               GROUP BY s.location_id, r.parameter_id, s.media_id, r.matrix_state_id
+             ) AS coverage
+             LEFT JOIN public.parameters AS p ON p.parameter_id = coverage.parameter_id"
           )
         ),
         projects = dbGetQueryDT(
@@ -875,9 +911,8 @@ map_location_module_data <- function(con, env = .GlobalEnv) {
         parameters = dbGetQueryDT(
           con,
           paste(
-            "SELECT DISTINCT p.parameter_id, p.param_name, p.param_name_fr,",
-            ac_parameter_unit_select_sql(con, "p", "unit_default"),
-            ", pr.group_id, pr.sub_group_id",
+            "SELECT DISTINCT p.parameter_id, p.param_name, p.param_name_fr,
+                    pr.group_id, pr.sub_group_id",
             "FROM public.parameters AS p",
             "LEFT JOIN public.parameter_relationships AS pr ON p.parameter_id = pr.parameter_id",
             "WHERE p.parameter_id IN (",
@@ -901,118 +936,79 @@ map_location_module_data <- function(con, env = .GlobalEnv) {
             "UNION",
             "SELECT DISTINCT parameter_id FROM discrete.results)"
           )
-        ),
-        parameter_sub_groups = dbGetQueryDT(
-          con,
-          paste(
-            "SELECT psg.sub_group_id, psg.sub_group_name, psg.sub_group_name_fr",
-            "FROM public.parameter_sub_groups AS psg",
-            "LEFT JOIN public.parameter_relationships AS pr ON psg.sub_group_id = pr.sub_group_id",
-            "WHERE pr.parameter_id IN (",
-            "SELECT DISTINCT ts.parameter_id FROM continuous.timeseries ts",
-            "WHERE",
-            continuous_timeseries_has_measurements_sql,
-            "UNION",
-            "SELECT DISTINCT parameter_id FROM discrete.results)"
-          )
         )
       )
+    }),
+    check_fun = function() {
+      cache_env <- get("app_cache", envir = env)
+      entry <- get(key, envir = cache_env, inherits = FALSE)
+      !is.null(entry$value$cache_signature) &&
+        difftime(Sys.time(), entry$timestamp, units = "secs") <= ttl &&
+        identical(entry$value$cache_signature, map_location_cache_signature(con))
     },
-    ttl = 60 * 60 * 12
-  ) # Cache for 12 hours
+    ttl = ttl
+  )
 }
 
 
 # water well registry module #########
+wwr_map_queries <- c(
+  purposes = "SELECT p.borehole_well_purpose_id, p.purpose_name, p.purpose_name_fr
+    FROM boreholes.borehole_well_purposes AS p
+    WHERE p.borehole_well_purpose_id IN (
+      SELECT well_purpose_id FROM boreholes.wells WHERE well_purpose_id IS NOT NULL
+      UNION
+      SELECT borehole_purpose_id FROM boreholes.boreholes WHERE borehole_purpose_id IS NOT NULL
+    )",
+  boreholes_docs = "SELECT borehole_id, document_id FROM boreholes.boreholes_documents",
+  documents = "SELECT d.document_id, d.name, d.format
+    FROM files.documents AS d
+    WHERE EXISTS (
+      SELECT 1 FROM boreholes.boreholes_documents AS bd WHERE bd.document_id = d.document_id
+    )",
+  # Keep every visible borehole with one row per associated visible well.
+  wells = "SELECT
+      w.well_id, w.well_name, w.casing_diameter_mm, w.stick_up_height_m,
+      w.seal_diameter_mm, w.seal_depth_from_m, w.seal_depth_to_m,
+      seal_material.material_name AS seal_material,
+      w.screen_top_depth_m, w.screen_bottom_depth_m,
+      screen_material.material_name AS screen_material, screen_type.type_name AS screen_type,
+      w.static_water_level_m, w.estimated_yield_lps, w.well_purpose_id,
+      b.latitude, b.longitude, b.completion_date, b.borehole_name, b.depth_m,
+      b.bedrock_reached, b.depth_to_bedrock_m, b.borehole_purpose_id, b.borehole_id
+    FROM boreholes.boreholes AS b
+    LEFT JOIN boreholes.wells AS w ON b.borehole_id = w.borehole_id
+    LEFT JOIN boreholes.seal_materials AS seal_material
+      ON w.seal_material_id = seal_material.seal_material_id
+    LEFT JOIN boreholes.screen_materials AS screen_material
+      ON w.screen_material_id = screen_material.screen_material_id
+    LEFT JOIN boreholes.screen_types AS screen_type
+      ON w.screen_type_id = screen_type.screen_type_id"
+)
+
+wwr_cache_signature <- function(con) {
+  # Hash the map's actual projections under the viewer's database permissions.
+  # Reusing the queries keeps edits, deletions, and changed visibility in scope.
+  signature_columns <- sprintf(
+    "(SELECT md5(COALESCE(string_agg(payload, chr(10) ORDER BY payload COLLATE \"C\"), ''))
+      FROM (SELECT row_to_json(item)::text AS payload FROM (%s) AS item) AS rows) AS %s",
+    wwr_map_queries,
+    names(wwr_map_queries)
+  )
+  DBI::dbGetQuery(con, paste("SELECT", paste(signature_columns, collapse = ",\n")))
+}
+
 wwr_module_data <- function(con, env = .GlobalEnv) {
   info <- DBI::dbGetInfo(con)
+  key <- paste("wwr_module_data", info$host, info$port, info$dbname, info$user, sep = ":")
+  ttl <- 7 * 24 * 60 * 60
   get_cached(
-    key = paste(
-      "wwr_module_data",
-      info$host,
-      info$port,
-      info$dbname,
-      info$user,
-      sep = ":"
-    ),
+    key = key,
     env = env,
-    fetch_fun = function() {
-      res <- list(
-        # Only get borehole purposes that are used in the wells table
-        purposes = dbGetQueryDT(
-          con,
-          "SELECT
-             p.borehole_well_purpose_id,
-             p.purpose_name,
-             p.purpose_name_fr,
-             p.description
-           FROM boreholes.borehole_well_purposes AS p
-           WHERE p.borehole_well_purpose_id IN (
-             SELECT well_purpose_id
-             FROM boreholes.wells
-             WHERE well_purpose_id IS NOT NULL
-             UNION
-             SELECT borehole_purpose_id
-             FROM boreholes.boreholes
-             WHERE borehole_purpose_id IS NOT NULL
-           );"
-        ),
-        boreholes_docs = dbGetQueryDT(
-          con,
-          "SELECT * FROM boreholes.boreholes_documents"
-        ),
-        documents = dbGetQueryDT(
-          con,
-          "SELECT d.document_id, d.name, d.format
-           FROM files.documents d
-           WHERE EXISTS (
-             SELECT 1
-             FROM boreholes.boreholes_documents bd
-             WHERE bd.document_id = d.document_id
-           )"
-        ),
-        # Keep every borehole, with one row per associated well where present
-        wells = dbGetQueryDT(
-          con,
-          "SELECT
-             w.well_id,
-             w.well_name,
-             w.casing_material_id AS casing_material,
-             w.casing_diameter_mm,
-             w.casing_depth_to_m,
-             w.stick_up_height_m,
-             w.seal_diameter_mm,
-             w.seal_depth_from_m,
-             w.seal_depth_to_m,
-             seal_material.material_name AS seal_material,
-             w.screen_top_depth_m,
-             w.screen_bottom_depth_m,
-             screen_material.material_name AS screen_material,
-             screen_type.type_name AS screen_type,
-             w.static_water_level_m,
-             w.estimated_yield_lps,
-             w.well_purpose_id,
-             w.notes AS well_notes,
-             b.latitude,
-             b.longitude,
-             b.completion_date,
-             b.borehole_name,
-             b.notes AS borehole_notes,
-             b.depth_m,
-             b.bedrock_reached,
-             b.depth_to_bedrock_m,
-             b.borehole_purpose_id,
-             b.borehole_id
-           FROM boreholes.boreholes AS b
-           LEFT JOIN boreholes.wells AS w ON b.borehole_id = w.borehole_id
-           LEFT JOIN boreholes.seal_materials AS seal_material
-             ON w.seal_material_id = seal_material.seal_material_id
-           LEFT JOIN boreholes.screen_materials AS screen_material
-             ON w.screen_material_id = screen_material.screen_material_id
-           LEFT JOIN boreholes.screen_types AS screen_type
-             ON w.screen_type_id = screen_type.screen_type_id"
-        )
-      )
+    fetch_fun = function() DBI::dbWithTransaction(con, {
+      DBI::dbExecute(con, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+      res <- lapply(wwr_map_queries, function(query) dbGetQueryDT(con, query))
+      res$cache_signature <- wwr_cache_signature(con)
       res$wells[, completion_year := lubridate::year(completion_date)]
       res$wells[,
         `:=`(
@@ -1024,8 +1020,15 @@ wwr_module_data <- function(con, env = .GlobalEnv) {
           )
         )
       ]
-      return(res)
+      res
+    }),
+    check_fun = function() {
+      cache_env <- get("app_cache", envir = env)
+      entry <- get(key, envir = cache_env, inherits = FALSE)
+      !is.null(entry$value$cache_signature) &&
+        difftime(Sys.time(), entry$timestamp, units = "secs") <= ttl &&
+        identical(entry$value$cache_signature, wwr_cache_signature(con))
     },
-    ttl = 60 * 60 * 24
-  ) # Cache for 24 hours
+    ttl = ttl
+  )
 }

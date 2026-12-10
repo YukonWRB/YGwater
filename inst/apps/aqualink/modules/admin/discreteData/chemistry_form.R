@@ -46,8 +46,8 @@ mapping_chemistry_suggestions <- function(con) {
   )
 }
 
-# Refresh only the controls that depend on the target parameter. Retain the
-# current values, including saved inactive forms and targets, as choices move.
+# Refresh controls that depend on the target parameter. Use saved selections
+# when the editor opens, then retain the current selections as choices change.
 update_mapping_chemistry <- function(
   session,
   prefix,
@@ -56,7 +56,8 @@ update_mapping_chemistry <- function(
   catalogues,
   reporting_bases,
   suggestions,
-  reporting_basis_input = paste0(prefix, "reporting_basis")
+  reporting_basis_input = paste0(prefix, "reporting_basis"),
+  initial_values = NULL
 ) {
   has_parameter <- isTRUE(!is.na(parameter$parameter_id))
   label <- function(text, required) {
@@ -78,7 +79,12 @@ update_mapping_chemistry <- function(
     text,
     allow_none = FALSE
   ) {
-    selected <- as.character(session$input[[input_id]])
+    selected <- if (is.null(initial_values)) {
+      as.character(session$input[[input_id]])
+    } else {
+      value <- initial_values[[paste0(field, "_id")]]
+      as.character(value[!is.na(value)])
+    }
     choices <- chemistry_catalogue_choices(
       rows,
       field,

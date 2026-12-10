@@ -27,7 +27,7 @@ wellRegistryUI <- function(id) {
     # Custom JavaScript to create pie chart style cluster icons
     tags$script(HTML(
       "
-    function pieClusterIcon(cluster) {
+    function wellRegistryClusterIcon(cluster) {
       var children = cluster.getAllChildMarkers();
       var counts = {}; // key: 'purpose|hex|fill style'
       children.forEach(function(m){
@@ -735,6 +735,8 @@ wellRegistry <- function(id, language) {
     }
 
     # Create the basic map ###########################################################
+    map_instance <- (session$userData$well_registry_map_instance %||% 0L) + 1L
+    session$userData$well_registry_map_instance <- map_instance
     output$map <- leaflet::renderLeaflet({
       leaflet::leaflet(
         options = leaflet::leafletOptions(
@@ -759,7 +761,7 @@ wellRegistry <- function(id, language) {
         leaflet::setView(lng = -135.05, lat = 64.00, zoom = 5) %>% # Center on Yukon
         htmlwidgets::onRender(
           "
-        function(el, x) {
+        function(el, x, instance) {
           var map = this;
           L.control.zoom({position:'bottomright'}).addTo(map);
   
@@ -768,8 +770,11 @@ wellRegistry <- function(id, language) {
               Shiny.bindAll(e.popup.getElement());
             }
           });
+          Shiny.setInputValue(el.id + '_rendered',
+            {instance: instance, render: Math.random()}, {priority: 'event'});
         }
-      "
+      ",
+          data = map_instance
         )
     })
 
@@ -908,47 +913,39 @@ wellRegistry <- function(id, language) {
       ))
     }
 
-    # Observe to filter and render location points on the map ############################
-    map_ready <- reactiveVal(FALSE)
-    observeEvent(
-      input$map_zoom,
-      map_ready(TRUE),
-      ignoreNULL = TRUE,
-      once = TRUE
+    well_search <- shiny::debounce(
+      reactive(trimws(input$well_name_search %||% "")),
+      millis = 150
     )
 
-    observe({
-      req(map_ready(), language$language)
-
-      wells_sub <- data.table::copy(moduleData$wells)
-      purpose_column <- tr(
-        "borehole_well_purpose_col",
-        language$language
+    purpose_styles <- reactive({
+      purpose_column <- tr("borehole_well_purpose_col", language$language)
+      colours <- c(
+        "#0097A9", "#DC4405", "#F2A900", "#244C5A", "#512A44",
+        "#7A9A01", "#00BFC4", "#FFD24D", "#F76C5E", "#005F73",
+        "#8E6C8A", "#A3C72D", "#B8B8B8", "#5E5E5E", "#C83E8A"
       )
-      wells_sub[
-        moduleData$purposes,
-        on = .(well_purpose_id = borehole_well_purpose_id),
-        well_purpose_name := get(paste0("i.", purpose_column))
-      ]
-      wells_sub[
-        moduleData$purposes,
-        on = .(borehole_purpose_id = borehole_well_purpose_id),
-        borehole_purpose_name := get(paste0("i.", purpose_column))
-      ]
-      wells_sub[,
-        `:=`(
-          display_purpose_id = data.table::fifelse(
-            has_well,
-            well_purpose_id,
-            borehole_purpose_id
-          ),
-          type_label = data.table::fifelse(
-            has_well,
-            well_purpose_name,
-            borehole_purpose_name
-          )
-        )
-      ]
+      # Keep the colour and shape stable across scope and filter changes.
+      moduleData$purposes[order(borehole_well_purpose_id), .(
+        display_purpose_id = borehole_well_purpose_id,
+        type_label = get(purpose_column),
+        color_hex = rep_len(colours, .N),
+        shape = rep_len(c("circle", "square", "diamond"), .N)
+      )]
+    })
+    last_markers <- NULL
+    last_legend <- NULL
+
+    # Observe to filter and render location points on the map.
+    observe({
+      rendered <- input$map_rendered
+      req(rendered$instance == map_instance, language$language)
+
+      wells_sub <- moduleData$wells[!is.na(latitude) & !is.na(longitude), .(
+        registry_id, has_well, latitude, longitude, well_name, borehole_name,
+        completion_year, depth_m, static_water_level_m,
+        display_purpose_id = data.table::fifelse(has_well, well_purpose_id, borehole_purpose_id)
+      )]
 
       registry_scope <- input$borehole_well_scope %||% "with_wells"
       if (identical(registry_scope, "with_wells")) {
@@ -994,8 +991,8 @@ wellRegistry <- function(id, language) {
       }
 
       # Filter based on well name search
-      search_term <- trimws(input$well_name_search %||% "")
-      if (nzchar(search_term)) {
+      search_term <- well_search()
+      if (nzchar(search_term) && nrow(wells_sub) > 0L) {
         search_for_match <- if (isTRUE(input$well_name_case_sensitive)) {
           search_term
         } else {
@@ -1028,12 +1025,6 @@ wellRegistry <- function(id, language) {
         ]
       }
 
-      # if (isFALSE(input$include_missing_depth_to_bedrock)) {
-      #   wells_sub <- wells_sub[!is.na(depth_to_bedrock_m)]
-      # }
-
-      wells_sub <- wells_sub[!is.na(latitude) & !is.na(longitude)]
-
       wells_sub[,
         marker_label := data.table::fcase(
           !is.na(well_name) & nzchar(trimws(well_name))         ,
@@ -1044,92 +1035,18 @@ wellRegistry <- function(id, language) {
         )
       ]
       wells_sub[
+        purpose_styles(),
+        on = .(display_purpose_id),
+        `:=`(type_label = i.type_label, color_hex = i.color_hex, shape = i.shape)
+      ]
+      wells_sub[
         is.na(type_label) | trimws(type_label) == "",
         type_label := tr("unknown", language$language)
       ]
+      wells_sub[is.na(color_hex), `:=`(color_hex = "#5E5E5E", shape = "circle")]
 
-      shape_choices <- c("circle", "square", "diamond")
-
-      # YG primary colors
-      # color_hex_choices <- c(
-      #   "#0097A9",
-      #   "#F2A900",
-      #   "#DC4405",
-      #   "#244C5A",
-      #   "#512A44",
-      #   "#7A9A01",
-      #   "#F781BF"
-      # )
-
-      # YG primary colors plus some complementary colors
-      color_hex_choices <- c(
-        "#0097A9",
-        "#DC4405",
-        "#F2A900",
-        "#244C5A",
-        "#512A44",
-        "#7A9A01",
-        "#00BFC4",
-        "#FFD24D",
-        "#F76C5E",
-        "#005F73",
-        "#8E6C8A",
-        "#A3C72D",
-        "#B8B8B8",
-        "#5E5E5E",
-        "#C83E8A"
-      )
-
-      # Assign each purpose a stable color and shape. Borehole-only records use
-      # the same purpose symbol as wells, but render it hollow.
-      purpose_map <- data.table::copy(moduleData$purposes)[
-        order(borehole_well_purpose_id),
-        .(display_purpose_id = borehole_well_purpose_id)
-      ]
-      purpose_map[,
-        `:=`(
-          color_hex = color_hex_choices[
-            ((seq_len(.N) - 1) %% length(color_hex_choices)) + 1
-          ],
-          shape = shape_choices[
-            ((seq_len(.N) - 1) %% length(shape_choices)) + 1
-          ]
-        )
-      ]
-      purpose_map <- data.table::rbindlist(
-        list(
-          purpose_map,
-          data.table::data.table(
-            display_purpose_id = NA_integer_,
-            color_hex = "#5E5E5E",
-            shape = "circle"
-          )
-        ),
-        use.names = TRUE
-      )
-
-      wells_sub[
-        purpose_map,
-        on = .(display_purpose_id),
-        `:=`(
-          color_hex = i.color_hex,
-          shape = i.shape
-        )
-      ]
-      wells_sub[,
-        `:=`(
-          symbol_fill = data.table::fifelse(
-            has_well,
-            "filled",
-            "hollow"
-          ),
-          purpose_key = data.table::fifelse(
-            is.na(display_purpose_id),
-            "unknown",
-            as.character(display_purpose_id)
-          )
-        )
-      ]
+      has_locations <- nrow(wells_sub) > 0L
+      clustered <- has_locations && isTRUE(input$cluster_points)
       symbol_map <- unique(wells_sub[, .(
         has_well,
         display_purpose_id,
@@ -1137,29 +1054,15 @@ wellRegistry <- function(id, language) {
         color_hex,
         shape
       )])
-      symbol_map[,
-        icon_url := mapply(
-          svg_data_uri,
-          shape = shape,
-          fill = color_hex,
-          hollow = !has_well,
-          MoreArgs = list(size = 20, stroke = "#244C5A", stroke_width = 1),
-          USE.NAMES = FALSE
+      legend_title <- if (has_locations) {
+        switch(
+          registry_scope,
+          without_wells = tr("borehole_purpose", language$language),
+          all = tr("well_or_borehole_purpose", language$language),
+          tr("well_purpose", language$language)
         )
-      ]
-      wells_sub[
-        symbol_map,
-        on = .(has_well, display_purpose_id, type_label, color_hex, shape),
-        icon_url := i.icon_url
-      ]
-      legend_map <- symbol_map
-      legend_title <- switch(
-        registry_scope,
-        without_wells = tr("borehole_purpose", language$language),
-        all = tr("well_or_borehole_purpose", language$language),
-        tr("well_purpose", language$language)
-      )
-      legend_group_titles <- if (identical(registry_scope, "all")) {
+      }
+      legend_group_titles <- if (has_locations && identical(registry_scope, "all")) {
         stats::setNames(
           c(
             tr("well_purpose", language$language),
@@ -1167,56 +1070,97 @@ wellRegistry <- function(id, language) {
           ),
           c("TRUE", "FALSE")
         )
-      } else {
-        NULL
       }
 
-      map_proxy <- leaflet::leafletProxy("map", session = session) %>%
-        leaflet::clearMarkers() %>%
-        leaflet::clearMarkerClusters() %>%
-        leaflet::removeControl("well_purpose_legend")
+      markers <- list(
+        render = rendered$render,
+        locations = as.list(wells_sub[order(registry_id), .(
+          registry_id, latitude, longitude, marker_label,
+          display_purpose_id, has_well, color_hex, shape
+        )]),
+        clustered = clustered
+      )
+      legend <- list(
+        render = rendered$render,
+        symbols = as.list(symbol_map[order(has_well, display_purpose_id, type_label)]),
+        title = legend_title,
+        group_titles = legend_group_titles
+      )
+      redraw_markers <- !identical(markers, last_markers)
+      redraw_legend <- !identical(legend, last_legend)
+      if (!redraw_markers && !redraw_legend) {
+        return(invisible(NULL))
+      }
 
-      if (nrow(wells_sub) > 0) {
-        # Create icons with custom class names, used for pie chart cluster icons
-        slug <- function(x) gsub("[^A-Za-z0-9_-]", "_", x)
-        icons <- leaflet::icons(
-          iconUrl = wells_sub$icon_url,
-          iconWidth = 15,
-          iconHeight = 15,
-          className = paste0(
-            "loc-type-",
-            slug(wells_sub$purpose_key),
-            " loc-col-",
-            gsub("#", "", wells_sub$color_hex),
-            " loc-fill-",
-            wells_sub$symbol_fill
+      if (has_locations) {
+        symbol_map[,
+          icon_url := mapply(
+            svg_data_uri,
+            shape = shape,
+            fill = color_hex,
+            hollow = !has_well,
+            MoreArgs = list(size = 20, stroke = "#244C5A", stroke_width = 1),
+            USE.NAMES = FALSE
           )
-        )
+        ]
+      }
 
+      map_proxy <- leaflet::leafletProxy("map", session = session)
+      if (redraw_markers) {
         map_proxy <- map_proxy %>%
-          leaflet::addMarkers(
+          leaflet::clearMarkers() %>%
+          leaflet::clearMarkerClusters()
+
+        if (has_locations) {
+          wells_sub[
+            symbol_map,
+            on = .(has_well, display_purpose_id, type_label, color_hex, shape),
+            icon_url := i.icon_url
+          ]
+          purpose_key <- as.character(wells_sub$display_purpose_id)
+          purpose_key[is.na(purpose_key)] <- "unknown"
+          # These classes also describe the marker to the cluster icon.
+          icons <- leaflet::icons(
+            iconUrl = wells_sub$icon_url,
+            iconWidth = 15,
+            iconHeight = 15,
+            className = paste0(
+              "loc-type-", purpose_key,
+              " loc-col-", sub("#", "", wells_sub$color_hex, fixed = TRUE),
+              " loc-fill-", ifelse(wells_sub$has_well, "filled", "hollow")
+            )
+          )
+
+          map_proxy <- leaflet::addMarkers(
+            map_proxy,
             data = wells_sub,
             lng = ~longitude,
             lat = ~latitude,
             layerId = ~registry_id,
             label = ~ htmltools::htmlEscape(marker_label),
             icon = icons,
-            clusterOptions = if (isTRUE(input$cluster_points)) {
+            clusterOptions = if (clustered) {
               leaflet::markerClusterOptions(
-                iconCreateFunction = htmlwidgets::JS("pieClusterIcon"), # pieClusterIcon defined in tags$script above
-                maxClusterRadius = 80, # cluster radius in pixels
+                iconCreateFunction = htmlwidgets::JS("wellRegistryClusterIcon"),
+                maxClusterRadius = 80,
                 spiderfyOnMaxZoom = TRUE,
                 chunkedLoading = TRUE,
                 chunkInterval = 75,
                 chunkDelay = 10
               )
-            } else {
-              NULL
             }
-          ) %>%
+          )
+        }
+        last_markers <<- markers
+      }
+
+      if (redraw_legend) {
+        map_proxy <- leaflet::removeControl(map_proxy, "well_purpose_legend")
+        if (has_locations) {
           leaflet::addControl(
+            map_proxy,
             build_symbol_legend(
-              legend_map,
+              symbol_map,
               title = legend_title,
               group_titles = legend_group_titles
             ),
@@ -1224,8 +1168,9 @@ wellRegistry <- function(id, language) {
             layerId = "well_purpose_legend",
             className = "custom-legend"
           )
+        }
+        last_legend <<- legend
       }
-      map_proxy
     }) # End of observe for map filters and rendering location points
 
     # Build the popup and its document handlers only for the selected marker.

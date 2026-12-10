@@ -1279,63 +1279,51 @@ simplerIndex <- function(id, language) {
     ns <- session$ns
 
     fetched_elevation <- reactiveVal(NULL)
-    elevation_lookup_task <- ExtendedTask$new(function(request) {
-      promises::future_promise({
-        details <- AquaCache::get_elevation(
-          lat = request$lat,
-          lon = request$lon,
-          details = TRUE
-        )
-        list(details = details, lat = request$lat, lon = request$lon)
-      })
-    }) |>
-      bslib::bind_task_button("fetch_elevation")
-
-    observeEvent(input$fetch_elevation, {
-      lat <- suppressWarnings(as.numeric(input$latitude))
-      lon <- suppressWarnings(as.numeric(input$longitude))
-      if (identical(input$coordinate_system, "utm")) {
-        if (
-          is.null(input$easting) || is.null(input$northing) ||
-            is.null(input$utm_zone)
-        ) {
-          showModal(modalDialog(
-            "Enter easting, northing, and UTM zone before fetching an elevation.",
-            easyClose = TRUE,
-            footer = modalButton("Close")
-          ))
-          return()
-        }
+    elevation_lookup <- aqualink_elevation_lookup(function() {
+      system <- input$coordinate_system
+      if (identical(system, "utm")) {
         coordinates <- tryCatch(
           convert_utm_to_ll(input$easting, input$northing, input$utm_zone),
           error = function(e) NULL
         )
-        if (!is.null(coordinates)) {
-          lat <- suppressWarnings(as.numeric(coordinates$latitude))
-          lon <- suppressWarnings(as.numeric(coordinates$longitude))
-        }
+        lat <- suppressWarnings(as.numeric(coordinates$latitude))
+        lon <- suppressWarnings(as.numeric(coordinates$longitude))
+      } else {
+        lat <- suppressWarnings(as.numeric(input$latitude))
+        lon <- suppressWarnings(as.numeric(input$longitude))
       }
+      list(lat = lat, lon = lon, system = system)
+    })
+
+    observeEvent(input$fetch_elevation, {
+      request <- elevation_lookup$coordinates()
+      lat <- request$lat
+      lon <- request$lon
       if (
         length(lat) != 1L || length(lon) != 1L || !is.finite(lat) ||
           !is.finite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180
       ) {
         showModal(modalDialog(
-          "Enter valid coordinates before fetching an elevation.",
+          if (identical(request$system, "utm")) {
+            "Enter valid easting, northing, and UTM zone before fetching an elevation."
+          } else {
+            "Enter valid coordinates before fetching an elevation."
+          },
           easyClose = TRUE,
           footer = modalButton("Close")
         ))
         return()
       }
       fetched_elevation(NULL)
-      elevation_lookup_task$invoke(request = list(lat = lat, lon = lon))
+      elevation_lookup$task$invoke(request)
     }, ignoreInit = TRUE)
 
-    observeEvent(elevation_lookup_task$result(), {
-      result <- tryCatch(elevation_lookup_task$result(), error = function(e) e)
-      if (inherits(result, "error")) {
+    observeEvent(elevation_lookup$result(), {
+      result <- elevation_lookup$result()
+      if (!is.null(result$error)) {
         fetched_elevation(NULL)
         showModal(modalDialog(
-          paste("Elevation lookup failed:", conditionMessage(result)),
+          paste("Elevation lookup failed:", result$error),
           easyClose = TRUE,
           footer = modalButton("Close")
         ))
@@ -1373,20 +1361,7 @@ simplerIndex <- function(id, language) {
     observeEvent(input$use_fetched_elevation, {
       estimate <- fetched_elevation()
       req(estimate)
-      current_lat <- suppressWarnings(as.numeric(input$latitude))
-      current_lon <- suppressWarnings(as.numeric(input$longitude))
-      if (identical(input$coordinate_system, "utm")) {
-        coordinates <- tryCatch(
-          convert_utm_to_ll(input$easting, input$northing, input$utm_zone),
-          error = function(e) NULL
-        )
-        if (!is.null(coordinates)) {
-          current_lat <- suppressWarnings(as.numeric(coordinates$latitude))
-          current_lon <- suppressWarnings(as.numeric(coordinates$longitude))
-        }
-      }
-      if (!isTRUE(all.equal(current_lat, estimate$lat)) ||
-          !isTRUE(all.equal(current_lon, estimate$lon))) {
+      if (!identical(estimate$request, elevation_lookup$coordinates())) {
         removeModal()
         showModal(modalDialog(
           "The coordinates changed after this estimate was fetched. Fetch a new estimate for the current coordinates.",
@@ -5142,101 +5117,121 @@ simplerIndex <- function(id, language) {
       removeModal()
     })
 
+    pdf_worker <- YGwater:::mirai_worker_environment("render_document_pages")
     process_pdf_uploads <- ExtendedTask$new(function(
       uploaded_files,
       upload_job_dir
     ) {
-      promises::future_promise(seed = NULL, expr = {
-        tryCatch(
-          {
-            if (is.null(uploaded_files) || nrow(uploaded_files) == 0) {
-              return(list(
-                error = "No document files were provided.",
-                upload_job_dir = upload_job_dir
-              ))
-            }
-
-            uploaded_files <- as.data.frame(
-              uploaded_files,
-              stringsAsFactors = FALSE
-            )
-
-            if (!dir.exists(upload_job_dir)) {
-              stop("The staged PDF upload directory is no longer available.")
-            }
-
-            all_split_files <- NULL
-            file_counts <- list()
-
-            for (i in seq_len(nrow(uploaded_files))) {
-              document_path <- uploaded_files$datapath[i][1]
-              orig_name <- as.character(uploaded_files$name[i])
-              if (is.na(orig_name) || !nzchar(orig_name)) {
-                orig_name <- sprintf("uploaded_%03d", i)
+      job <- mirai::mirai(
+        {
+          tryCatch(
+            {
+              if (is.null(uploaded_files) || nrow(uploaded_files) == 0) {
+                return(list(
+                  error = "No document files were provided.",
+                  upload_job_dir = upload_job_dir
+                ))
               }
 
-              document_info <- file.info(document_path)
-              if (
-                !file.exists(document_path) ||
-                  is.na(document_info$size) ||
-                  document_info$size <= 0
-              ) {
-                stop(
-                  sprintf(
-                    "The staged copy of '%s' is missing or empty.",
-                    orig_name
-                  )
-                )
-              }
-
-              base <- tools::file_path_sans_ext(basename(orig_name))
-              safe_base <- gsub("[^[:alnum:]_.-]+", "_", base)
-              if (!nzchar(safe_base)) {
-                safe_base <- "document"
-              }
-              rendered_files <- render_document_pages(
-                document_path,
-                document_type = tools::file_ext(orig_name),
-                output_dir = upload_job_dir,
-                filename_prefix = sprintf("%03d_%s", i, safe_base)
-              )
-
-              file_counts[[orig_name]] <- length(rendered_files)
-              file_info <- file.info(rendered_files)
-              split_df <- data.frame(
-                Name = rep(orig_name, length(rendered_files)),
-                Size_KB = round(file_info$size / 1024, 2),
-                Date = as.character(document_info$mtime),
-                OrigFile = rep(orig_name, length(rendered_files)),
-                Page = seq_along(rendered_files),
-                Path = rendered_files,
+              uploaded_files <- as.data.frame(
+                uploaded_files,
                 stringsAsFactors = FALSE
               )
-              split_df$NewFilename <- file.path(basename(split_df$Path))
-              split_df$tag <- paste0(split_df$Name, "-", split_df$Page)
-              split_df$borehole_id <- NA
 
-              if (is.null(all_split_files)) {
-                all_split_files <- split_df
-              } else {
-                all_split_files <- rbind(all_split_files, split_df)
+              if (!dir.exists(upload_job_dir)) {
+                stop("The staged PDF upload directory is no longer available.")
               }
-            }
 
-            list(
-              split_df = all_split_files,
-              file_counts = file_counts,
-              upload_job_dir = upload_job_dir
-            )
-          },
-          error = function(e) {
-            list(
-              error = e$message,
-              upload_job_dir = upload_job_dir
-            )
+              all_split_files <- NULL
+              file_counts <- list()
+
+              for (i in seq_len(nrow(uploaded_files))) {
+                document_path <- uploaded_files$datapath[i][1]
+                orig_name <- as.character(uploaded_files$name[i])
+                if (is.na(orig_name) || !nzchar(orig_name)) {
+                  orig_name <- sprintf("uploaded_%03d", i)
+                }
+
+                document_info <- file.info(document_path)
+                if (
+                  !file.exists(document_path) ||
+                    is.na(document_info$size) ||
+                    document_info$size <= 0
+                ) {
+                  stop(
+                    sprintf(
+                      "The staged copy of '%s' is missing or empty.",
+                      orig_name
+                    )
+                  )
+                }
+
+                base <- tools::file_path_sans_ext(basename(orig_name))
+                safe_base <- gsub("[^[:alnum:]_.-]+", "_", base)
+                if (!nzchar(safe_base)) {
+                  safe_base <- "document"
+                }
+                rendered_files <- render_document_pages(
+                  document_path,
+                  document_type = tools::file_ext(orig_name),
+                  output_dir = upload_job_dir,
+                  filename_prefix = sprintf("%03d_%s", i, safe_base)
+                )
+
+                file_counts[[orig_name]] <- length(rendered_files)
+                file_info <- file.info(rendered_files)
+                split_df <- data.frame(
+                  Name = rep(orig_name, length(rendered_files)),
+                  Size_KB = round(file_info$size / 1024, 2),
+                  Date = as.character(document_info$mtime),
+                  OrigFile = rep(orig_name, length(rendered_files)),
+                  Page = seq_along(rendered_files),
+                  Path = rendered_files,
+                  stringsAsFactors = FALSE
+                )
+                split_df$NewFilename <- file.path(basename(split_df$Path))
+                split_df$tag <- paste0(split_df$Name, "-", split_df$Page)
+                split_df$borehole_id <- NA
+
+                if (is.null(all_split_files)) {
+                  all_split_files <- split_df
+                } else {
+                  all_split_files <- rbind(all_split_files, split_df)
+                }
+              }
+
+              list(
+                split_df = all_split_files,
+                file_counts = file_counts,
+                upload_job_dir = upload_job_dir
+              )
+            },
+            error = function(e) {
+              list(
+                error = e$message,
+                upload_job_dir = upload_job_dir
+              )
+            }
+          )
+        },
+        uploaded_files = uploaded_files,
+        upload_job_dir = upload_job_dir,
+        render_document_pages = pdf_worker$render_document_pages,
+        .compute = "YGwater_aqualink"
+      )
+      promises::then(
+        job,
+        onFulfilled = function(result) {
+          if (session$isClosed()) {
+            unlink(upload_job_dir, recursive = TRUE, force = TRUE)
           }
-        )
-      })
+          result
+        },
+        onRejected = function(error) {
+          unlink(upload_job_dir, recursive = TRUE, force = TRUE)
+          list(error = conditionMessage(error), upload_job_dir = upload_job_dir)
+        }
+      )
     })
 
     observeEvent(

@@ -1664,201 +1664,237 @@ waterTempMod <- function(id, language, inputs) {
       )
     }
 
+    report_worker <- YGwater:::mirai_worker_environment(c(
+      "build_water_temp_plot_bundle",
+      "build_report_filename"
+    ))
     plot_figures_task <- ExtendedTask$new(function(req, config) {
-      promises::future_promise({
-        tryCatch(
-          {
-            con <- AquaConnect(
-              name = config$dbName,
-              host = config$dbHost,
-              port = config$dbPort,
-              username = config$dbUser,
-              password = config$dbPass,
-              silent = TRUE
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
-
-            timeseries_ids <- as.numeric(req$timeseries_ids)
-            timeseries_ids <- timeseries_ids[!is.na(timeseries_ids)]
-            if (length(timeseries_ids) == 0) {
-              stop("Please select a timeseries before creating report figures.")
-            }
-
-            date_range <- as.Date(req$date_range)
-            if (
-              length(date_range) != 2 ||
-                any(is.na(date_range)) ||
-                date_range[[1]] > date_range[[2]]
-            ) {
-              stop("Please provide a valid date range.")
-            }
-
-            ts_data <- DBI::dbGetQuery(
-              con,
-              sprintf(
-                paste0(
-                  "WITH requested_timeseries(timeseries_id) AS (
-                    SELECT unnest(ARRAY[%s]::integer[])
-                  )
-                  SELECT m.datetime,
-                    m.value_corrected,
-                    locations.name,
-                    locations.name_fr
-                  FROM requested_timeseries r
-                  JOIN LATERAL continuous.measurements_continuous_corrected(
-                    r.timeseries_id,
-                    $1,
-                    $2
-                  ) m ON TRUE
-                  JOIN continuous.timeseries
-                    ON m.timeseries_id = continuous.timeseries.timeseries_id
-                  JOIN public.locations
-                    ON timeseries.location_id = locations.location_id
-                  WHERE m.datetime >= $1 AND m.datetime < $2
-                  ORDER BY m.datetime;"
-                ),
-                paste(timeseries_ids, collapse = ", ")
-              ),
-              params = list(
-                as.POSIXct(date_range[[1]], tz = "UTC"),
-                as.POSIXct(date_range[[2]] + 1, tz = "UTC")
+      mirai::mirai(
+        {
+          tryCatch(
+            {
+              con <- YGwater::AquaConnect(
+                name = config$dbName,
+                host = config$dbHost,
+                port = config$dbPort,
+                username = config$dbUser,
+                password = config$dbPass,
+                silent = TRUE
               )
-            )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            build_water_temp_plot_bundle(
-              ts_data = ts_data,
-              highlight_range = req$highlight_range,
-              thresholds = req$thresholds_select,
-              language_abbrev = req$lang
-            )
-          },
-          error = function(e) {
-            e$message
-          }
-        )
-      })
+              timeseries_ids <- as.numeric(req$timeseries_ids)
+              timeseries_ids <- timeseries_ids[!is.na(timeseries_ids)]
+              if (length(timeseries_ids) == 0) {
+                stop(
+                  "Please select a timeseries before creating report figures."
+                )
+              }
+
+              date_range <- as.Date(req$date_range)
+              if (
+                length(date_range) != 2 ||
+                  any(is.na(date_range)) ||
+                  date_range[[1]] > date_range[[2]]
+              ) {
+                stop("Please provide a valid date range.")
+              }
+
+              ts_data <- DBI::dbGetQuery(
+                con,
+                sprintf(
+                  paste0(
+                    "WITH requested_timeseries(timeseries_id) AS (
+                      SELECT unnest(ARRAY[%s]::integer[])
+                    )
+                    SELECT m.datetime,
+                      m.value_corrected,
+                      locations.name,
+                      locations.name_fr
+                    FROM requested_timeseries r
+                    JOIN LATERAL continuous.measurements_continuous_corrected(
+                      r.timeseries_id,
+                      $1,
+                      $2
+                    ) m ON TRUE
+                    JOIN continuous.timeseries
+                      ON m.timeseries_id = continuous.timeseries.timeseries_id
+                    JOIN public.locations
+                      ON timeseries.location_id = locations.location_id
+                    WHERE m.datetime >= $1 AND m.datetime < $2
+                    ORDER BY m.datetime;"
+                  ),
+                  paste(timeseries_ids, collapse = ", ")
+                ),
+                params = list(
+                  as.POSIXct(date_range[[1]], tz = "UTC"),
+                  as.POSIXct(date_range[[2]] + 1, tz = "UTC")
+                )
+              )
+
+              build_water_temp_plot_bundle(
+                ts_data = ts_data,
+                highlight_range = req$highlight_range,
+                thresholds = req$thresholds_select,
+                language_abbrev = req$lang
+              )
+            },
+            error = function(e) {
+              e$message
+            }
+          )
+        },
+        req = req,
+        config = config,
+        build_water_temp_plot_bundle = report_worker$build_water_temp_plot_bundle,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bind_task_button("make_plot")
 
     report_task <- ExtendedTask$new(function(plot_data, highlight_range) {
-      promises::future_promise({
-        tryCatch(
-          {
-            report_template <- system.file(
-              "rmd",
-              "water_temperature_report.Rmd",
-              package = "YGwater"
-            )
-            if (!nzchar(report_template)) {
-              stop("Water temperature report template not found.")
-            }
-
-            highlight_range <- as.Date(highlight_range)
-            if (length(highlight_range) != 2 || any(is.na(highlight_range))) {
-              stop("Please provide a valid highlight date range.")
-            }
-
-            work_dir <- tempfile("water_temp_report_")
-            dir.create(work_dir, recursive = TRUE)
-            bundle_dir <- file.path(work_dir, "bundle")
-            dir.create(bundle_dir, recursive = TRUE)
-            zip_path <- file.path(work_dir, "report.zip")
-            render_template <- file.path(work_dir, basename(report_template))
-
-            copied_template <- file.copy(
-              report_template,
-              render_template,
-              overwrite = TRUE
-            )
-            if (!isTRUE(copied_template)) {
-              stop(
-                "Unable to stage the water temperature report template in the temporary workspace."
+      work_dir <- tempfile("water_temp_report_")
+      job <- mirai::mirai(
+        {
+          tryCatch(
+            {
+              report_template <- system.file(
+                "rmd",
+                "water_temperature_report.Rmd",
+                package = "YGwater"
               )
+              if (!nzchar(report_template)) {
+                stop("Water temperature report template not found.")
+              }
+
+              highlight_range <- as.Date(highlight_range)
+              if (length(highlight_range) != 2 || any(is.na(highlight_range))) {
+                stop("Please provide a valid highlight date range.")
+              }
+
+              dir.create(work_dir, recursive = TRUE)
+              bundle_dir <- file.path(work_dir, "bundle")
+              dir.create(bundle_dir, recursive = TRUE)
+              zip_path <- file.path(work_dir, "report.zip")
+              render_template <- file.path(work_dir, basename(report_template))
+
+              copied_template <- file.copy(
+                report_template,
+                render_template,
+                overwrite = TRUE
+              )
+              if (!isTRUE(copied_template)) {
+                stop(
+                  "Unable to stage the water temperature report template in the temporary workspace."
+                )
+              }
+
+              ggplot2::ggsave(
+                filename = file.path(bundle_dir, "daily_mean_plot.png"),
+                plot = plot_data$daily_mean_plot,
+                height = 8,
+                width = 8
+              )
+              ggplot2::ggsave(
+                filename = file.path(bundle_dir, "daily_max_plot.png"),
+                plot = plot_data$daily_max_plot,
+                height = 8,
+                width = 8
+              )
+              ggplot2::ggsave(
+                filename = file.path(bundle_dir, "seven_day_avg_max_plot.png"),
+                plot = plot_data$seven_day_max_plot,
+                height = 8,
+                width = 8
+              )
+
+              saveRDS(
+                plot_data$daily_mean_plot,
+                file.path(bundle_dir, "daily_mean_plot.rds")
+              )
+              saveRDS(
+                plot_data$daily_max_plot,
+                file.path(bundle_dir, "daily_max_plot.rds")
+              )
+              saveRDS(
+                plot_data$seven_day_max_plot,
+                file.path(bundle_dir, "seven_day_avg_max_plot.rds")
+              )
+
+              utils::write.csv(
+                plot_data$daily_stats,
+                file.path(bundle_dir, "daily_summary.csv"),
+                row.names = FALSE
+              )
+
+              params <- list(
+                daily_mean_plot = plot_data$daily_mean_plot,
+                daily_max_plot = plot_data$daily_max_plot,
+                seven_day_max_plot = plot_data$seven_day_max_plot,
+                all_ts = plot_data$raw_ts,
+                site_name = plot_data$site_name,
+                highlight_range = highlight_range
+              )
+
+              rmarkdown::render(
+                input = render_template,
+                output_file = "report.html",
+                output_dir = bundle_dir,
+                intermediates_dir = work_dir,
+                knit_root_dir = work_dir,
+                params = params,
+                envir = new.env(parent = globalenv()),
+                quiet = TRUE
+              )
+
+              bundle_files <- list.files(bundle_dir, full.names = FALSE)
+              if (!length(bundle_files)) {
+                stop("No report files were generated.")
+              }
+
+              zip::zip(
+                zipfile = zip_path,
+                files = bundle_files,
+                mode = "cherry-pick",
+                include_directories = FALSE,
+                root = bundle_dir
+              )
+
+              list(
+                zipfile = zip_path,
+                filename = build_report_filename(plot_data$site_name)
+              )
+            },
+            error = function(e) {
+              e$message
             }
-
-            ggplot2::ggsave(
-              filename = file.path(bundle_dir, "daily_mean_plot.png"),
-              plot = plot_data$daily_mean_plot,
-              height = 8,
-              width = 8
-            )
-            ggplot2::ggsave(
-              filename = file.path(bundle_dir, "daily_max_plot.png"),
-              plot = plot_data$daily_max_plot,
-              height = 8,
-              width = 8
-            )
-            ggplot2::ggsave(
-              filename = file.path(bundle_dir, "seven_day_avg_max_plot.png"),
-              plot = plot_data$seven_day_max_plot,
-              height = 8,
-              width = 8
-            )
-
-            saveRDS(
-              plot_data$daily_mean_plot,
-              file.path(bundle_dir, "daily_mean_plot.rds")
-            )
-            saveRDS(
-              plot_data$daily_max_plot,
-              file.path(bundle_dir, "daily_max_plot.rds")
-            )
-            saveRDS(
-              plot_data$seven_day_max_plot,
-              file.path(bundle_dir, "seven_day_avg_max_plot.rds")
-            )
-
-            utils::write.csv(
-              plot_data$daily_stats,
-              file.path(bundle_dir, "daily_summary.csv"),
-              row.names = FALSE
-            )
-
-            params <- list(
-              daily_mean_plot = plot_data$daily_mean_plot,
-              daily_max_plot = plot_data$daily_max_plot,
-              seven_day_max_plot = plot_data$seven_day_max_plot,
-              all_ts = plot_data$raw_ts,
-              site_name = plot_data$site_name,
-              highlight_range = highlight_range
-            )
-
-            rmarkdown::render(
-              input = render_template,
-              output_file = "report.html",
-              output_dir = bundle_dir,
-              intermediates_dir = work_dir,
-              knit_root_dir = work_dir,
-              params = params,
-              envir = new.env(parent = globalenv()),
-              quiet = TRUE
-            )
-
-            bundle_files <- list.files(bundle_dir, full.names = FALSE)
-            if (!length(bundle_files)) {
-              stop("No report files were generated.")
-            }
-
-            zip::zip(
-              zipfile = zip_path,
-              files = bundle_files,
-              mode = "cherry-pick",
-              include_directories = FALSE,
-              root = bundle_dir
-            )
-
-            list(
-              zipfile = zip_path,
-              filename = build_report_filename(plot_data$site_name)
-            )
-          },
-          error = function(e) {
-            e$message
+          )
+        },
+        plot_data = plot_data,
+        highlight_range = highlight_range,
+        build_report_filename = report_worker$build_report_filename,
+        work_dir = work_dir,
+        .compute = "YGwater_aqualink"
+      )
+      promises::then(
+        job,
+        onFulfilled = function(result) {
+          if (is.character(result) || session$isClosed()) {
+            unlink(work_dir, recursive = TRUE, force = TRUE)
           }
-        )
-      })
+          result
+        },
+        onRejected = function(error) {
+          unlink(work_dir, recursive = TRUE, force = TRUE)
+          conditionMessage(error)
+        }
+      )
     }) |>
       bind_task_button("generate_report")
+
+    session$onSessionEnded(function() {
+      cleanup_report_bundle(isolate(report_bundle()))
+    })
 
     # output renders ----
 

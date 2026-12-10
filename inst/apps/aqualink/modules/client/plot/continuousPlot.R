@@ -2293,178 +2293,241 @@ contPlot <- function(id, language, windowDims, inputs) {
     # ExtendedTask that does the heavy plotting work
     long_ts_plot <- ExtendedTask$new(function(req) {
       # req is the list returned by plot_request()
-      promises::future_promise({
-        tryCatch(
-          {
-            # New connection necessary because the task gets farmed out to another core
-            db_config <- req$db
-            con <- AquaConnect(
-              name = db_config$name,
-              host = db_config$host,
-              port = db_config$port,
-              username = db_config$user,
-              password = db_config$pass,
-              silent = TRUE
-            )
-            # Auto close the connection - important!!!
-            on.exit(DBI::dbDisconnect(con))
+      webgl <- session$userData$use_webgl
+      mirai::mirai(
+        {
+          tryCatch(
+            {
+              # New connection necessary because the task gets farmed out to another core
+              db_config <- req$db
+              con <- YGwater::AquaConnect(
+                name = db_config$name,
+                host = db_config$host,
+                port = db_config$port,
+                username = db_config$user,
+                password = db_config$pass,
+                silent = TRUE
+              )
+              # Auto close the connection - important!!!
+              on.exit(DBI::dbDisconnect(con))
 
-            plot_type <- as.character(req$plot_type)
-            if (
-              length(plot_type) == 0 ||
-                is.na(plot_type[[1]]) ||
-                !nzchar(plot_type[[1]])
-            ) {
-              stop("Missing plot type.")
-            }
-            plot_type <- plot_type[[1]]
-
-            timeseries_ids <- as.numeric(req$timeseries_ids)
-            timeseries_ids <- timeseries_ids[!is.na(timeseries_ids)]
-            if (length(timeseries_ids) == 0) {
-              stop("No timeseries selected.")
-            }
-
-            plot_timezone <- as.character(req$plot_timezone)
-            if (
-              length(plot_timezone) == 0 ||
-                is.na(plot_timezone[[1]]) ||
-                !nzchar(plot_timezone[[1]])
-            ) {
-              plot_timezone <- "Etc/GMT+7"
-            } else {
-              plot_timezone <- plot_timezone[[1]]
-            }
-
-            plot_resolution <- as.character(req$plot_resolution)
-            if (
-              length(plot_resolution) == 0 ||
-                is.na(plot_resolution[[1]]) ||
-                !(tolower(plot_resolution[[1]]) %in% c("max", "hour", "day"))
-            ) {
-              plot_resolution <- "day"
-            } else {
-              plot_resolution <- tolower(plot_resolution[[1]])
-            }
-
-            normalize_plot_result <- function(result) {
-              if (is.list(result) && !is.null(result$plot)) {
-                if (is.null(result$data)) {
-                  extra <- result[setdiff(names(result), "plot")]
-                  result$data <- if (length(extra) > 0) extra else NULL
-                }
-                return(result)
-              }
-              list(plot = result, data = NULL)
-            }
-
-            dedupe_subplot_legend <- function(plot_obj) {
+              plot_type <- as.character(req$plot_type)
               if (
-                is.null(plot_obj$x$data) ||
-                  length(plot_obj$x$data) == 0
+                length(plot_type) == 0 ||
+                  is.na(plot_type[[1]]) ||
+                  !nzchar(plot_type[[1]])
               ) {
-                return(plot_obj)
+                stop("Missing plot type.")
+              }
+              plot_type <- plot_type[[1]]
+
+              timeseries_ids <- as.numeric(req$timeseries_ids)
+              timeseries_ids <- timeseries_ids[!is.na(timeseries_ids)]
+              if (length(timeseries_ids) == 0) {
+                stop("No timeseries selected.")
               }
 
-              seen_keys <- character(0)
-              for (i in seq_along(plot_obj$x$data)) {
-                trace_i <- plot_obj$x$data[[i]]
+              plot_timezone <- as.character(req$plot_timezone)
+              if (
+                length(plot_timezone) == 0 ||
+                  is.na(plot_timezone[[1]]) ||
+                  !nzchar(plot_timezone[[1]])
+              ) {
+                plot_timezone <- "Etc/GMT+7"
+              } else {
+                plot_timezone <- plot_timezone[[1]]
+              }
+
+              plot_resolution <- as.character(req$plot_resolution)
+              if (
+                length(plot_resolution) == 0 ||
+                  is.na(plot_resolution[[1]]) ||
+                  !(tolower(plot_resolution[[1]]) %in% c("max", "hour", "day"))
+              ) {
+                plot_resolution <- "day"
+              } else {
+                plot_resolution <- tolower(plot_resolution[[1]])
+              }
+
+              normalize_plot_result <- function(result) {
+                if (is.list(result) && !is.null(result$plot)) {
+                  if (is.null(result$data)) {
+                    extra <- result[setdiff(names(result), "plot")]
+                    result$data <- if (length(extra) > 0) extra else NULL
+                  }
+                  return(result)
+                }
+                list(plot = result, data = NULL)
+              }
+
+              dedupe_subplot_legend <- function(plot_obj) {
                 if (
-                  !(is.null(trace_i$showlegend) || isTRUE(trace_i$showlegend))
+                  is.null(plot_obj$x$data) ||
+                    length(plot_obj$x$data) == 0
                 ) {
-                  next
+                  return(plot_obj)
                 }
 
-                name_i <- if (!is.null(trace_i$name)) {
-                  as.character(trace_i$name)
-                } else {
-                  ""
-                }
-                group_i <- if (!is.null(trace_i$legendgroup)) {
-                  as.character(trace_i$legendgroup)
-                } else {
-                  ""
-                }
-                legend_key <- paste(group_i, name_i, sep = "::")
-                if (!nzchar(gsub(":", "", legend_key))) {
-                  next
+                seen_keys <- character(0)
+                for (i in seq_along(plot_obj$x$data)) {
+                  trace_i <- plot_obj$x$data[[i]]
+                  if (
+                    !(is.null(trace_i$showlegend) || isTRUE(trace_i$showlegend))
+                  ) {
+                    next
+                  }
+
+                  name_i <- if (!is.null(trace_i$name)) {
+                    as.character(trace_i$name)
+                  } else {
+                    ""
+                  }
+                  group_i <- if (!is.null(trace_i$legendgroup)) {
+                    as.character(trace_i$legendgroup)
+                  } else {
+                    ""
+                  }
+                  legend_key <- paste(group_i, name_i, sep = "::")
+                  if (!nzchar(gsub(":", "", legend_key))) {
+                    next
+                  }
+
+                  if (legend_key %in% seen_keys) {
+                    plot_obj$x$data[[i]]$showlegend <- FALSE
+                  } else {
+                    plot_obj$x$data[[i]]$showlegend <- TRUE
+                    seen_keys <- c(seen_keys, legend_key)
+                  }
                 }
 
-                if (legend_key %in% seen_keys) {
-                  plot_obj$x$data[[i]]$showlegend <- FALSE
-                } else {
-                  plot_obj$x$data[[i]]$showlegend <- TRUE
-                  seen_keys <- c(seen_keys, legend_key)
-                }
+                plot_obj
               }
 
-              plot_obj
-            }
+              combine_plot_results <- function(
+                results,
+                ids,
+                shareX = FALSE,
+                shareY = FALSE
+              ) {
+                if (length(results) == 1) {
+                  return(results[[1]])
+                }
 
-            combine_plot_results <- function(
-              results,
-              ids,
-              shareX = FALSE,
-              shareY = FALSE
-            ) {
-              if (length(results) == 1) {
-                return(results[[1]])
-              }
-
-              plot_list <- lapply(results, `[[`, "plot")
-              combined_plot <- do.call(
-                plotly::subplot,
-                c(
-                  plot_list,
-                  list(
-                    nrows = length(plot_list),
-                    shareX = shareX,
-                    shareY = shareY,
-                    titleY = TRUE,
-                    margin = 0.05
+                plot_list <- lapply(results, `[[`, "plot")
+                combined_plot <- do.call(
+                  plotly::subplot,
+                  c(
+                    plot_list,
+                    list(
+                      nrows = length(plot_list),
+                      shareX = shareX,
+                      shareY = shareY,
+                      titleY = TRUE,
+                      margin = 0.05
+                    )
                   )
                 )
-              )
-              combined_plot <- dedupe_subplot_legend(combined_plot)
+                combined_plot <- dedupe_subplot_legend(combined_plot)
 
-              data_names <- make.unique(as.character(ids))
-              combined_data <- stats::setNames(
-                lapply(results, `[[`, "data"),
-                data_names
-              )
-              list(plot = combined_plot, data = combined_data)
-            }
-
-            historic_caption_enabled <- function(plot_type) {
-              if (plot_type %in% c("timeseries", "timeseries_all")) {
-                return(isTRUE(req$historic_range))
-              }
-              if (identical(plot_type, "overlap_yrs")) {
-                return(!identical(req$historic_range_overlap, "none"))
-              }
-              FALSE
-            }
-
-            add_historic_caption <- function(result, ids, plot_type) {
-              if (!historic_caption_enabled(plot_type)) {
-                return(result)
+                data_names <- make.unique(as.character(ids))
+                combined_data <- stats::setNames(
+                  lapply(results, `[[`, "data"),
+                  data_names
+                )
+                list(plot = combined_plot, data = combined_data)
               }
 
-              caption <- YGwater:::historic_stats_caption_for_plot_data(
-                stats_period = req$stats_period,
-                plot_data = result$data,
-                timeseries_ids = ids,
-                timeseries_table = req$timeseries_table,
-                lang = req$lang
-              )
-              result$historic_stats_caption <- caption
-              result
-            }
+              historic_caption_enabled <- function(plot_type) {
+                if (plot_type %in% c("timeseries", "timeseries_all")) {
+                  return(isTRUE(req$historic_range))
+                }
+                if (identical(plot_type, "overlap_yrs")) {
+                  return(!identical(req$historic_range_overlap, "none"))
+                }
+                FALSE
+              }
 
-            if (plot_type == "timeseries") {
-              if (length(timeseries_ids) > 1) {
-                plot <- plotMultiTimeseries(
-                  type = "subplots",
+              add_historic_caption <- function(result, ids, plot_type) {
+                if (!historic_caption_enabled(plot_type)) {
+                  return(result)
+                }
+
+                caption <- YGwater:::historic_stats_caption_for_plot_data(
+                  stats_period = req$stats_period,
+                  plot_data = result$data,
+                  timeseries_ids = ids,
+                  timeseries_table = req$timeseries_table,
+                  lang = req$lang
+                )
+                result$historic_stats_caption <- caption
+                result
+              }
+
+              if (plot_type == "timeseries") {
+                if (length(timeseries_ids) > 1) {
+                  plot <- YGwater::plotMultiTimeseries(
+                    type = "subplots",
+                    timeseries_ids = timeseries_ids,
+                    start_date = req$start_date,
+                    end_date = req$end_date,
+                    historic_range = req$historic_range,
+                    datum = req$datum,
+                    filter = req$filter,
+                    unusable = req$unusable,
+                    lang = req$lang,
+                    webgl = webgl,
+                    con = con,
+                    data = TRUE,
+                    tzone = plot_timezone,
+                    resolution = plot_resolution,
+                    stats_period = req$stats_period,
+                    line_scale = req$line_scale,
+                    axis_scale = req$axis_scale,
+                    legend_scale = req$legend_scale,
+                    legend_position = req$legend_position,
+                    gridx = req$gridx,
+                    gridy = req$gridy,
+                    shareX = req$shareX,
+                    shareY = req$shareY
+                  )
+                } else {
+                  plot <- YGwater::plotTimeseries(
+                    timeseries_id = req$timeseries_id,
+                    start_date = req$start_date,
+                    end_date = req$end_date,
+                    historic_range = req$historic_range,
+                    datum = req$datum,
+                    filter = req$filter,
+                    unusable = req$unusable,
+                    grades = req$grades,
+                    approvals = req$approvals,
+                    qualifiers = req$qualifiers,
+                    lang = req$lang,
+                    webgl = webgl,
+                    con = con,
+                    data = TRUE,
+                    line_scale = req$line_scale,
+                    axis_scale = req$axis_scale,
+                    legend_scale = req$legend_scale,
+                    legend_position = req$legend_position,
+                    gridx = req$gridx,
+                    gridy = req$gridy,
+                    slider = FALSE,
+                    tzone = plot_timezone,
+                    resolution = plot_resolution,
+                    stats_period = req$stats_period
+                  )
+                }
+                return(add_historic_caption(
+                  normalize_plot_result(plot),
+                  timeseries_ids,
+                  plot_type
+                ))
+              }
+
+              if (plot_type == "timeseries_all") {
+                plot <- YGwater::plotMultiTimeseries(
+                  type = "traces",
                   timeseries_ids = timeseries_ids,
                   start_date = req$start_date,
                   end_date = req$end_date,
@@ -2473,12 +2536,9 @@ contPlot <- function(id, language, windowDims, inputs) {
                   filter = req$filter,
                   unusable = req$unusable,
                   lang = req$lang,
-                  webgl = session$userData$use_webgl,
+                  webgl = webgl,
                   con = con,
                   data = TRUE,
-                  tzone = plot_timezone,
-                  resolution = plot_resolution,
-                  stats_period = req$stats_period,
                   line_scale = req$line_scale,
                   axis_scale = req$axis_scale,
                   legend_scale = req$legend_scale,
@@ -2486,182 +2546,128 @@ contPlot <- function(id, language, windowDims, inputs) {
                   gridx = req$gridx,
                   gridy = req$gridy,
                   shareX = req$shareX,
-                  shareY = req$shareY
-                )
-              } else {
-                plot <- plotTimeseries(
-                  timeseries_id = req$timeseries_id,
-                  start_date = req$start_date,
-                  end_date = req$end_date,
-                  historic_range = req$historic_range,
-                  datum = req$datum,
-                  filter = req$filter,
-                  unusable = req$unusable,
-                  grades = req$grades,
-                  approvals = req$approvals,
-                  qualifiers = req$qualifiers,
-                  lang = req$lang,
-                  webgl = session$userData$use_webgl,
-                  con = con,
-                  data = TRUE,
-                  line_scale = req$line_scale,
-                  axis_scale = req$axis_scale,
-                  legend_scale = req$legend_scale,
-                  legend_position = req$legend_position,
-                  gridx = req$gridx,
-                  gridy = req$gridy,
-                  slider = FALSE,
+                  shareY = req$shareY,
                   tzone = plot_timezone,
                   resolution = plot_resolution,
                   stats_period = req$stats_period
                 )
+                return(add_historic_caption(
+                  normalize_plot_result(plot),
+                  timeseries_ids,
+                  plot_type
+                ))
               }
-              return(add_historic_caption(
-                normalize_plot_result(plot),
-                timeseries_ids,
-                plot_type
-              ))
-            }
 
-            if (plot_type == "timeseries_all") {
-              plot <- plotMultiTimeseries(
-                type = "traces",
-                timeseries_ids = timeseries_ids,
-                start_date = req$start_date,
-                end_date = req$end_date,
-                historic_range = req$historic_range,
-                datum = req$datum,
-                filter = req$filter,
-                unusable = req$unusable,
-                lang = req$lang,
-                webgl = session$userData$use_webgl,
-                con = con,
-                data = TRUE,
-                line_scale = req$line_scale,
-                axis_scale = req$axis_scale,
-                legend_scale = req$legend_scale,
-                legend_position = req$legend_position,
-                gridx = req$gridx,
-                gridy = req$gridy,
-                shareX = req$shareX,
-                shareY = req$shareY,
-                tzone = plot_timezone,
-                resolution = plot_resolution,
-                stats_period = req$stats_period
-              )
-              return(add_historic_caption(
-                normalize_plot_result(plot),
-                timeseries_ids,
-                plot_type
-              ))
-            }
-
-            if (plot_type == "overlap_yrs") {
-              overlap_plots <- lapply(timeseries_ids, function(ts_id) {
-                tryCatch(
-                  normalize_plot_result(
-                    plotOverlap(
-                      timeseries_id = ts_id,
-                      startDay = req$start_day,
-                      endDay = req$end_day,
-                      years = req$years,
-                      historic_range = req$historic_range_overlap,
-                      datum = req$datum,
-                      filter = req$filter,
-                      unusable = req$unusable,
-                      lang = req$lang,
-                      webgl = session$userData$use_webgl,
-                      slider = FALSE,
-                      line_scale = req$line_scale,
-                      axis_scale = req$axis_scale,
-                      legend_scale = req$legend_scale,
-                      legend_position = req$legend_position,
-                      gridx = req$gridx,
-                      gridy = req$gridy,
-                      con = con,
-                      data = TRUE,
-                      tzone = plot_timezone,
-                      resolution = plot_resolution,
-                      stats_period = req$stats_period
-                    )
-                  ),
-                  error = function(e) {
-                    stop(
-                      paste0(
-                        "Timeseries ",
-                        ts_id,
-                        " (overlap): ",
-                        e$message
+              if (plot_type == "overlap_yrs") {
+                overlap_plots <- lapply(timeseries_ids, function(ts_id) {
+                  tryCatch(
+                    normalize_plot_result(
+                      YGwater::plotOverlap(
+                        timeseries_id = ts_id,
+                        startDay = req$start_day,
+                        endDay = req$end_day,
+                        years = req$years,
+                        historic_range = req$historic_range_overlap,
+                        datum = req$datum,
+                        filter = req$filter,
+                        unusable = req$unusable,
+                        lang = req$lang,
+                        webgl = webgl,
+                        slider = FALSE,
+                        line_scale = req$line_scale,
+                        axis_scale = req$axis_scale,
+                        legend_scale = req$legend_scale,
+                        legend_position = req$legend_position,
+                        gridx = req$gridx,
+                        gridy = req$gridy,
+                        con = con,
+                        data = TRUE,
+                        tzone = plot_timezone,
+                        resolution = plot_resolution,
+                        stats_period = req$stats_period
                       )
-                    )
-                  }
-                )
-              })
-              return(add_historic_caption(
-                combine_plot_results(
-                  overlap_plots,
+                    ),
+                    error = function(e) {
+                      stop(
+                        paste0(
+                          "Timeseries ",
+                          ts_id,
+                          " (overlap): ",
+                          e$message
+                        )
+                      )
+                    }
+                  )
+                })
+                return(add_historic_caption(
+                  combine_plot_results(
+                    overlap_plots,
+                    timeseries_ids,
+                    shareX = req$shareX,
+                    shareY = req$shareY
+                  ),
+                  timeseries_ids,
+                  plot_type
+                ))
+              }
+
+              if (plot_type == "histogram") {
+                histogram_plots <- lapply(timeseries_ids, function(ts_id) {
+                  tryCatch(
+                    normalize_plot_result(
+                      YGwater::plotTimeseriesHistogram(
+                        timeseries_id = ts_id,
+                        startDay = req$start_day,
+                        endDay = req$end_day,
+                        bin_width = req$hist_bin_width,
+                        bin_width_units = req$hist_bin_units,
+                        years = req$years,
+                        transformation = req$hist_transformation,
+                        threshold = req$hist_threshold,
+                        completeness_label = req$hist_completeness_labels,
+                        lang = req$lang,
+                        tzone = plot_timezone,
+                        con = con,
+                        data = TRUE,
+                        line_scale = req$line_scale,
+                        axis_scale = req$axis_scale,
+                        legend_scale = req$legend_scale,
+                        legend_position = req$legend_position,
+                        gridx = req$gridx,
+                        gridy = req$gridy
+                      )
+                    ),
+                    error = function(e) {
+                      stop(
+                        paste0(
+                          "Timeseries ",
+                          ts_id,
+                          " (histogram): ",
+                          e$message
+                        )
+                      )
+                    }
+                  )
+                })
+                return(combine_plot_results(
+                  histogram_plots,
                   timeseries_ids,
                   shareX = req$shareX,
                   shareY = req$shareY
-                ),
-                timeseries_ids,
-                plot_type
-              ))
-            }
+                ))
+              }
 
-            if (plot_type == "histogram") {
-              histogram_plots <- lapply(timeseries_ids, function(ts_id) {
-                tryCatch(
-                  normalize_plot_result(
-                    plotTimeseriesHistogram(
-                      timeseries_id = ts_id,
-                      startDay = req$start_day,
-                      endDay = req$end_day,
-                      bin_width = req$hist_bin_width,
-                      bin_width_units = req$hist_bin_units,
-                      years = req$years,
-                      transformation = req$hist_transformation,
-                      threshold = req$hist_threshold,
-                      completeness_label = req$hist_completeness_labels,
-                      lang = req$lang,
-                      tzone = plot_timezone,
-                      con = con,
-                      data = TRUE,
-                      line_scale = req$line_scale,
-                      axis_scale = req$axis_scale,
-                      legend_scale = req$legend_scale,
-                      legend_position = req$legend_position,
-                      gridx = req$gridx,
-                      gridy = req$gridy
-                    )
-                  ),
-                  error = function(e) {
-                    stop(
-                      paste0(
-                        "Timeseries ",
-                        ts_id,
-                        " (histogram): ",
-                        e$message
-                      )
-                    )
-                  }
-                )
-              })
-              return(combine_plot_results(
-                histogram_plots,
-                timeseries_ids,
-                shareX = req$shareX,
-                shareY = req$shareY
-              ))
+              stop("Unsupported plot type selected.")
+            },
+            error = function(e) {
+              return(e$message)
             }
-
-            stop("Unsupported plot type selected.")
-          },
-          error = function(e) {
-            return(e$message)
-          }
-        )
-      })
+          )
+        },
+        req = req,
+        webgl = webgl,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bind_task_button("make_plot")
 

@@ -16,8 +16,10 @@ editor_options:
     wrap: 72
 
 output:
-  word_document:
+  officedown::rdocx_document:
     reference_docx: "`r params$reference_docx`"
+    plots:
+      style: Normal
     
 title: "`r params$title_var`"
 date: "`r if (params$language == 'english') paste0(month.name[params$month],' 1, ', params$year) else paste0('Le 1^er^ ', c('janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre')[params$month],' ', params$year)`"
@@ -25,6 +27,14 @@ date: "`r if (params$language == 'english') paste0(month.name[params$month],' 1,
 
 ```{r loading_timeseries, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, dpi = 200)
+# The Word image hook resolves paths while knitting, before Pandoc runs.
+# Keep package images absolute when report intermediates live elsewhere.
+include_bulletin_image <- function(filename) {
+  knitr::include_graphics(
+    system.file("rmd", filename, package = "YGwater"),
+    rel_path = FALSE
+  )
+}
 # TODO: Deal with commented out code
 # TODO: assignement of parameters passed on from snowBulletin function to parameters like language, etc is not necessary. Can be used directly.
 fig.height_half <- 2.9
@@ -884,7 +894,7 @@ RAPPELEZ VOUS DE SUPPRIMER CETTE PAGE UNE FOIS TERMINÉ.
 # Check if the plot file can be found for the requested language; if not, re-create it
 if (language$abbrev == "fr") {
   if (file.exists(system.file("rmd/legend_plot_fr.png", package = "YGwater"))) {
-    knitr::include_graphics(system.file("rmd/legend_plot_fr.png", package = "YGwater"))
+    include_bulletin_image("legend_plot_fr.png")
   } else {
     lines <- c("Valeur maximale relevée", "Valeur minimale relevée", "Valeur médiane relevée", "Année courante", "Niveau d'inondation", "L'étendue moyenne des \nvaleurs relevées", "L'étendue min.-max. des \nvaleurs relevées")
     legend_title <- "Légende des figures"
@@ -913,11 +923,11 @@ if (language$abbrev == "fr") {
       ggplot2::guides(color = ggplot2::guide_legend(byrow = TRUE))
 
     ggplot2::ggsave("legend_plot_fr.png", plot = plot, width = 3.3, height = 5.8)
-    knitr::include_graphics(system.file("rmd/legend_plot_fr.png", package = "YGwater"))
+    knitr::include_graphics("legend_plot_fr.png")
   }
 } else {
   if (file.exists(system.file("rmd/legend_plot_en.png", package = "YGwater"))) {
-    knitr::include_graphics(system.file("rmd/legend_plot_en.png", package = "YGwater"))
+    include_bulletin_image("legend_plot_en.png")
   } else {
     lines <- c("Maximum observed value", "Minimum observed value", "Median observed value", "Current year", "Flood level", "Average range of \nobserved values", "Min - max range of \nobserved values") # Example list of unique legend elements
     legend_title <- "Figure Legend"
@@ -944,7 +954,7 @@ if (language$abbrev == "fr") {
       ggplot2::guides(color = ggplot2::guide_legend(byrow = TRUE))
 
     ggplot2::ggsave("legend_plot_en.png", plot = plot, width = 3.3, height = 5.8)
-    knitr::include_graphics(system.file("rmd/legend_plot_en.png", package = "YGwater"))
+    knitr::include_graphics("legend_plot_en.png")
   }
 }
 ``` -->
@@ -1144,7 +1154,7 @@ paste0("
 
 ```{r EXAMPLE_PLOT_A, echo=FALSE, eval=TRUE, fig.show='hold', out.width="3.75196in"}
 fig_name <- ifelse(language$abbrev == "en", "plot_a.png", "plot_a_fr.png")
-knitr::include_graphics(system.file(paste0("rmd/", fig_name), package = "YGwater"))
+include_bulletin_image(fig_name)
 ```
 `r if (language$abbrev == "en") {
 paste0("
@@ -1157,7 +1167,7 @@ paste0("
 
 ```{r EXAMPLE_PLOT_B, echo=FALSE, eval=TRUE, fig.show='hold', out.width="3.75196in"}
 fig_name <- ifelse(language$abbrev == "en", "plot_b.png", "plot_b_fr.png")
-knitr::include_graphics(system.file(paste0("rmd/", fig_name), package = "YGwater"))
+include_bulletin_image(fig_name)
 ```
 
 `r if (language$abbrev == "en") {
@@ -1171,7 +1181,7 @@ paste0("
 
 ```{r EXAMPLE_PLOT_C, echo=FALSE, eval=TRUE, fig.show='hold', out.width="3.75196in"}
 fig_name <- ifelse(language$abbrev == "en", "plot_c.png", "plot_c_fr.png")
-knitr::include_graphics(system.file(paste0("rmd/", fig_name), package = "YGwater"))
+include_bulletin_image(fig_name)
 ```
 
 `r if (language$abbrev == "en") {
@@ -1185,7 +1195,7 @@ paste0("
 
 ```{r EXAMPLE_PLOT_D, echo=FALSE, eval=TRUE, fig.show='hold', out.width="3.75196in"}
 fig_name <- ifelse(language$abbrev == "en", "plot_d.png", "plot_d_fr.png")
-knitr::include_graphics(system.file(paste0("rmd/", fig_name), package = "YGwater"))
+include_bulletin_image(fig_name)
 ```
 
 `r if (language$abbrev == "en") {
@@ -1199,7 +1209,7 @@ paste0("
 
 ```{r EXAMPLE_PLOT_E, echo=FALSE, eval=TRUE, fig.show='hold', out.width="50%", fig.height=fig.height_half}
 fig_name <- ifelse(language$abbrev == "en", "plot_e.png", "plot_e_fr.png")
-knitr::include_graphics(system.file(paste0("rmd/", fig_name), package = "YGwater"))
+include_bulletin_image(fig_name)
 ```
 
 
@@ -3031,8 +3041,8 @@ paste0("
 
 ```{r map4, echo=FALSE, fig.show='hold', out.width="95%"}
 if (language$abbrev == "en") {
-  knitr::include_graphics(system.file("rmd/map4.jpg", package = "YGwater"))
+  include_bulletin_image("map4.jpg")
 } else {
-  knitr::include_graphics(system.file("rmd/map4_fr.jpg", package = "YGwater"))
+  include_bulletin_image("map4_fr.jpg")
 }
 ```

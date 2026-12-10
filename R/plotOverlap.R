@@ -835,7 +835,7 @@ plotOverlap <- function(
       params = list(as_of, tsid, daily_start, daily_end)
     )
   }
-  hourly_uses_corrected <- continuous_trace_uses_corrected_source(
+  hourly_uses_corrected <- identical(resolution, "hour") && continuous_trace_uses_corrected_source(
     con = con,
     timeseries_id = tsid,
     start_date = daily_start,
@@ -1182,8 +1182,10 @@ plotOverlap <- function(
         "Parameter 'filter' was modified from the default NULL but not properly specified as a class 'numeric'. Filtering will not be done."
       )
     } else {
+      # AquaLink identifies the series by ID, so the caller may omit parameter.
+      filter_parameter <- if (is.null(parameter)) tolower(parameter_name) else parameter
       if (
-        parameter %in%
+        filter_parameter %in%
           c(
             "water level",
             "niveau d'eau",
@@ -1195,7 +1197,7 @@ plotOverlap <- function(
             "\u00E9quivalent en eau de la neige",
             "distance"
           ) |
-          grepl("precipitation", parameter, ignore.case = TRUE)
+          grepl("precipitation", filter_parameter, ignore.case = TRUE)
       ) {
         #remove all values less than 0
         realtime[realtime$value < 0 & !is.na(realtime$value), "value"] <- NA
@@ -1204,23 +1206,7 @@ plotOverlap <- function(
         realtime[realtime$value < -100 & !is.na(realtime$value), "value"] <- NA
       }
 
-      rollmedian <- zoo::rollapply(
-        realtime$value,
-        width = filter,
-        FUN = "median",
-        align = "center",
-        fill = "extend",
-        na.rm = TRUE
-      )
-      rollmad <- zoo::rollapply(
-        realtime$value,
-        width = filter,
-        FUN = "mad",
-        align = "center",
-        fill = "extend",
-        na.rm = TRUE
-      )
-      outlier <- abs(realtime$value - rollmedian) > 5 * rollmad
+      outlier <- continuous_rolling_outliers(realtime$value, filter)
       realtime$value[outlier] <- NA
     }
   }
