@@ -156,6 +156,10 @@ getHRDPA <- function(
     }
   }
 
+  # Trust the CA bundled with the package for the downloads (GDAL/curl)
+  restore_ca <- use_eccc_ca()
+  on.exit(restore_ca(), add = TRUE)
+
   #Download the HRDPAs within the time window, save to disc. Don't re-dl files except to replace 1-hour-post raster with 7-hour-post
   clipped <- FALSE #So that clip gets projected the first time around
   for (i in sequence) {
@@ -192,19 +196,6 @@ getHRDPA <- function(
 
     #Only download if raster doesn't already exist
     if (!(name %in% list.files(save_path))) {
-      old_curl <- Sys.getenv("CURL_CA_BUNDLE")
-      on.exit(
-        Sys.setenv(CURL_CA_BUNDLE = old_curl),
-        add = TRUE
-      )
-
-      Sys.setenv(
-        CURL_CA_BUNDLE = system.file(
-          "extdata/weather-gc-ca.pem",
-          package = "YGwater"
-        )
-      )
-
       raster <- terra::rast(row$path)
     }
 
