@@ -324,6 +324,16 @@ ygwater_module_privilege_requirements <- function() {
       c("files.documents", "discrete.samples", "discrete.results"),
       list(c("INSERT", "UPDATE"), "INSERT", "INSERT")
     ),
+    addBenthicData = req(
+      c("files.documents", "discrete.samples", "discrete.sample_documents",
+        "discrete.sample_group_members", "discrete.import_runs", "discrete.import_sources",
+        "discrete.benthic_analyses", "discrete.benthic_count_portions", "discrete.benthic_taxon_counts",
+        "discrete.benthic_reported_counts", "discrete.benthic_taxa", "discrete.benthic_itis_reference"),
+      list(c("SELECT", "INSERT", "UPDATE"), c("SELECT", "INSERT", "UPDATE"), "INSERT",
+        "INSERT", c("SELECT", "INSERT", "UPDATE"), "SELECT",
+        c("SELECT", "INSERT"), c("SELECT", "UPDATE"), "INSERT", "INSERT",
+        c("SELECT", "INSERT", "UPDATE"), "SELECT")
+    ),
     editSamples = req(
       c(
         "discrete.samples",
