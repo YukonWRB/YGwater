@@ -994,3 +994,37 @@ img_ts_typical_range,imgTsView normals band (25th-75th percentile),Typical range
 img_ts_historic_range,imgTsView normals band (min-max),Historic range (min-max),Plage historique (min-max)
 img_ts_normal,imgTsView normals line,Normal,Normale
 img_ts_no_normals,imgTsView note when normals are on but unavailable; %d is a number of years,No climate normals for these dates (needs %d years of history),Aucune normale climatique pour ces dates (il faut %d ans de données)
+saved_sets,Saved sets button and dialog title,Saved sets,Ensembles enregistrés
+saved_sets_duplicate_name,Saved sets duplicate name,That name is already used in this module.,Ce nom est déjà utilisé dans ce module.
+saved_sets_access_failed,Saved sets access failed,Saved sets could not be accessed. Try again.,Impossible d’accéder aux ensembles enregistrés. Réessayez.
+saved_sets_missing,Saved sets missing,This set is no longer available. Reopen Saved sets.,Cet ensemble est indisponible. Rouvrez les ensembles enregistrés.
+saved_sets_set,Saved set selector label,Set,Ensemble
+saved_sets_none,Saved sets dialog empty state,You have no saved sets here yet.,Vous n’avez aucun ensemble enregistré ici.
+saved_sets_edit,Saved sets edit,Edit,Modifier
+saved_sets_save_current,Saved sets save current,Save current settings,Enregistrer les réglages actuels
+saved_sets_empty,Saved sets empty,Empty,Vide
+saved_sets_no_fields_available,Saved sets no fields available,No settings are ready to save.,Aucun réglage n’est prêt à être enregistré.
+saved_sets_needs_review,Saved sets needs review,Needs review,À vérifier
+saved_sets_saved,Stored value label in the saved set editor,Saved,Enregistré
+saved_sets_current,Current module value label in the saved set editor,Current,Actuel
+saved_sets_use_current,Saved sets use current,Use current value,Utiliser la valeur actuelle
+saved_sets_edit_set,Saved sets edit set,Edit saved set,Modifier l’ensemble enregistré
+saved_sets_back,Saved sets back,Back,Retour
+saved_sets_invalid_name,Saved sets invalid name,Enter a name of 1 to 100 characters.,Entrez un nom de 1 à 100 caractères.
+saved_sets_choose_field,Saved sets choose field,Choose at least one field.,Choisissez au moins un champ.
+saved_sets_save_conflict,Saved sets save conflict,This set changed. Reopen it before saving.,Cet ensemble a changé. Rouvrez-le avant de l’enregistrer.
+saved_sets_confirm_delete,Saved sets confirm delete,Delete saved set?,Supprimer l’ensemble enregistré?
+saved_sets_delete_conflict,Saved sets delete conflict,This set changed or was already deleted.,Cet ensemble a changé ou a déjà été supprimé.
+saved_sets_field_removed,Saved sets field removed,This field is no longer supported.,Ce champ n’est plus pris en charge.
+saved_sets_applied,Saved sets applied,Saved set applied.,Ensemble enregistré appliqué.
+saved_sets_review_applied,Saved sets review applied,Review applied settings,Vérifier les réglages appliqués
+wq_saved_sets_data_selection,WQReport data selection,Data selection,Sélection des données
+wq_saved_sets_dates,WQReport dates,Dates,Dates
+wq_saved_sets_report_options,WQReport report options,Report options,Options du rapport
+wq_saved_sets_date_matching,WQReport date matching,Date matching window (days),Marge de recherche des dates (jours)
+wq_saved_sets_stats_period,WQReport statistics period field,Statistics start and end dates,Dates de début et de fin des statistiques
+wq_saved_sets_eqwin_context,Help shown when EQWin is selected,Applying a set switches the report to AquaCache. Select AquaCache to save your current settings.,Appliquer un ensemble bascule le rapport vers AquaCache. Sélectionnez AquaCache pour enregistrer les réglages actuels.
+wq_saved_sets_value_unavailable,WQReport value unavailable,No longer available or accessible.,Ce réglage n’est plus disponible ou accessible.
+wq_saved_sets_value_outside_context,WQReport value outside context,Unavailable for these dates or filters. Adjust them and apply the set again.,"Indisponible pour ces dates ou filtres. Ajustez-les, puis appliquez de nouveau l’ensemble."
+wq_saved_sets_apply_retry,WQReport apply retry,Could not confirm this setting. Apply the set again to retry.,Impossible de confirmer ce réglage. Appliquez de nouveau l’ensemble pour réessayer.
+wq_err_load_aquacache_guidelines,Error loading applicable AquaCache guidelines,Guidelines could not be loaded.,Impossible de charger les recommandations.

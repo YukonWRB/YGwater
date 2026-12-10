@@ -133,6 +133,14 @@ YGwater_globals <- function(
 
   # Non-public client-side modules
   if (!public) {
+    source(system.file(
+      "apps/aqualink/modules/savedInputSets.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/client/reports/WQReportSavedSets.R",
+      package = "YGwater"
+    ))
     # Report modules
     if (network_check) {
       source(system.file(
@@ -262,13 +270,10 @@ YGwater_globals <- function(
       "apps/aqualink/modules/admin/continuousData/addTimeseries.R",
       package = "YGwater"
     ))
-    source(
-      system.file(
-        "apps/aqualink/modules/admin/continuousData/findTimeseries.R",
-        package = "YGwater"
-      ),
-      encoding = "UTF-8"
-    )
+    source(system.file(
+      "apps/aqualink/modules/admin/continuousData/findTimeseries.R",
+      package = "YGwater"
+    ))
     source(system.file(
       "apps/aqualink/modules/admin/continuousData/addCompoundTimeseries.R",
       package = "YGwater"

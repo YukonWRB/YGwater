@@ -1780,7 +1780,6 @@ app_server <- function(input, output, session) {
     ui_loaded$yecDashboard <- FALSE
     ui_loaded$basinDashboard <- FALSE
     ui_loaded$waterTemp <- FALSE
-    ui_loaded$WQReport <- FALSE
     ui_loaded$snowBulletin <- FALSE
     ui_loaded$discData <- FALSE
     ui_loaded$contData <- FALSE
@@ -1858,7 +1857,9 @@ app_server <- function(input, output, session) {
     ui_loaded$visit <- FALSE
   }
 
-  ui_loaded <- reactiveValues()
+  # WQReport refreshes its data on connection changes. Keep one server
+  # instance so its asynchronous choices and saved sets have one owner.
+  ui_loaded <- reactiveValues(WQReport = FALSE)
   timeseries_discovery_prefill <- reactiveVal(NULL)
   reset_ui_loaded()
 
