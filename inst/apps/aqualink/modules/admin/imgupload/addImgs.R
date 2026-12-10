@@ -6,7 +6,7 @@ addImgsUI <- function(id) {
   share_list <- list("Private", "Public")
 
   # Define a vector of UTC timezone corrections
-  tz_corrections <- -12:14
+  tz_corrections <- c("Use photo offset" = "", stats::setNames(-12:14, -12:14))
 
   ns <- NS(id)
 
@@ -205,7 +205,7 @@ addImgsUI <- function(id) {
               "UTC:",
               choices = tz_corrections,
               multiple = FALSE,
-              selected = -7
+              selected = ""
             )
           )
         ),
@@ -256,12 +256,14 @@ addImgs <- function(id, language) {
     # Render the data table
     renderDataTable <- function() {
       output$table <- DT::renderDataTable({
+        req(nrow(dat$df) > 0L)
+        display <- dplyr::select(dat$df, -Metadata, -CoordinatesEdited)
         DT::datatable(
-          dat$df %>%
+          display %>%
             dplyr::mutate(across(where(is.numeric), ~ round(., 3))) %>%
             dplyr::mutate(
               Datetime = format(
-                as.POSIXct(Datetime, format = "%Y:%m:%d %H:%M:%S"),
+                as.POSIXct(Datetime, format = "%Y:%m:%d %H:%M:%S", tz = "UTC"),
                 "%d-%b-%Y %H:%M"
               )
             ),
@@ -278,7 +280,7 @@ addImgs <- function(id, language) {
               list(
                 visible = FALSE,
                 targets = which(
-                  names(dat$df) %in%
+                  names(display) %in%
                     c(
                       "SourceFile",
                       "Location_ID",
@@ -299,9 +301,7 @@ addImgs <- function(id, language) {
       reader_list <- c("Private" = "yg_reader", "Public" = "public_reader")
       df$Visibility <- reader_list[df$Visibility]
 
-      # photo exif data is recorded in local time (based on phone) and no time zone is stored
-      # UTC offset is a user-input, which defaults to -7 for the yukon
-      # here, apply the datetime offset so that the uploaded datetime in AquaCache is UTC
+      # The form uses the embedded offset when available and lets users override it.
       df$Datetime <- as.POSIXct(
         df$Datetime,
         format = "%Y:%m:%d %H:%M:%S",
@@ -395,7 +395,9 @@ addImgs <- function(id, language) {
 
     # verify that the dataframe is valid for upload to AquaCache
     validateDataFrame <- function(df) {
-      if (any(is.na(df$Latitude)) || any(is.na(df$Longitude))) {
+      if (
+        any(!is_valid_latlon(df$Latitude, df$Longitude) & is.na(df$Location_ID))
+      ) {
         return(list(
           success = FALSE,
           message = "Error: One or more images do not contain a georeference. Please add locations using the drop-down menu or input coordinates manually."
@@ -533,58 +535,6 @@ addImgs <- function(id, language) {
       return(zoom)
     }
 
-    # Preprocess exif data table add new attributes and rename columns
-    preprocess_exif <- function(dat) {
-      # Ensure required columns exist, create them if they don't
-      required_columns <- c(
-        "SourceFile",
-        "FileName",
-        "GPSLatitude",
-        "GPSLongitude",
-        "GPSAltitude",
-        "DateTimeOriginal",
-        "GPSImgDirection",
-        "ImageWidth",
-        "ImageHeight"
-      )
-      for (col in required_columns) {
-        if (!col %in% colnames(dat)) {
-          dat[[col]] <- NA
-        }
-      }
-
-      dat_out <- dat %>%
-        dplyr::select(
-          SourceFile,
-          FileName,
-          DateTimeOriginal,
-          GPSLatitude,
-          GPSLongitude,
-          GPSAltitude,
-          GPSImgDirection,
-          ImageWidth,
-          ImageHeight
-        ) %>%
-        dplyr::rename(
-          Latitude = GPSLatitude,
-          Longitude = GPSLongitude,
-          Altitude = GPSAltitude,
-          Datetime = DateTimeOriginal,
-          Azimuth = GPSImgDirection
-        ) %>%
-        dplyr::mutate(
-          Tags = NA,
-          ImageType = NA,
-          Notes = NA,
-          Visibility = "Private",
-          UTC = -7,
-          Location = NA,
-          Location_ID = NA,
-          ImageType_ID = NA
-        )
-      return(dat_out)
-    }
-
     # Setup and validation tasks #####
 
     # issue warning if user does not have write privileges
@@ -620,18 +570,23 @@ addImgs <- function(id, language) {
     )
 
     # Keep lookup choices on the server, but wait for the lazy UI to bind.
-    observeEvent(input$ui_ready, {
-      updateSelectizeInput(
-        session,
-        "image_location",
-        choices = stats::setNames(locations$location_id, locations$name)
-      )
-      updateSelectizeInput(
-        session,
-        "image_type",
-        choices = stats::setNames(types$image_type_id, types$image_type)
-      )
-    }, once = TRUE, ignoreInit = TRUE)
+    observeEvent(
+      input$ui_ready,
+      {
+        updateSelectizeInput(
+          session,
+          "image_location",
+          choices = stats::setNames(locations$location_id, locations$name)
+        )
+        updateSelectizeInput(
+          session,
+          "image_type",
+          choices = stats::setNames(types$image_type_id, types$image_type)
+        )
+      },
+      once = TRUE,
+      ignoreInit = TRUE
+    )
 
     # Reactive value to track the current image index
     imgid <- reactiveVal(1)
@@ -711,63 +666,38 @@ addImgs <- function(id, language) {
         return()
       }
 
-      exif_data <- tryCatch(
-        exifr::read_exif(files$datapath),
-        error = function(e) {
-          if (!any(heif_files)) {
-            showModal(modalDialog(
-              title = "Image metadata could not be read",
-              conditionMessage(e),
-              easyClose = TRUE,
-              footer = modalButton("Close")
-            ))
-            return(NULL)
-          }
-
-          other_indices <- which(!heif_files)
-          other_exif <- if (length(other_indices)) {
-            tryCatch(
-              exifr::read_exif(files$datapath[other_indices]),
-              error = function(e) NULL
-            )
-          } else {
-            NULL
-          }
-          if (
-            is.null(other_exif) ||
-              nrow(other_exif) != length(other_indices)
-          ) {
-            showNotification(
-              "HEIC/HEIF images will be converted to JPEG, but EXIF metadata could not be read. Enter missing location and date/time values manually.",
-              type = "warning",
-              duration = 10
-            )
-            return(data.frame(SourceFile = files$datapath))
-          }
-
-          rows <- vector("list", nrow(files))
-          for (ii in seq_along(other_indices)) {
-            rows[[other_indices[[ii]]]] <- other_exif[ii, , drop = FALSE]
-          }
-          for (ii in which(heif_files)) {
-            rows[[ii]] <- data.frame(SourceFile = files$datapath[[ii]])
-          }
-          showNotification(
-            "HEIC/HEIF images will be converted to JPEG. Their EXIF metadata could not be read; enter missing location and date/time values manually.",
-            type = "warning",
-            duration = 10
-          )
-          data.table::rbindlist(rows, fill = TRUE)
-        }
-      )
-      if (is.null(exif_data)) {
-        dat$df <- data.frame()
-        return()
+      metadata <- AquaCache::readACImageMetadata(files$datapath)
+      if (any(metadata$exif_read_failed)) {
+        showNotification(
+          "Embedded metadata could not be read for one or more images. Enter any missing location and capture time before uploading.",
+          type = "warning",
+          duration = 10
+        )
       }
-      exif_data$FileName <- files$name
-
-      # Grab only necessary attributes and add placeholders for new ones
-      dat$df <- preprocess_exif(exif_data)
+      dat$df <- data.frame(
+        SourceFile = files$datapath,
+        FileName = files$name,
+        Datetime = metadata$datetime_local,
+        Latitude = metadata$latitude,
+        Longitude = metadata$longitude,
+        Altitude = metadata$elevation_msl,
+        Azimuth = metadata$azimuth_true,
+        ImageWidth = metadata$image_width,
+        ImageHeight = metadata$image_height,
+        Tags = NA_character_,
+        ImageType = NA_character_,
+        Notes = NA_character_,
+        Visibility = "Private",
+        UTC = data.table::fcoalesce(metadata$offset_hours, -7),
+        Location = NA_character_,
+        Location_ID = NA_integer_,
+        ImageType_ID = NA_integer_,
+        CoordinatesEdited = FALSE
+      )
+      # Keep the original metadata alongside the row even if its file becomes JPEG.
+      dat$df$Metadata <- lapply(seq_len(nrow(metadata)), function(i) {
+        metadata[i, ]
+      })
 
       created_paths <- character()
       for (ii in which(heif_files)) {
@@ -809,11 +739,6 @@ addImgs <- function(id, language) {
         }
       }
       converted_heif_paths <<- created_paths
-
-      # Check for null latitude or longitude values; issue a warning if any are found.
-      dat$df$Latitude[dat$df$Latitude == 0] <- NA
-      dat$df$Longitude[dat$df$Longitude == 0] <- NA
-      dat$df$Altitude[dat$df$Longitude == 0] <- NA
 
       # Once the images are loaded into the app, render the GUI elements
       renderDataTable()
@@ -947,9 +872,10 @@ addImgs <- function(id, language) {
     # Observe changes in the data table and re-render the map
     observeEvent(input$table_cell_edit, {
       info <- input$table_cell_edit
-      if (info$col %in% c("Latitude", "Longitude")) {
-        dat$df[info$row, info$col] <- as.numeric(info$value)
-        #renderLeafletMap()
+      column <- names(dat$df)[info$col]
+      if (length(column) == 1L && column %in% c("Latitude", "Longitude")) {
+        dat$df[info$row, column] <- suppressWarnings(as.numeric(info$value))
+        dat$df$CoordinatesEdited[info$row] <- TRUE
       }
     })
 
@@ -1098,34 +1024,14 @@ addImgs <- function(id, language) {
         return()
       }
 
-      if (any(is.na(dat$df$Latitude)) | any(is.na(dat$df$Longitude))) {
-        oops <- FALSE
-        for (i in 1:nrow(dat$df)) {
-          if (is.na(dat$df$Latitude[i]) | is.na(dat$df$Longitude[i])) {
-            loc_id <- dat$df$Location_ID[i]
-            if (is.na(loc_id)) {
-              oops <- TRUE
-              break
-            }
-            dat$df$Latitude[i] <- locations$latitude[
-              locations$location_id == loc_id
-            ]
-            dat$df$Longitude[i] <- locations$longitude[
-              locations$location_id == loc_id
-            ]
-          }
-        }
-        if (oops) {
-          showModal(modalDialog(
-            title = "Error: Missing Data",
-            "One or more images is missing latitude and longitude and has no associated location. Either assign a location or add latitude/longitude to the offending images.",
-            easyClose = TRUE,
-            footer = tagList(
-              modalButton("Close")
-            )
-          ))
-          return()
-        }
+      if (any(!is_valid_latlon(dat$df$Latitude, dat$df$Longitude) & is.na(dat$df$Location_ID))) {
+        showModal(modalDialog(
+          title = "Error: Missing Data",
+          "One or more images is missing latitude and longitude and has no associated location. Either assign a location or add latitude/longitude to the offending images.",
+          easyClose = TRUE,
+          footer = modalButton("Close")
+        ))
+        return()
       }
 
       showModal(modalDialog(
@@ -1170,88 +1076,92 @@ addImgs <- function(id, language) {
     # Define the upload ExtendedTask
     uploadAquacache <- ExtendedTask$new(
       function(df, config, upload_dir) {
-        promises::future_promise({
-          if (!is.null(upload_dir)) {
-            on.exit(
-              unlink(upload_dir, recursive = TRUE, force = TRUE),
-              add = TRUE
+        job <- mirai::mirai(
+          {
+            if (!is.null(upload_dir)) {
+              on.exit(
+                unlink(upload_dir, recursive = TRUE, force = TRUE),
+                add = TRUE
+              )
+            }
+            con <- YGwater::AquaConnect(
+              name = config$dbName,
+              host = config$dbHost,
+              port = config$dbPort,
+              username = config$dbUser,
+              password = config$dbPass,
+              silent = TRUE
             )
-          }
-          con <- AquaConnect(
-            name = config$dbName,
-            host = config$dbHost,
-            port = config$dbPort,
-            username = config$dbUser,
-            password = config$dbPass,
-            silent = TRUE
-          )
-          on.exit(DBI::dbDisconnect(con))
+            on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-          out <- list()
-          for (i in seq_len(nrow(df))) {
-            tryCatch(
-              {
-                ret <- AquaCache::insertACImage(
-                  object = df$SourceFile[i],
-                  datetime = df$Datetime[i],
-                  latitude = df$Latitude[i],
-                  longitude = df$Longitude[i],
-                  elevation_msl = if (is.na(df$Altitude[i])) {
-                    NULL
-                  } else {
-                    df$Altitude[i]
-                  },
-                  azimuth_true = if (is.na(df$Azimuth[i])) {
-                    NULL
-                  } else {
-                    df$Azimuth[i]
-                  },
-                  share_with = df$Visibility[i],
-                  image_type = df$ImageType_ID[i],
-                  con = con,
-                  location = if (is.na(df$Location_ID[i])) {
-                    NULL
-                  } else {
-                    df$Location_ID[i]
-                  },
-                  tags = if (is.na(df$Tags[i])) {
-                    NULL
-                  } else {
-                    paste(df$Tags[i], collapse = ", ")
-                  },
-                  description = if (is.na(df$Notes[i])) NULL else df$Notes[i],
-                  owner = 2
-                )
-                out[[df$FileName[i]]] <- TRUE
-              },
-              error = function(e) {
-                out[[df$FileName[i]]] <<- e$message
-              }
-            ) # End of tryCatch
+            out <- stats::setNames(vector("list", nrow(df)), df$FileName)
+            for (i in seq_len(nrow(df))) {
+              out[[i]] <- tryCatch(
+                {
+                  AquaCache::insertACImage(
+                    object = df$SourceFile[i],
+                    datetime = df$Datetime[i],
+                    latitude = if (df$CoordinatesEdited[i]) df$Latitude[i],
+                    longitude = if (df$CoordinatesEdited[i]) df$Longitude[i],
+                    metadata = df$Metadata[[i]],
+                    share_with = df$Visibility[i],
+                    image_type = df$ImageType_ID[i],
+                    con = con,
+                    location = if (is.na(df$Location_ID[i])) {
+                      NULL
+                    } else {
+                      df$Location_ID[i]
+                    },
+                    tags = if (is.na(df$Tags[i])) {
+                      NULL
+                    } else {
+                      paste(df$Tags[i], collapse = ", ")
+                    },
+                    description = if (is.na(df$Notes[i])) NULL else df$Notes[i],
+                    owner = 2
+                  )
+                  TRUE
+                },
+                error = conditionMessage
+              )
+            }
+            return(out)
+          },
+          df = df,
+          config = config,
+          upload_dir = upload_dir,
+          .compute = "YGwater_aqualink"
+        )
+        promises::catch(job, function(error) {
+          if (!is.null(upload_dir)) {
+            unlink(upload_dir, recursive = TRUE, force = TRUE)
           }
-          return(out)
-        }) # End promise
+          as.list(stats::setNames(
+            rep(conditionMessage(error), nrow(df)),
+            df$FileName
+          ))
+        })
       }
     ) # End of extendedTask$new
 
     observeEvent(uploadAquacache$result(), {
-      success_count <- sum(unlist(uploadAquacache$result()))
-      failure_count <- length(uploadAquacache$result()) - success_count
+      result <- uploadAquacache$result()
+      succeeded <- vapply(result, isTRUE, logical(1))
+      success_count <- sum(succeeded)
+      failure_count <- sum(!succeeded)
 
       showModal(modalDialog(
         title = "Upload Complete",
         paste(success_count, "images uploaded successfully."),
         if (failure_count > 0) {
-          HTML(paste0(
-            failure_count,
-            " images failed to upload.<br><br>Failure messages:<br>",
-            paste(
-              unlist(uploadAquacache$result()[
-                !unlist(uploadAquacache$result())
-              ]),
-              collapse = "<br>"
-            )
-          ))
+          tagList(
+            tags$p(paste(failure_count, "images failed to upload.")),
+            tags$ul(Map(
+              function(file, message) tags$li(paste(file, message, sep = ": ")),
+              names(result)[!succeeded],
+              result[!succeeded]
+            ))
+          )
         },
         easyClose = TRUE,
         size = "xl",
@@ -1352,12 +1262,13 @@ addImgs <- function(id, language) {
           if (!is.na(input$image_latitude) && !is.na(input$image_longitude)) {
             dat$df$Latitude[row] <- input$image_latitude
             dat$df$Longitude[row] <- input$image_longitude
+            dat$df$CoordinatesEdited[row] <- TRUE
           }
           if (input$share_tag != "Private") {
             dat$df$Visibility[row] <- input$share_tag
           }
-          if (input$tz_correction != -7) {
-            dat$df$UTC[row] <- input$tz_correction
+          if (nzchar(input$tz_correction)) {
+            dat$df$UTC[row] <- as.numeric(input$tz_correction)
           }
         }
 
@@ -1372,7 +1283,7 @@ addImgs <- function(id, language) {
         updateDateInput(session, "image_date", value = as.Date(NA))
         updateTextInput(session, "image_time", value = NULL)
         updateSelectInput(session, "share_tag", selected = "Private")
-        updateSelectInput(session, "tz_correction", selected = -7)
+        updateSelectInput(session, "tz_correction", selected = "")
 
         # warning for no images selected case
       } else {
@@ -1475,7 +1386,7 @@ addImgs <- function(id, language) {
         }
 
         # handle viewing landscape images
-        if (image_width > image_height) {
+        if (isTRUE(image_width > image_height)) {
           width <- "100%"
           height <- "auto"
         } else {

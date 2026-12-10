@@ -241,23 +241,22 @@ editBoreholesWells <- function(id, language) {
     }
 
     fetched_elevation <- reactiveVal(NULL)
-    elevation_lookup_task <- ExtendedTask$new(function(request) {
-      promises::future_promise({
-        details <- AquaCache::get_elevation(
-          lat = request$lat,
-          lon = request$lon,
-          details = TRUE
-        )
-        list(details = details, lat = request$lat, lon = request$lon)
-      })
-    }) |>
-      bslib::bind_task_button("fetch_elevation")
+    elevation_lookup <- aqualink_elevation_lookup(function() {
+      list(
+        lat = maybe_num(input$latitude),
+        lon = maybe_num(input$longitude),
+        record_id = input$record_id,
+        borehole_id = active_borehole_id(),
+        well_id = active_well_id()
+      )
+    })
 
     observeEvent(
       input$fetch_elevation,
       {
-        lat <- maybe_num(input$latitude)
-        lon <- maybe_num(input$longitude)
+        request <- elevation_lookup$coordinates()
+        lat <- request$lat
+        lon <- request$lon
         if (
           length(lat) != 1L ||
             length(lon) != 1L ||
@@ -278,17 +277,17 @@ editBoreholesWells <- function(id, language) {
           return()
         }
         fetched_elevation(NULL)
-        elevation_lookup_task$invoke(request = list(lat = lat, lon = lon))
+        elevation_lookup$task$invoke(request)
       },
       ignoreInit = TRUE
     )
 
-    observeEvent(elevation_lookup_task$result(), {
-      result <- tryCatch(elevation_lookup_task$result(), error = function(e) e)
-      if (inherits(result, "error")) {
+    observeEvent(elevation_lookup$result(), {
+      result <- elevation_lookup$result()
+      if (!is.null(result$error)) {
         fetched_elevation(NULL)
         showModal(modalDialog(
-          paste("Elevation lookup failed:", conditionMessage(result)),
+          paste("Elevation lookup failed:", result$error),
           easyClose = TRUE,
           footer = modalButton("Close")
         ))
@@ -340,12 +339,7 @@ editBoreholesWells <- function(id, language) {
       {
         estimate <- fetched_elevation()
         req(estimate)
-        current_lat <- maybe_num(input$latitude)
-        current_lon <- maybe_num(input$longitude)
-        if (
-          !isTRUE(all.equal(current_lat, estimate$lat)) ||
-            !isTRUE(all.equal(current_lon, estimate$lon))
-        ) {
+        if (!identical(estimate$request, elevation_lookup$coordinates())) {
           removeModal()
           showModal(modalDialog(
             "The coordinates changed after this estimate was fetched. Fetch a new estimate for the current coordinates.",

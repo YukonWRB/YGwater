@@ -656,6 +656,11 @@ Shiny.addCustomMessageHandler('openGuidelineHelp', function(url) {
                       ),
                       "Insert a SQL expression for one of the Rule inputs already listed above."
                     ),
+                    actionButton(
+                      ns("paste_lookup_table"),
+                      "Paste lookup table",
+                      class = "btn-sm"
+                    ),
                     bslib::tooltip(
                       actionButton(
                         ns("open_guideline_sql_help"),
@@ -677,7 +682,7 @@ Shiny.addCustomMessageHandler('openGuidelineHelp', function(url) {
             ns("save_guideline"),
             label = "Save guideline"
           ),
-          bslib::input_task_button(
+          actionButton(
             ns("test_guideline"),
             label = "Test saved guideline"
           )
@@ -3801,6 +3806,7 @@ addGuidelines <- function(id, language) {
             "input value"
           ),
           value = NA_real_,
+          step = "any",
           width = "100%"
         )
       }))
@@ -3892,8 +3898,10 @@ addGuidelines <- function(id, language) {
       value <- integer_or_na(x)
       if (is.na(value)) "NULL::INT" else paste0(value, "::INT")
     }
-    sql_input_expression <- function(row) {
-      input_code <- normalize_input_code(row$input_code[[1]], "input_value")
+    sql_input_expression <- function(
+      row,
+      input_code = normalize_input_code(row$input_code[[1]], "input_value")
+    ) {
       if (
         identical(
           text_default(row$input_source[[1]], "sample_result"),
@@ -4038,6 +4046,204 @@ addGuidelines <- function(id, language) {
       },
       ignoreInit = TRUE
     )
+
+    observeEvent(input$paste_lookup_table, {
+      choices <- declared_sql_input_choices()
+      if (!length(choices)) {
+        showNotification("Add the Rule inputs for the lookup first.", type = "warning")
+        return()
+      }
+      units <- selected_parameter_unit_status()
+      showModal(modalDialog(
+        title = "Paste lookup table",
+        size = "l",
+        selectInput(
+          ns("lookup_layout"),
+          "Table layout",
+          choices = c(
+            "One-input bands" = "bands",
+            "Two-input grid" = "grid",
+            "One row per input combination" = "rows"
+          ),
+          selected = if (length(choices) == 1L) {
+            "bands"
+          } else if (length(choices) == 2L) {
+            "grid"
+          } else {
+            "rows"
+          }
+        ),
+        uiOutput(ns("lookup_layout_help")),
+        fileInput(
+          ns("lookup_csv"), "Drop a CSV on the file control or browse",
+          accept = ".csv", width = "100%"
+        ),
+        textAreaInput(ns("lookup_paste"), "Tab-separated table", rows = 5, width = "100%"),
+        uiOutput(ns("lookup_axes")),
+        textInput(ns("lookup_factor"), "Threshold multiplier", value = "1"),
+        tags$p(
+          class = "text-muted",
+          if (isTRUE(units$has_unit)) {
+            paste0("Converts the pasted thresholds to ", units$unit_name, ". ")
+          },
+          "Use 1 when the table already uses the guideline result units."
+        ),
+        tags$div(
+          style = "max-height: 12rem; overflow: auto;",
+          tableOutput(ns("lookup_preview"))
+        ),
+        footer = tagList(
+          tags$a(
+            "Lookup table help",
+            href = "html/guideline_lookup_help.html",
+            target = "_blank",
+            rel = "noopener",
+            class = "btn btn-link"
+          ),
+          modalButton("Cancel"),
+          actionButton(
+            ns("generate_lookup_sql"),
+            "Generate SQL",
+            class = "btn-primary"
+          )
+        )
+      ))
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$lookup_csv, {
+      upload <- input$lookup_csv
+      pasted <- tryCatch({
+        if (nrow(upload) != 1L || !grepl("\\.csv$", upload$name, ignore.case = TRUE)) {
+          stop("Upload one .csv file.", call. = FALSE)
+        }
+        read_guideline_lookup_csv(upload$datapath)
+      }, error = function(e) {
+        showNotification(conditionMessage(e), type = "error", duration = 10)
+        NULL
+      })
+      if (!is.null(pasted)) {
+        updateTextAreaInput(session, "lookup_paste", value = pasted)
+      }
+    }, ignoreInit = TRUE)
+
+    output$lookup_layout_help <- renderUI({
+      tags$p(class = "text-muted", switch(
+        req(input$lookup_layout),
+        bands = "Paste a header row, then one lookup key and one threshold per row.",
+        grid = "Paste column keys across the top and row keys down the first column. The top-left cell can be blank.",
+        rows = "Paste a header followed by one column per Rule input and a final threshold column."
+      ))
+    })
+
+    output$lookup_axes <- renderUI({
+      choices <- declared_sql_input_choices()
+      count <- switch(req(input$lookup_layout),
+                      bands = 1L, grid = 2L, rows = length(choices))
+      validate(need(
+        length(choices) == count && count > 0L,
+        paste("This layout needs exactly", count, "declared Rule inputs.")
+      ))
+      tagList(
+        tags$p(
+          class = "text-muted",
+          "Use the Rule input units for axis keys, bounds, and defaults. ",
+          "Ranges use explicit ends such as [25,50) or >=50. ",
+          "Lower breakpoints use the first number in labels such as 25\u201349 and extend to the next key. ",
+          "Set a maximum to end the last band."
+        ),
+        lapply(seq_len(count), function(i) {
+          axis_label <- if (input$lookup_layout == "grid") {
+            c("Grid rows", "Grid columns")[i]
+          } else {
+            paste("Input column", i)
+          }
+          tags$fieldset(
+            tags$legend(class = "fs-6 mb-2", axis_label),
+            fluidRow(
+              column(6, selectInput(
+                ns(paste0("lookup_input_", i)), "Rule input", choices,
+                selected = as.character(i)
+              )),
+              column(6, selectInput(
+                ns(paste0("lookup_method_", i)), "Lookup method",
+                choices = c(
+                  "Explicit ranges" = "range",
+                  "Lower breakpoints" = "floor",
+                  "Exact keys" = "exact",
+                  "Lower threshold of adjacent keys" = "adjacent_min"
+                ),
+                selected = if (input$lookup_layout == "bands") "range" else "exact"
+              ))
+            ),
+            fluidRow(
+              column(4, textInput(ns(paste0("lookup_min_", i)), "Minimum (optional)")),
+              column(4, textInput(ns(paste0("lookup_max_", i)), "Maximum (optional)")),
+              column(4, textInput(ns(paste0("lookup_default_", i)), "Default (optional)"))
+            )
+          )
+        })
+      )
+    })
+
+    pasted_lookup <- reactive({
+      req(nzchar(text_value(input$lookup_paste)), input$lookup_layout)
+      tryCatch(
+        parse_guideline_lookup(input$lookup_paste, input$lookup_layout),
+        error = function(e) e
+      )
+    })
+
+    output$lookup_preview <- renderTable({
+      pasted <- pasted_lookup()
+      validate(need(!inherits(pasted, "error"), if (inherits(pasted, "error")) {
+        conditionMessage(pasted)
+      }))
+      preview <- as.data.frame(pasted$table, stringsAsFactors = FALSE)
+      names(preview) <- pasted$header
+      preview
+    }, bordered = TRUE, spacing = "xs", sanitize.text.function = htmltools::htmlEscape)
+
+    observeEvent(input$generate_lookup_sql, {
+      sql <- tryCatch({
+        pasted <- pasted_lookup()
+        if (inherits(pasted, "error")) {
+          stop(pasted)
+        }
+        declared <- normalize_declared_rule_inputs(collect_rule_input_rows())
+        count <- ncol(pasted$cells) - 1L
+        rows <- vapply(seq_len(count), function(i) {
+          integer_or_na(input[[paste0("lookup_input_", i)]])
+        }, integer(1))
+        if (!identical(sort(rows, na.last = TRUE), seq_len(nrow(declared)))) {
+          stop("Map each axis to a different Rule input and use all declared inputs.", call. = FALSE)
+        }
+        axes <- lapply(seq_len(count), function(i) {
+          list(
+            method = text_value(input[[paste0("lookup_method_", i)]]),
+            minimum = text_value(input[[paste0("lookup_min_", i)]]),
+            maximum = text_value(input[[paste0("lookup_max_", i)]]),
+            default = text_value(input[[paste0("lookup_default_", i)]])
+          )
+        })
+        expressions <- vapply(seq_len(count), function(i) {
+          sql_input_expression(declared[rows[i], , drop = FALSE], paste0("axis_", i))
+        }, character(1))
+        sql <- guideline_lookup_sql(pasted$cells, axes, expressions, input$lookup_factor)
+        YGwater:::validate_guideline_sql_scalar(sql)
+        validate_sql_scalar_inputs(sql, declared)
+        sql
+      }, shiny.silent.error = function(e) {
+        stop(e)
+      }, error = function(e) {
+        showNotification(conditionMessage(e), type = "error", duration = 10)
+        NULL
+      })
+      if (!is.null(sql)) {
+        update_formula_sql(sql)
+        removeModal()
+      }
+    }, ignoreInit = TRUE)
+
     observeEvent(
       input$open_guideline_sql_help,
       {
@@ -5024,8 +5230,9 @@ FROM vals",
         narrative_values = narrative_values
       )
     }
+    save_worker <- YGwater:::mirai_worker_environment("numeric_parameter_text")
     save_guideline_task <- ExtendedTask$new(function(req) {
-      promises::future_promise(seed = TRUE, expr = {
+      mirai::mirai({
         con <- NULL
         tryCatch(
           {
@@ -5649,7 +5856,11 @@ FROM vals",
             list(ok = FALSE, error = conditionMessage(e))
           }
         )
-      })
+      },
+        req = req,
+        numeric_parameter_text = save_worker$numeric_parameter_text,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bslib::bind_task_button("save_guideline")
 
@@ -5789,7 +6000,7 @@ FROM vals",
       )
     })
     load_existing_samples_task <- ExtendedTask$new(function(req) {
-      promises::future_promise(seed = TRUE, expr = {
+      mirai::mirai({
         tryCatch(
           {
             con <- DBI::dbConnect(
@@ -5890,10 +6101,10 @@ FROM vals",
             list(ok = FALSE, error = conditionMessage(e))
           }
         )
-      })
+      }, req = req, .compute = "YGwater_aqualink")
     })
     run_guideline_test_task <- ExtendedTask$new(function(req) {
-      promises::future_promise(seed = TRUE, expr = {
+      mirai::mirai({
         tryCatch(
           {
             con <- DBI::dbConnect(
@@ -5946,7 +6157,7 @@ FROM vals",
                 con,
                 "SELECT result_value_type_id
                  FROM discrete.result_value_types
-                 WHERE lower(result_value_type_id) = 'actual'
+                 WHERE lower(result_value_type) = 'actual'
                  ORDER BY result_value_type_id
                  LIMIT 1"
               )
@@ -6403,15 +6614,9 @@ FROM vals",
             )
           }
         )
-      })
+      }, req = req, .compute = "YGwater_aqualink")
     }) |>
       bslib::bind_task_button("run_guideline_test")
-    open_test_guideline_task <- ExtendedTask$new(function(req) {
-      promises::future_promise(seed = TRUE, expr = {
-        req
-      })
-    }) |>
-      bslib::bind_task_button("test_guideline")
     observeEvent(input$test_guideline, {
       guideline_id <- selected_guideline_id()
       if (is.na(guideline_id)) {
@@ -6434,19 +6639,6 @@ FROM vals",
         ,
         drop = FALSE
       ]
-      open_test_guideline_task$invoke(list(
-        guideline_id = guideline_id,
-        guideline_row = g,
-        primary_inputs = primary_inputs
-      ))
-    })
-    observeEvent(open_test_guideline_task$result(), {
-      modal_req <- open_test_guideline_task$result()
-      if (is.null(modal_req)) {
-        return()
-      }
-      g <- modal_req$guideline_row
-      primary_inputs <- modal_req$primary_inputs
       existing_sample_choices_state(NULL)
       showModal(modalDialog(
         title = "Test saved guideline",
@@ -6480,7 +6672,8 @@ FROM vals",
                   g$matrix_state_id[[1]],
                   "value against which to test the guideline"
                 ),
-                value = 0
+                value = 0,
+                step = "any"
               )
             )
           ),

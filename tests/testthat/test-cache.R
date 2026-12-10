@@ -220,11 +220,94 @@ test_that("scoped invalidation preserves exact-key defaults and similar cache na
   expect_false(exists("app_cache", envir = child, inherits = FALSE))
 })
 
+test_that("map cache checks its snapshot and discards its popups on refresh", {
+  module <- new.env(parent = asNamespace("YGwater"))
+  sys.source(system.file("apps/aqualink/modules/cache_functions.R", package = "YGwater"), module)
+  signature <- "original"
+  checks <- 0L
+  loads <- 0L
+  module$map_location_cache_signature <- function(con) {
+    checks <<- checks + 1L
+    signature
+  }
+  module$dbGetQueryDT <- function(...) data.table::data.table()
+  local_mocked_bindings(
+    dbGetInfo = function(...) list(host = "dev", port = 5432L,
+                                   dbname = "aquacache", user = "public_reader"),
+    dbWithTransaction = function(conn, code) {
+      loads <<- loads + 1L
+      force(code)
+    },
+    dbExecute = function(...) 0L,
+    .package = "DBI"
+  )
+
+  env <- new.env(parent = emptyenv())
+  first <- module$map_location_module_data(NULL, env)
+  get_cached("popup", function() "original dates", env = first$popup_cache)
+  key <- ls(env$app_cache)[[1L]]
+  env$app_cache[[key]]$timestamp <- Sys.time() - 6 * 24 * 60 * 60
+  expect_identical(module$map_location_module_data(NULL, env), first)
+  expect_identical(checks, 2L)
+  expect_identical(loads, 1L)
+
+  signature <- "changed"
+  second <- module$map_location_module_data(NULL, env)
+  expect_identical(second$cache_signature, "changed")
+  expect_false(identical(second$popup_cache, first$popup_cache))
+  expect_false(exists("app_cache", envir = second$popup_cache, inherits = FALSE))
+  expect_identical(loads, 2L)
+
+  env$app_cache[[key]]$timestamp <- Sys.time() - 8 * 24 * 60 * 60
+  third <- module$map_location_module_data(NULL, env)
+  expect_false(identical(third$popup_cache, second$popup_cache))
+  expect_identical(checks, 5L)
+  expect_identical(loads, 3L)
+})
+
+test_that("the well registry checks and expires its cached snapshot", {
+  module <- new.env(parent = asNamespace("YGwater"))
+  sys.source(system.file("apps/aqualink/modules/cache_functions.R", package = "YGwater"), module)
+  signature <- "original"
+  loads <- 0L
+  module$wwr_cache_signature <- function(con) signature
+  module$dbGetQueryDT <- function(...) {
+    data.table::data.table(
+      borehole_id = 1L, well_id = NA_integer_, completion_date = as.Date("2024-01-01")
+    )
+  }
+  local_mocked_bindings(
+    dbGetInfo = function(...) list(host = "dev", port = 5432L,
+                                   dbname = "aquacache", user = "public_reader"),
+    dbWithTransaction = function(conn, code) {
+      loads <<- loads + 1L
+      force(code)
+    },
+    dbExecute = function(...) 0L,
+    .package = "DBI"
+  )
+  env <- new.env(parent = emptyenv())
+  first <- module$wwr_module_data(NULL, env)
+  key <- ls(env$app_cache)[[1L]]
+  env$app_cache[[key]]$timestamp <- Sys.time() - 6 * 24 * 60 * 60
+  expect_identical(module$wwr_module_data(NULL, env), first)
+  expect_identical(loads, 1L)
+
+  signature <- "changed"
+  expect_identical(module$wwr_module_data(NULL, env)$cache_signature, "changed")
+  expect_identical(loads, 2L)
+  env$app_cache[[key]]$timestamp <- Sys.time() - 8 * 24 * 60 * 60
+  module$wwr_module_data(NULL, env)
+  expect_identical(loads, 3L)
+})
+
 test_that("every database module cache uses connection identity on hits and validity checks", {
   module <- new.env(parent = asNamespace("YGwater"))
   sys.source(system.file("apps/aqualink/modules/cache_functions.R", package = "YGwater"), module)
   module$cont_data_cache_signature <- function(con) "stable"
   module$disc_plot_cache_signature <- function(con) "stable"
+  module$map_location_cache_signature <- function(con) "stable"
+  module$wwr_cache_signature <- function(con) "stable"
   local_mocked_bindings(
     dbGetInfo = function(dbObj, ...) dbObj,
     dbGetQuery = function(...) stop("An existing scoped cache should be reused"),

@@ -42,8 +42,6 @@ snowBulletinMod <- function(id, language) {
       },
       basins = "all",
       language = "English",
-      precip_period = "last 40 years",
-      cddf_period = "last 40 years",
       scale = 1
     )
 
@@ -146,40 +144,6 @@ snowBulletinMod <- function(id, language) {
           multiple = FALSE,
           width = "100%"
         ),
-        # Selector for precipitation period
-        selectizeInput(
-          ns("precip_period"),
-          label = tr("gen_snowBul_precip_period", language$language),
-          choices = stats::setNames(
-            c("last 40 years", "all years", "1981-2010", "1991-2020"),
-            c(
-              tr("gen_snowBul_period1", language$language),
-              tr("all_yrs_record", language$language),
-              tr("stats_period_1981_2010", language$language),
-              tr("stats_period_1991_2020", language$language)
-            )
-          ),
-          selected = selections$precip_period,
-          multiple = FALSE,
-          width = "100%"
-        ),
-        # Selector for CDDF period
-        selectizeInput(
-          ns("cddf_period"),
-          label = tr("gen_snowBul_cddf_period", language$language),
-          choices = stats::setNames(
-            c("last 40 years", "all years", "1981-2010", "1991-2020"),
-            c(
-              tr("gen_snowBul_period1", language$language),
-              tr("all_yrs_record", language$language),
-              tr("stats_period_1981_2010", language$language),
-              tr("stats_period_1991_2020", language$language)
-            )
-          ),
-          selected = selections$cddf_period,
-          multiple = FALSE,
-          width = "100%"
-        ),
         # Plot scale
         numericInput(
           ns("scale"),
@@ -221,13 +185,9 @@ snowBulletinMod <- function(id, language) {
         selections$stats <- as.logical(input$stats)
         if (!selections$stats) {
           shinyjs::show("language")
-          shinyjs::show("precip_period")
-          shinyjs::show("cddf_period")
           shinyjs::show("scale")
         } else {
           shinyjs::hide("language")
-          shinyjs::hide("precip_period")
-          shinyjs::hide("cddf_period")
           shinyjs::hide("scale")
         }
       },
@@ -258,20 +218,6 @@ snowBulletinMod <- function(id, language) {
       input$language,
       {
         selections$language <- input$language
-      },
-      ignoreInit = TRUE
-    )
-    observeEvent(
-      input$precip_period,
-      {
-        selections$precip_period <- input$precip_period
-      },
-      ignoreInit = TRUE
-    )
-    observeEvent(
-      input$cddf_period,
-      {
-        selections$cddf_period <- input$cddf_period
       },
       ignoreInit = TRUE
     )
@@ -387,30 +333,6 @@ snowBulletinMod <- function(id, language) {
         }
 
         if (
-          is.null(selections$precip_period) ||
-            length(selections$precip_period) == 0 ||
-            anyNA(selections$precip_period) ||
-            !nzchar(selections$precip_period[[1]])
-        ) {
-          issues <- c(
-            issues,
-            tr("snow_bulletin_precip_period_required", language$language)
-          )
-        }
-
-        if (
-          is.null(selections$cddf_period) ||
-            length(selections$cddf_period) == 0 ||
-            anyNA(selections$cddf_period) ||
-            !nzchar(selections$cddf_period[[1]])
-        ) {
-          issues <- c(
-            issues,
-            tr("snow_bulletin_cddf_period_required", language$language)
-          )
-        }
-
-        if (
           is.null(selections$scale) ||
             length(selections$scale) != 1 ||
             is.na(selections$scale) ||
@@ -442,34 +364,15 @@ snowBulletinMod <- function(id, language) {
       invisible(NULL)
     }
 
-    pick_generated_file <- function(files, pattern = NULL, lang) {
-      files <- files[file.exists(files)]
-      if (!length(files)) {
-        stop(tr("report_error_no_files", lang), call. = FALSE)
-      }
-
-      if (!is.null(pattern)) {
-        matched <- files[grepl(pattern, basename(files), ignore.case = TRUE)]
-        if (length(matched) == 1) {
-          return(matched[[1]])
-        }
-        if (length(matched) > 1) {
-          stop(tr("report_error_multiple_files", lang), call. = FALSE)
-        }
-      }
-
-      if (length(files) != 1) {
-        stop(tr("report_error_single_file_expected", lang), call. = FALSE)
-      }
-
-      files[[1]]
-    }
-
+    session$onSessionEnded(function() {
+      cleanup_download_bundle(isolate(download_bundle()))
+    })
     report_task <- ExtendedTask$new(function(req, config) {
-      promises::future_promise({
+      work_dir <- tempfile("snowBulletinOutput_")
+      job <- mirai::mirai({
         tryCatch(
           {
-            con <- AquaConnect(
+            con <- YGwater::AquaConnect(
               name = config$dbName,
               host = config$dbHost,
               port = config$dbPort,
@@ -479,12 +382,11 @@ snowBulletinMod <- function(id, language) {
             )
             on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            work_dir <- tempfile("snowBulletinOutput_")
-            dir.create(work_dir, recursive = TRUE)
+            dir.create(work_dir)
 
             suppressWarnings({
               if (isTRUE(req$stats)) {
-                snowBulletinStats(
+                YGwater::snowBulletinStats(
                   year = req$year,
                   month = req$month,
                   basins = req$basins,
@@ -498,7 +400,7 @@ snowBulletinMod <- function(id, language) {
                 files <- list.files(work_dir, full.names = FALSE)
                 if (!length(files)) {
                   stop(
-                    tr("report_error_no_files", req$ui_language),
+                    YGwater:::tr("report_error_no_files", req$ui_language),
                     call. = FALSE
                   )
                 }
@@ -515,34 +417,30 @@ snowBulletinMod <- function(id, language) {
                 return(list(
                   path = zip_path,
                   filename = sprintf(
-                    tr("snow_bulletin_stats_filename", req$ui_language),
+                    YGwater:::tr("snow_bulletin_stats_filename", req$ui_language),
                     Sys.Date()
                   )
                 ))
               }
 
-              snowBulletin(
+              report_path <- YGwater::snowBulletin(
                 year = req$year,
                 month = req$month,
                 basins = req$basins,
                 scale = req$scale,
                 save_path = work_dir,
                 con = con,
-                precip_period = req$precip_period,
-                cddf_period = req$cddf_period,
                 language = req$report_language
               )
 
-              report_path <- pick_generated_file(
-                list.files(work_dir, full.names = TRUE),
-                pattern = "\\.docx$",
-                lang = req$ui_language
-              )
+              if (length(report_path) != 1L || !file.exists(report_path)) {
+                stop(YGwater:::tr("report_error_no_files", req$ui_language))
+              }
 
               list(
                 path = report_path,
                 filename = sprintf(
-                  tr("snow_bulletin_filename", req$ui_language),
+                  YGwater:::tr("snow_bulletin_filename", req$ui_language),
                   Sys.Date()
                 )
               )
@@ -552,7 +450,22 @@ snowBulletinMod <- function(id, language) {
             e$message
           }
         )
-      })
+      }, req = req, config = config, work_dir = work_dir,
+        .compute = "YGwater_aqualink"
+      )
+      promises::then(
+        job,
+        onFulfilled = function(result) {
+          if (is.character(result) || session$isClosed()) {
+            unlink(work_dir, recursive = TRUE)
+          }
+          result
+        },
+        onRejected = function(error) {
+          unlink(work_dir, recursive = TRUE)
+          conditionMessage(error)
+        }
+      )
     }) |>
       bind_task_button("go")
 
@@ -572,8 +485,6 @@ snowBulletinMod <- function(id, language) {
             selections$basins
           },
           scale = selections$scale,
-          precip_period = selections$precip_period,
-          cddf_period = selections$cddf_period,
           report_language = tolower(selections$language),
           ui_language = language$language
         ),

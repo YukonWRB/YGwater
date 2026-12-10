@@ -84,6 +84,17 @@ test_that("both mapping editors suggest conversions and preserve saved overrides
       )
       selected_mapping_row <- function() row
       manage_mapping_selected <- function() row
+      editor_token <- reactiveVal("one")
+      mapping_editor_state <- function() {
+        list(row = row, values = as.list(row), token = editor_token())
+      }
+      initialized_mapping_editor <- reactiveVal(NULL)
+      mapping_suggestions <- function() NULL
+      chemistry_updates <- reactiveVal(list())
+      update_mapping_chemistry <- function(..., initial_values = NULL) {
+        chemistry_updates(c(chemistry_updates(), list(initial_values)))
+      }
+      chemistry_catalogues <- reporting_bases <- NULL
       mapping_unit_conversions <- mapping_conversion_fixture()
       params <- function() {
         data.frame(
@@ -124,7 +135,12 @@ test_that("both mapping editors suggest conversions and preserve saved overrides
         mapping_matrix_state = "1"
       )
       prefix <- if (manager) "manage_" else "mapping_"
-      expect_equal(updates()[[paste0(prefix, "conversion")]], 42)
+      if (manager) {
+        expect_equal(updates()$manage_conversion, 42)
+      } else {
+        expect_length(updates(), 0L)
+        expect_identical(chemistry_updates()[[1L]]$parameter_id, 1L)
+      }
       session$setInputs(parameter = 2L, mapping_parameter = "2")
       expect_equal(updates()[[paste0(prefix, "conversion")]], 0.001)
       expect_equal(updates()[[paste0(prefix, "result_offset")]], 0)
@@ -135,6 +151,17 @@ test_that("both mapping editors suggest conversions and preserve saved overrides
       expect_identical(updates(), before)
       session$setInputs(parameter = 1L, mapping_parameter = "1")
       expect_equal(updates()[[paste0(prefix, "conversion")]], 42)
+      if (!manager) {
+        before <- updates()
+        chemistry_before <- chemistry_updates()
+        editor_token("two")
+        session$setInputs(mapping_parameter = "2")
+        expect_identical(updates(), before)
+        expect_identical(chemistry_updates(), chemistry_before)
+        session$setInputs(mapping_editor_ready = "two")
+        expect_identical(updates(), before)
+        expect_identical(tail(chemistry_updates(), 1L)[[1L]]$parameter_id, 1L)
+      }
     })
   }
   expect_identical(env$importSetup_mapping_unit(list(unit = "mg/L")), "mg/L")

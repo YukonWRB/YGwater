@@ -124,28 +124,36 @@ syncDisc <- function(id, language) {
       del,
       config
     ) {
-      promises::future_promise({
-        con <- AquaConnect(
-          name = config$dbName,
-          host = config$dbHost,
-          port = config$dbPort,
-          username = config$dbUser,
-          password = config$dbPass,
-          silent = TRUE
-        )
-        if (!is.null(con)) {
-          on.exit(DBI::dbDisconnect(con))
-        }
-        AquaCache::synchronize_discrete(
-          con = con,
-          sample_series_id = ss_ids,
-          start_datetime = start_dt,
-          active = active,
-          delete = del,
-          snowCon = NULL, # Assumes the snow DB is on the same server as AquaCache
-          EQCon = NULL
-        )
-      })
+      mirai::mirai(
+        {
+          con <- YGwater::AquaConnect(
+            name = config$dbName,
+            host = config$dbHost,
+            port = config$dbPort,
+            username = config$dbUser,
+            password = config$dbPass,
+            silent = TRUE
+          )
+          if (!is.null(con)) {
+            on.exit(DBI::dbDisconnect(con))
+          }
+          AquaCache::synchronize_discrete(
+            con = con,
+            sample_series_id = ss_ids,
+            start_datetime = start_dt,
+            active = active,
+            delete = del,
+            snowCon = NULL, # Assumes the snow DB is on the same server as AquaCache
+            EQCon = NULL
+          )
+        },
+        ss_ids = ss_ids,
+        start_dt = start_dt,
+        active = active,
+        del = del,
+        config = config,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bind_task_button("run")
 

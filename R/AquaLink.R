@@ -99,15 +99,11 @@ AquaLink <- function(
   }
   workers <- as.integer(workers)
 
-  if (!rlang::is_installed("AquaCache", version = "2.8.9")) {
-    rlang::check_installed(
-      "remotes",
-      reason = "required to install AquaCache from GitHub"
-    )
+  if (!rlang::is_installed("AquaCache", version = "2.9.4")) {
     rlang::check_installed(
       "AquaCache",
-      version = "2.8.9",
-      reason = "required for Patch 65 chemistry and import mappings in AquaLink",
+      version = "2.9.4",
+      reason = "required for some AquaLink functions",
       action = \(pkg, ...) remotes::install_github("YukonWRB/AquaCache")
     )
   }
@@ -115,23 +111,27 @@ AquaLink <- function(
   if (!public) {
     rlang::check_installed(
       "shinyWidgets",
-      reason = "required to use AquaLink with public = FALSE"
+      reason = "to use AquaLink with public = FALSE"
+    )
+    rlang::check_installed(
+      "shinycssloaders",
+      reason = "to show a 'loading' spinner in the app"
     )
     rlang::check_installed(
       "pdftools",
-      reason = "required to use AquaLink with public = FALSE"
+      reason = "to use AquaLink with public = FALSE"
     )
     rlang::check_installed(
       "tesseract",
-      reason = "required to use Simpler Index in the app"
+      reason = "to use Simpler Index in the app"
     )
     rlang::check_installed(
       "magick",
-      reason = "required to use Simpler Index in the app"
+      reason = "to use Simpler Index in the app"
     )
     rlang::check_installed(
       "readxl",
-      reason = "required to use AquaLink with public = FALSE"
+      reason = "to use AquaLink with public = FALSE"
     )
     rlang::check_installed(
       "foreach",
@@ -284,11 +284,11 @@ AquaLink <- function(
   # Check the necessary DB version number
   patch_query <- "SELECT version FROM information.version_info WHERE item = 'Last patch number'"
   ver <- as.numeric(DBI::dbGetQuery(con, patch_query)$version)
-  if (length(ver) != 1L || is.na(ver) || ver < 74L) {
+  if (length(ver) != 1L || is.na(ver) || ver < 75L) {
     # Disconnect from the database
     DBI::dbDisconnect(con)
     stop(
-      "AquaLink requires AquaCache Patch 74 or later. Current patch is ",
+      "AquaLink requires AquaCache Patch 75 or later. Current patch is ",
       ver,
       ". DB updates are done by updating the AquaCache R package and creating a new connection as admin or postgres user. Refer to the AquaCache::AquaConnect documentation for more details."
     )
@@ -317,7 +317,7 @@ AquaLink <- function(
           )
           test_exists <- length(test_patch) == 1L &&
             !is.na(test_patch) &&
-            test_patch >= 74L
+            test_patch >= 75L
         },
         error = function(e) {
           test_exists <<- FALSE
@@ -326,10 +326,10 @@ AquaLink <- function(
     }
   }
 
-  # Disconnect from the database
+  # Disconnect from the database - connections are made per session in the app
   DBI::dbDisconnect(con)
 
-  # Load the global variables, library calls, and possibly in future a connection to the DB.
+  # Load the global variables, library calls, and possibly in future a connection to the DB if moving to pooling.
   source(system.file("apps/aqualink/YGwater_globals.R", package = "YGwater"))
   YGwater_globals(
     dbName = dbName,

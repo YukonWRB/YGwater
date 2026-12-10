@@ -267,8 +267,8 @@ titleCase <- function(text, language = "en") {
     return(result)
   }
 
-  # Use vapply to apply processText to each element of text, ensuring character output
-  result <- vapply(text, processText, character(1))
-
-  return(unname(result))
+  # Plot metadata often repeats the same labels across thousands of rows.
+  labels <- unique(text)
+  formatted <- vapply(labels, processText, character(1), USE.NAMES = FALSE)
+  formatted[match(text, labels)]
 }

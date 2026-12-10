@@ -152,6 +152,7 @@ manageNewsContent <- function(id, language) {
          has_table_privilege(current_user, 'application.text', 'UPDATE') AS text_update,
          has_table_privilege(current_user, 'application.text', 'DELETE') AS text_delete,
          has_table_privilege(current_user, 'application.images', 'INSERT') AS image_insert,
+         has_table_privilege(current_user, 'application.images', 'DELETE') AS image_delete,
          has_table_privilege(current_user, 'application.page_content', 'INSERT') AS page_insert,
          has_table_privilege(current_user, 'application.page_content', 'DELETE') AS page_delete,
          has_table_privilege(current_user, 'application.page_content', 'UPDATE') AS page_update"
@@ -165,6 +166,10 @@ manageNewsContent <- function(id, language) {
     can_update_page_content <- isTRUE(privileges$page_update[1])
     if (!isTRUE(privileges$image_insert[1])) {
       shinyjs::disable("save_image")
+    }
+    can_delete_image <- isTRUE(privileges$image_delete[1])
+    if (!can_delete_image) {
+      shinyjs::disable("delete_image")
     }
     if (
       !isTRUE(privileges$page_insert[1]) || !isTRUE(privileges$page_delete[1])
@@ -580,19 +585,92 @@ manageNewsContent <- function(id, language) {
     })
 
     observeEvent(input$delete_image, {
-      req(input$image_table_rows_selected)
-      ids <- image_df()$id[input$image_table_rows_selected]
-      for (id in ids) {
-        DBI::dbExecute(
-          session$userData$AquaCache,
-          "DELETE FROM application.images WHERE id = $1",
-          params = list(id)
+      rows <- input$image_table_rows_selected
+      current_ids <- image_df()$id
+      req(
+        can_delete_image,
+        length(rows) > 0L,
+        all(rows %in% seq_along(current_ids))
+      )
+      params <- as.list(unique(current_ids[rows]))
+      placeholders <- paste0("$", seq_along(params), collapse = ", ")
+      con <- session$userData$AquaCache
+
+      image_pages <- function() {
+        DBI::dbGetQuery(
+          con,
+          sprintf(
+            "SELECT DISTINCT content_id, page FROM application.page_content
+             WHERE content_type = 'image' AND content_id IN (%s)
+             ORDER BY content_id, page",
+            placeholders
+          ),
+          params = params
         )
       }
-      load_images()
-      if (input$content_type == "image") {
-        updateSelectInput(session, "content_id", choices = image_ids_val())
+
+      result <- tryCatch(
+        DBI::dbWithTransaction(con, {
+          pages <- image_pages()
+          deleted <- if (nrow(pages)) {
+            0L
+          } else {
+            # Check deferred page references before committing the batch.
+            DBI::dbExecute(con, "SET CONSTRAINTS ALL IMMEDIATE")
+            statement <- DBI::dbSendStatement(
+              con,
+              sprintf("DELETE FROM application.images WHERE id IN (%s)", placeholders)
+            )
+            tryCatch(
+              {
+                DBI::dbBind(statement, params)
+                DBI::dbGetRowsAffected(statement)
+              },
+              finally = DBI::dbClearResult(statement)
+            )
+          }
+          list(pages = pages, deleted = deleted)
+        }),
+        error = function(e) {
+          # A saved layout may add an image reference after the initial check.
+          if (grepl("page_content_image_fkey", conditionMessage(e), fixed = TRUE)) {
+            pages <- tryCatch(image_pages(), error = function(e) NULL)
+            if (NROW(pages)) {
+              return(list(pages = pages, deleted = 0L))
+            }
+          }
+          showNotification("Image deletion failed. Please try again.", type = "error")
+          NULL
+        }
+      )
+      if (is.null(result)) {
+        return()
       }
+      if (nrow(result$pages)) {
+        page_labels <- sprintf("%s (page %s)", result$pages$content_id, result$pages$page)
+        showModal(modalDialog(
+          title = "Selected images are in use",
+          tags$p("Remove or replace these images in Page Content and save each layout before deleting the selection."),
+          tags$ul(lapply(page_labels, tags$li)),
+          footer = modalButton("Close"),
+          easyClose = TRUE
+        ))
+        return()
+      }
+
+      load_images()
+      DT::selectRows(DT::dataTableProxy("image_table", session = session), NULL)
+      showNotification(
+        if (result$deleted == 0L) {
+          "The selected images were already removed."
+        } else {
+          sprintf(
+            ngettext(result$deleted, "%d image deleted.", "%d images deleted."),
+            result$deleted
+          )
+        },
+        type = "message"
+      )
     })
 
     load_page <- function(page) {

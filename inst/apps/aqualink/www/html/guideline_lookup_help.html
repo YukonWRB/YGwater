@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guideline Lookup Table Builder</title>
+  <style>
+    body { margin: 1.5rem auto; padding: 0 1rem; max-width: 850px; font: 16px/1.55 system-ui, sans-serif; color: #202124; }
+    pre { padding: .8rem 1rem; overflow: auto; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; }
+    th, td { text-align: left; vertical-align: top; padding: .45rem .7rem; border: 1px solid #d0d7de; }
+    th { background: #f6f8fa; }
+    table { border-collapse: collapse; width: 100%; }
+  </style>
+</head>
+<body>
+  <h1>Guideline Lookup Table Builder</h1>
+  <ol>
+    <li>Choose <strong>Advanced SQL scalar</strong> and add the sample chemistry under <strong>Rule inputs</strong>.</li>
+    <li>Open <strong>Paste lookup table</strong>. Paste tab-separated spreadsheet cells, or drop a CSV on the file control. You can also use <strong>Browse</strong>. CSV cells appear in the editable text box.</li>
+    <li>Choose the layout and map each axis to a different Rule input. Use the units of that input for keys, bounds, and defaults.</li>
+    <li>Set the threshold multiplier to convert the published values to the displayed guideline units. Use <code>1</code> for matching units or <code>0.001</code> for µg/L to mg/L.</li>
+    <li>Review the preview and select <strong>Generate SQL</strong>. Save the guideline, then use <strong>Test saved guideline</strong> to check a known cell, a boundary, and an out-of-domain case.</li>
+  </ol>
+
+  <h2>Table layouts</h2>
+  <h3>One-input bands</h3>
+  <p>Use one key column and one threshold column. The first row is a header. This CSV example uses chloride in mg/L and limits for nitrite in mg/L as N.</p>
+  <pre>Chloride,Nitrite
+&lt;2,0.06
+"[2,4)",0.12</pre>
+  <p>This is an excerpt from <a href="https://www2.gov.bc.ca/assets/gov/environment/air-land-water/water/waterquality/water-quality-guidelines/approved-wqgs/wqg_summary_aquaticlife_wildlife_agri.pdf#page=22">B.C. Table 29B</a>. Use <strong>Explicit ranges</strong>. In a CSV, quote a range that contains a comma.</p>
+
+  <h3>Two-input grid</h3>
+  <p>Put the column keys across the first row and the row keys down the first column. This excerpt illustrates the layout of CCME manganese Table 5.</p>
+  <pre>Hardness,7.2,7.5
+25–49,380,350
+50–74,490,430</pre>
+  <p>Use the full published grid for a saved guideline. For hardness, choose <strong>Lower breakpoints</strong>, maximum <code>670</code>, and default <code>50</code>. For pH, choose <strong>Lower threshold of adjacent keys</strong> and default <code>7.5</code>. With manganese stored in mg/L, enter <code>0.001</code> as the multiplier. A sample at hardness 50 mg/L as CaCO₃ and pH 7.24 should return 0.430 mg/L. See <a href="https://ccme.ca/en/res/manganese-en-canadian-water-quality-guidelines-for-the-protection-of-aquatic-life.pdf#page=8">CCME Table 5</a>.</p>
+
+  <h3>One row per input combination</h3>
+  <p>Use one column per Rule input followed by the threshold. This layout can represent tables published as separate grids for each value of a third input, as in B.C. marine ammonia. At exact keys the threshold comes from the matching row.</p>
+  <pre>Salinity,pH,Temperature,Threshold
+10,8.0,15,1.4
+20,8.0,15,1.5</pre>
+  <p>The sample lookup provides a threshold for the supplied chemistry. For chronic marine ammonia, a complete assessment also needs the averaging procedure in <a href="https://www2.gov.bc.ca/assets/gov/environment/air-land-water/water/waterquality/water-quality-guidelines/approved-wqgs/wqg_summary_aquaticlife_wildlife_agri.pdf#page=30">B.C. Table 29E</a>.</p>
+
+  <h2>Lookup methods</h2>
+  <table>
+    <thead><tr><th scope="col">Method</th><th scope="col">How a key matches</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Explicit ranges</th><td>Use brackets for inclusive bounds and parentheses for exclusive bounds. <code>[25,50)</code> includes 25. Inequalities such as <code>&gt;=50</code> can define an open-ended band.</td></tr>
+      <tr><th scope="row">Lower breakpoints</th><td>Each band starts at the greatest key at or below the input. A label like <code>25–49</code> starts the band at 25. Set a maximum if the last band has an upper limit.</td></tr>
+      <tr><th scope="row">Exact keys</th><td>The input must equal a published key.</td></tr>
+      <tr><th scope="row">Lower threshold of adjacent keys</th><td>At a published key, use its value. Between keys, use the smaller threshold from the adjacent cells. This method requires a complete grid.</td></tr>
+    </tbody>
+  </table>
+  <p>A default applies when the sample accessor returns NULL, including when several results match the same input. Leave this blank unless using a default is appropriate. An unmatched key or an input outside the specified domain returns no numerical threshold.</p>
+  <p>Generated SQL is stored with the guideline. Keep the source table if you expect to generate it again. See the <a href="guidelines_help.html">SQL rule help</a> for the editor and tester.</p>
+</body>
+</html>

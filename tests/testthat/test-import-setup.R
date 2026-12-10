@@ -81,6 +81,88 @@ test_that("the mapping manager permits repeated names in distinct projects", {
   expect_error(state$save_manager_mapping("location"), "already exists")
 })
 
+test_that("the mapping manager can assign or clear a method on a saved mapping", {
+  env <- import_setup_environment()
+  state <- new.env(parent = env)
+  state$can_manage_mappings <- TRUE
+  state$selected_manage_profile <- function() {
+    data.frame(
+      source_code = "ALS",
+      source_name = "ALS",
+      import_source_id = 1L,
+      import_profile_id = 2L,
+      profile_code = "xlr"
+    )
+  }
+  existing <- data.frame(
+    import_mapping_id = 3L,
+    source_code = "ALS",
+    profile_specific = FALSE,
+    source_match = '{"parameter_code":"CO2","unit":"mg/L"}',
+    protocol_method_id = NA_integer_
+  )
+  state$manage_mapping_selected <- function() existing
+  state$sources <- function() data.frame(source_code = "ALS", active = TRUE)
+  state$manager_text <- function(value, default) value[[1L]]
+  state$default_metadata <- list(
+    result_type_id = 1L,
+    result_value_type_id = 1L,
+    matrix_state_id = 1L
+  )
+  state$chemistry_metadata_values <- function(...) {
+    data.frame(endpoint_ph = NA_real_)
+  }
+  state$con <- NULL
+  state$bump_revision <- state$clear_manager_mapping_selection <- function() {
+    NULL
+  }
+  state$input <- list(
+    manage_mapping_scope = "source",
+    manage_match_style = "json",
+    manage_source_match = existing$source_match,
+    manage_parameter_id = "12",
+    manage_protocol = "19",
+    manage_active = TRUE
+  )
+  saved <- NULL
+  local_mocked_bindings(
+    dbWithTransaction = function(conn, code, ...) force(code),
+    dbGetQuery = function(conn, statement, ...) {
+      if (grepl("SELECT source_name", statement, fixed = TRUE)) {
+        data.frame(source_name = "ALS", active = TRUE)
+      } else {
+        data.frame()
+      }
+    },
+    .package = "DBI"
+  )
+  local_mocked_bindings(
+    getImportParameterMappings = function(...) existing,
+    upsertImportParameterMappings = function(con, mappings, profile_code, ...) {
+      expect_null(profile_code)
+      saved <<- mappings
+    },
+    .package = "AquaCache"
+  )
+  statements <- as.list(body(env$importSetup)[[2]][[3]][[3]])[-1]
+  assignment <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1]], quote(`<-`)) &&
+        identical(x[[2]], quote(save_manager_mapping))
+    },
+    statements
+  )[[1]]
+  eval(assignment, state)
+  state$save_manager_mapping("parameter")
+  expect_identical(saved$protocol_method_id, 19L)
+  expect_identical(saved$parameter_code, "CO2")
+  existing$protocol_method_id <- 19L
+  state$input$manage_protocol <- character()
+  state$save_manager_mapping("parameter")
+  expect_identical(saved$protocol_method_id, NA_integer_)
+})
+
 test_that("source criteria preserve package field names, case and blank units", {
   env <- import_setup_environment()
   eqwin <- env$importSetup_match_values(
@@ -229,10 +311,12 @@ test_that("workbook default selectors preserve blank and existing values", {
     result_value_type_id = 18L,
     result_value_type = "Actual"
   )
-  state$protocol_methods <- data.frame(
-    protocol_method_id = 19L,
-    protocol_name = "EPA method"
-  )
+  state$protocol_methods <- function() {
+    data.frame(
+      protocol_method_id = 19L,
+      protocol_name = "EPA method"
+    )
+  }
   environment(render) <- state
   html <- as.character(render())
   expect_equal(
@@ -283,15 +367,21 @@ test_that("required record metadata is checked before upload", {
   env <- import_setup_environment()
   state <- new.env(parent = env)
   statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
-  assignment <- Filter(
+  assignments <- Filter(
     function(x) {
       is.call(x) &&
         identical(x[[1]], quote(`<-`)) &&
-        identical(x[[2]], quote(validate_upload_rows))
+        as.character(x[[2]])[[1]] %in%
+          c(
+            "validate_upload_samples",
+            "validate_upload_results"
+          )
     },
     statements
-  )[[1]]
-  eval(assignment, state)
+  )
+  for (assignment in assignments) {
+    eval(assignment, state)
+  }
   state$sample_types <- data.frame(
     sample_type_id = 34L,
     sample_type = "Routine",
@@ -299,13 +389,8 @@ test_that("required record metadata is checked before upload", {
     requires_sample_group = FALSE
   )
   state$sample_groups <- function() data.frame(sample_group_id = integer())
-  state$parameter_requirement <- function(...) FALSE
-  state$params <- function() data.frame()
+  state$params <- function() data.frame(parameter_id = 1L)
   state$matrix_states <- data.frame()
-  local_mocked_bindings(
-    validateResultChemistry = function(...) invisible(TRUE),
-    .package = "AquaCache"
-  )
   df <- env$addDiscData_empty_table()
   df[1, ] <- NA
   df$datetime <- as.POSIXct("2026-11-16", tz = "UTC")
@@ -323,29 +408,138 @@ test_that("required record metadata is checked before upload", {
   df$sample_type_id <- 34L
   df$result <- 1
   df$result_flag_action <- "keep"
-  expect_true(state$validate_upload_rows(df))
+  expect_true(state$validate_upload_samples(df, 2L))
+  expect_true(state$validate_upload_results(df, 2L, 3L))
   for (field in c(
     "datetime",
     "media_id",
     "collection_method_id",
     "sample_type_id",
-    "owner",
-    "parameter_id",
-    "result_type_id",
-    "matrix_state_id"
+    "owner"
   )) {
     missing <- df
     missing[[field]] <- NA
     expect_error(
-      state$validate_upload_rows(missing),
-      "Complete the required fields in the preview"
+      state$validate_upload_samples(missing, 2L),
+      "in sample row 2."
     )
     missing[[field]] <- NULL
     expect_error(
-      state$validate_upload_rows(missing),
-      "Complete the required fields in the preview"
+      state$validate_upload_samples(missing, 2L),
+      "in sample row 2."
     )
   }
+  for (field in c("parameter_id", "result_type_id", "matrix_state_id")) {
+    missing <- df
+    missing[[field]] <- NA
+    expect_error(
+      state$validate_upload_results(missing, 2L, 3L),
+      "in sample row 2 (result row 3).",
+      fixed = TRUE
+    )
+    missing[[field]] <- NULL
+    expect_error(
+      state$validate_upload_results(missing, 2L, 3L),
+      "in sample row 2 (result row 3).",
+      fixed = TRUE
+    )
+  }
+})
+
+test_that("upload validation uses preview row numbers and checks samples first", {
+  env <- import_setup_environment()
+  state <- new.env(parent = env)
+  statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
+  assignments <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1]], quote(`<-`)) &&
+        as.character(x[[2]])[[1]] %in%
+          c(
+            "sample_location_rows",
+            "upload_plan",
+            "prepare_upload_request",
+            "validate_upload_samples",
+            "validate_upload_results"
+          )
+    },
+    statements
+  )
+  rows <- env$addDiscData_empty_table()[rep(NA_integer_, 7L), ]
+  rows$source_code <- "LAB"
+  rows$sample_key <- c(
+    "late",
+    "late",
+    "late",
+    "early",
+    "middle",
+    "middle",
+    "middle"
+  )
+  rows$source_sample_id <- rows$sample_key
+  rows$datetime <- as.POSIXct("2026-11-16", tz = "UTC") +
+    c(2, 2, 2, 0, 1, 1, 1)
+  rows$parameter_id <- c(NA_integer_, 1L, 1L, NA_integer_, 1L, 1L, 1L)
+  rows$location_id <- NA_integer_
+  rows$result_flag_action[c(3L, 6L)] <- c("reject_row", "skip_result")
+  rows$sample_type_id <- rows$media_id <- rows$collection_method_id <- rows$owner <- 1L
+  rows$result_type_id <- rows$matrix_state_id <- 1L
+  rows$result <- 42
+  state$data <- shiny::reactiveValues(
+    df = rows,
+    preview_mapping_snapshot = "snapshot"
+  )
+  state$input <- list(entry_mode = "file")
+  state$reactive <- shiny::reactive
+  state$con <- NULL
+  state$addDiscData_mapping_snapshot <- function(...) "snapshot"
+  state$selected_profile <- state$location_project_id <- function() NULL
+  state$sample_types <- data.frame(
+    sample_type_id = 1L,
+    sample_type = "Routine",
+    requires_location = TRUE,
+    requires_sample_group = FALSE
+  )
+  state$sample_groups <- function() data.frame(sample_group_id = integer())
+  state$sample_observer_map <- function() list()
+  state$params <- function() data.frame(parameter_id = 1L)
+  state$matrix_states <- data.frame()
+  for (assignment in assignments) {
+    eval(assignment, state)
+  }
+  prepare <- function() shiny::isolate(state$prepare_upload_request())
+
+  expect_error(
+    prepare(),
+    "A location is required for sample rows 2, 3.",
+    fixed = TRUE
+  )
+
+  rows$location_id[rows$sample_key != "early"] <- 1L
+  state$data$df <- rows
+  expect_error(
+    prepare(),
+    "A result flag blocks upload for sample row 3 (result row 3).",
+    fixed = TRUE
+  )
+
+  rows$result_flag_action[[3]] <- NA_character_
+  rows$matrix_state_id[c(2L, 3L, 7L)] <- NA_integer_
+  state$data$df <- rows
+  expect_error(
+    prepare(),
+    "Missing matrix state in sample row 2 (result row 3) and sample row 3 (result rows 2, 3).",
+    fixed = TRUE
+  )
+
+  rows$matrix_state_id <- 1L
+  rows$endpoint_mode[[7]] <- "fixed"
+  state$data$df <- rows
+  expect_error(
+    prepare(),
+    "Check sample row 2 (result row 3). Record a valid endpoint mode",
+    fixed = TRUE
+  )
 })
 
 

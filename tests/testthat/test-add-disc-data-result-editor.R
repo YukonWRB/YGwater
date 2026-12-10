@@ -29,12 +29,45 @@ discrete_result_editor_fixture <- function(
     "selected_result_rows",
     "selected_results",
     "selected_result_row",
+    "upload_plan",
     "parameter_requirement",
     "is_field_result_type"
   )
-  outputs <- c("result_editor", "manual_lab_metadata", "sample_editor_state")
+  outputs <- c(
+    "result_editor",
+    "manual_lab_metadata",
+    "sample_editor_state",
+    "selected_sample_results_heading",
+    "possible_sample_matches"
+  )
   if (sample_form) {
-    outputs <- c(outputs, "sample_editor")
+    assignments <- c(
+      assignments,
+      "sample_organization_inputs",
+      "organization_choices",
+      "sample_organization_input",
+      "sample_editor_values",
+      "sample_editor_refresh",
+      "last_sample_editor_values",
+      "sample_bulk_columns",
+      "linked_sample_choices",
+      "linked_sample_input",
+      "read_linked_sample_input",
+      "stage_existing_samples",
+      "show_sample_link_dialog",
+      "review_sample_merge",
+      "validate_upload_samples"
+    )
+    outputs <- c(
+      outputs,
+      "sample_editor",
+      "stored_results_toggle",
+      "stored_results_table",
+      "sample_link_title",
+      "sample_link_body",
+      "sample_link_action"
+    )
+    assignments <- c(assignments, "stored_results_sample")
   }
   if (tables) {
     assignments <- c(assignments, "result_display", "result_parameter_choices")
@@ -50,10 +83,23 @@ discrete_result_editor_fixture <- function(
     quote(input$data_table_rows_selected),
     quote(input$new_result),
     quote(input$new_sample),
+    quote(input$remove_result),
+    quote(input$remove_sample),
     quote(data$preview_base),
     quote(selected_sample_key()),
     quote(input$add_manual_result)
   )
+  if (sample_form) {
+    events <- c(
+      events,
+      list(
+        quote(sample_editor_values()),
+        quote(input$confirm_sample_merge),
+        quote(input$save_linked_sample),
+        quote(input$unlink_existing_sample)
+      )
+    )
+  }
   if (tables) {
     events <- c(
       events,
@@ -83,6 +129,16 @@ discrete_result_editor_fixture <- function(
               logical(1)
             ))
         )
+      }
+      if (
+        sample_form &&
+          identical(x[[1]], quote(lapply)) &&
+          identical(
+            x[[2]],
+            quote(c(names(sample_bulk_columns), "observers", "share_with"))
+          )
+      ) {
+        return(TRUE)
       }
       identical(x[[1]], quote(observeEvent)) &&
         any(vapply(events, identical, logical(1), x[[2]]))
@@ -128,9 +184,22 @@ discrete_result_editor_fixture <- function(
     ns <- session$ns
     data <- reactiveValues(df = initial_rows, preview_base = initial_rows)
     pending_sample_group <- reactiveVal(NULL)
+    preview_sample_matches <- reactiveVal(data.frame())
     sample_qualifier_map <- reactiveVal(list())
     sample_observer_map <- reactiveVal(list())
     sample_share_map <- reactiveVal(list())
+    sample_link_originals <- reactiveVal(list())
+    sample_link_step <- reactiveVal(NULL)
+    pending_sample_merge <- reactiveVal(NULL)
+    sample_merge_number <- reactiveVal(0L)
+    con <- "db"
+    modal <- reactiveVal(NULL)
+    modal_opens <- reactiveVal(0L)
+    showModal <- function(ui) {
+      modal_opens(isolate(modal_opens()) + 1L)
+      modal(as.character(ui))
+    }
+    removeModal <- function() modal(NULL)
     locations <- reactiveVal(data.frame(
       location_id = 1L,
       name = "Station A",
@@ -153,8 +222,18 @@ discrete_result_editor_fixture <- function(
       collection_method_id = 1L,
       collection_method = "Bottle"
     )
-    sample_types <- data.frame(sample_type_id = 1L, sample_type = "Routine")
-    organizations <- data.frame(organization_id = 1L, name = "Organization")
+    sample_types <- data.frame(
+      sample_type_id = 1L,
+      sample_type = "Routine",
+      requires_location = TRUE,
+      requires_sample_group = FALSE
+    )
+    organizations <- reactiveVal(data.frame(
+      organization_id = 1L,
+      name = "Organization"
+    ))
+    can_create_organization <- TRUE
+    can_create_observer <- TRUE
     sample_qualifiers <- data.frame(
       qualifier_type_id = 1L,
       qualifier_type_description = "Qualifier"
@@ -166,7 +245,10 @@ discrete_result_editor_fixture <- function(
       organization = "Organization"
     ))
     observer_choices <- function(rows) c("Observer" = "1")
-    sample_share_choices <- c("All users" = "public_reader")
+    sample_share_choices <- c(
+      "All users" = "public_reader",
+      "Editors" = "editors"
+    )
     params <- reactiveVal(data.frame(
       parameter_id = 1:2,
       param_name = c("Analyte", "Required descriptors"),
@@ -186,7 +268,7 @@ discrete_result_editor_fixture <- function(
       result_type_id = 1:2,
       result_type = c("field", "lab_id")
     )
-    field_result_type_id <- 1L
+    field_result_type_ids <- field_result_type_id <- 1L
     result_conditions <- data.frame(
       result_condition_id = 1L,
       result_condition = "Below detection limit"
@@ -290,6 +372,36 @@ test_that("selecting results prefills the editor and preserves source provenance
   })
 })
 
+test_that("mixed workbook uploads omit lab metadata only on field results", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    rows <- data$df
+    rows$result_type_id[[1L]] <- 1L
+    data$df <- rows
+    planned <- upload_plan()$df
+    lab_fields <- c("lab_id", "lab_report_no", "lab_sample_no")
+    field_result <- fixture$env$addDiscData_result_params(
+      planned,
+      1L,
+      19L,
+      NULL
+    )
+    lab_result <- fixture$env$addDiscData_result_params(planned, 2L, 19L, NULL)
+
+    expect_identical(
+      field_result[lab_fields],
+      list(
+        lab_id = NA_integer_,
+        lab_report_no = NA_character_,
+        lab_sample_no = NA_character_
+      )
+    )
+    expect_identical(lab_result[lab_fields], as.list(rows[2L, lab_fields]))
+    expect_identical(planned$source_sample_id, rows$source_sample_id[1:2])
+    expect_identical(data$df[lab_fields], rows[lab_fields])
+  })
+})
+
 test_that("New result adds to the selected sample and can then be edited in place", {
   fixture <- discrete_result_editor_fixture()
   shiny::testServer(fixture$server, {
@@ -385,6 +497,104 @@ test_that("editing validates values and descriptors without changing other rows"
   })
 })
 
+test_that("preview removal keeps only the intended samples and results in the upload", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    # Give the second sample a result and make the last file result uploadable.
+    data$df$parameter_id[3:4] <- 1L
+    data$df$result[3] <- 7
+    data$df$existing_sample_id[3] <- 19L
+    data$preview_base <- data$df
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    session$setInputs(data_table_rows_selected = 1L)
+    session$setInputs(data_table_rows_selected = integer(), remove_result = 1L)
+    expect_match(notices(), "Select a result")
+    expect_equal(upload_plan()$included_results, 4L)
+
+    session$setInputs(data_table_rows_selected = 1L, remove_result = 2L)
+    expect_null(selected_result_row())
+    expect_identical(selected_results()$source_row_number, c(11L, 12L))
+    expect_identical(upload_plan()$preview_indices, c(2L, 3L, 4L))
+
+    session$setInputs(
+      sample_location_summary_rows_selected = 2L,
+      remove_sample = 1L
+    )
+    expect_null(selected_sample_row())
+    expect_identical(sample_location_rows()$sample_key, "file-a")
+    expect_identical(upload_plan()$df$source_row_number, c(11L, 12L))
+    expect_setequal(
+      upload_plan()$omissions$reason,
+      c(
+        "Sample removed from the preview",
+        "Result removed from the preview"
+      )
+    )
+    expect_identical(upload_plan()$preview_removed_results, 2L)
+
+    # The existing refresh path rebuilds the draft from the workbook.
+    base <- data$preview_base
+    base$result[4] <- 8
+    data$df <- fixture$env$addDiscData_merge_preview_edits(
+      base,
+      data$df,
+      data$preview_base
+    )
+    data$preview_base <- base
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    expect_identical(selected_results()$source_row_number, c(11L, 12L))
+    expect_identical(upload_plan()$df$result, c(NA_real_, 8))
+
+    session$setInputs(data_table_rows_selected = 2L, remove_result = 3L)
+    session$setInputs(data_table_rows_selected = 1L, remove_result = 4L)
+    expect_identical(selected_sample_row()$sample_key, "file-a")
+    expect_equal(nrow(selected_results()), 0L)
+    expect_equal(upload_plan()$included_results, 0L)
+    expect_identical(upload_plan()$preview_removed_results, 4L)
+  })
+})
+
+test_that("refresh does not apply a result removal to a different analyte", {
+  fixture <- discrete_result_editor_fixture()
+  previous <- fixture$rows[c(1L, 1L, 2L), ]
+  current <- previous
+  current$preview_removed_result_key[2] <- ""
+  refreshed <- previous
+  refreshed$source_parameter_code[3] <- "OTHER"
+  merged <- fixture$env$addDiscData_merge_preview_edits(
+    refreshed,
+    current,
+    previous
+  )
+  expect_identical(which(!is.na(merged$preview_removed_result_key)), 2L)
+
+  current$preview_removed_result_key[3] <- ""
+  merged <- fixture$env$addDiscData_merge_preview_edits(
+    refreshed,
+    current,
+    previous
+  )
+  expect_identical(merged$source_parameter_code, c("P", "P", "OTHER", "P"))
+  expect_identical(which(!is.na(merged$preview_removed_result_key)), c(2L, 4L))
+
+  empty <- previous[integer(), ]
+  merged <- fixture$env$addDiscData_merge_preview_edits(
+    empty,
+    current,
+    previous
+  )
+  reappeared <- fixture$env$addDiscData_merge_preview_edits(
+    previous,
+    merged,
+    empty
+  )
+  expect_equal(nrow(reappeared), nrow(previous))
+  expect_identical(
+    which(!is.na(reappeared$preview_removed_result_key)),
+    c(2L, 3L)
+  )
+})
+
 test_that("sample and result tables precede independent editor accordions", {
   fixture <- discrete_result_editor_fixture()
   html <- as.character(fixture$env$addDiscDataUI("entry"))
@@ -399,8 +609,12 @@ test_that("sample and result tables precede independent editor accordions", {
   expect_lt(position("data_table"), position("manual_result_accordion"))
   expect_lt(position("sample_location_summary"), position("new_sample"))
   expect_lt(position("new_sample"), position("sample_detail_accordion"))
+  expect_lt(position("new_sample"), position("remove_sample"))
+  expect_lt(position("remove_sample"), position("sample_detail_accordion"))
   expect_lt(position("data_table"), position("new_result"))
   expect_lt(position("new_result"), position("manual_result_accordion"))
+  expect_lt(position("new_result"), position("remove_result"))
+  expect_lt(position("remove_result"), position("manual_result_accordion"))
   expect_match(html, "Edit sample details", fixed = TRUE)
   expect_match(html, "Edit result details", fixed = TRUE)
   expect_false(grepl("Create or edit", html, fixed = TRUE))
@@ -516,8 +730,9 @@ test_that("empty result tables retain headers with review values first", {
   display <- do.call(fixture$env$addDiscData_result_display, args)
   expect_equal(nrow(display), 0L)
   expect_identical(
-    names(display)[1:5],
+    names(display)[1:6],
     c(
+      "Row",
       "Parameter",
       "Result value",
       "Result condition",
@@ -552,6 +767,7 @@ test_that("simplified result columns still edit the right value and retain prove
   shiny::testServer(fixture$server, {
     session$setInputs(sample_location_summary_rows_selected = 1L)
     display <- result_display()
+    expect_identical(display$Row, 1:3)
     expect_identical(
       display$Parameter,
       c("Analyte", "Analyte", "Unmapped: Unmapped")
@@ -660,11 +876,270 @@ test_that("the complete sample form renders for selected and new samples", {
     expect_match(html, "edit_sample_share_with", fixed = TRUE)
     expect_match(html, "To restrict visibility", fixed = TRUE)
     expect_match(html, "Selected sample note", fixed = TRUE)
+    form <- xml2::read_html(html)
+    buttons <- xml2::xml_find_all(
+      form,
+      '//button[contains(@id, "-apply_sample_")]'
+    )
+    expect_length(buttons, 10L)
+    expect_true(all(xml2::xml_text(buttons, trim = TRUE) == "Apply to all"))
+    expect_identical(
+      sub(".*-apply_sample_", "", xml2::xml_attr(buttons, "id")),
+      c(
+        "media",
+        "method",
+        "type",
+        "group",
+        "owner",
+        "contributor",
+        "commissioning_org",
+        "sampling_org",
+        "observers",
+        "share_with"
+      )
+    )
+    quality_row <- xml2::xml_find_first(
+      form,
+      '//select[contains(@id, "-edit_sample_grade")]/ancestor::div[@class="row"][1]'
+    )
+    expect_length(
+      xml2::xml_find_all(
+        quality_row,
+        './/select[contains(@id, "-edit_sample_approval") or contains(@id, "-edit_sample_qualifiers")]'
+      ),
+      2L
+    )
     session$setInputs(new_sample = 1L)
     html <- output$sample_editor$html
     expect_match(html, "Create new sample", fixed = TRUE)
     expect_match(html, "edit_sample_share_with", fixed = TRUE)
     expect_false(grepl("Selected sample note", html, fixed = TRUE))
+    expect_false(grepl("Apply to all", html, fixed = TRUE))
+  })
+})
+
+test_that("sample bulk edits stage only the chosen field on current unlinked samples", {
+  fixture <- discrete_result_editor_fixture(sample_form = TRUE)
+  shiny::testServer(fixture$server, {
+    others <- fixture$rows[c(1L, 1L), ]
+    others$sample_key <- c("linked", "removed")
+    others$source_sample_id <- c("C", "D")
+    others$existing_sample_id <- c(20L, NA_integer_)
+    data$df <- rbind(fixture$rows, others)
+    data$df$location_id <- 1L
+    data$df$sample_note <- "Saved note"
+    data$removed_sample_keys <- "removed"
+    sample_observer_map(list(linked = 4L, removed = 5L))
+    sample_share_map(list(linked = "public_reader", removed = "public_reader"))
+    session$setInputs(
+      sample_location_summary_rows_selected = 1L,
+      edit_sample_note = "Unsaved note"
+    )
+    form_html <- output$sample_editor$html
+    original <- data$df
+
+    for (field in names(sample_bulk_columns)) {
+      do.call(
+        session$setInputs,
+        stats::setNames(
+          list("1", 1L),
+          paste0(c("edit_sample_", "apply_sample_"), field)
+        )
+      )
+      original[[sample_bulk_columns[[field]]]][seq_len(4L)] <- 1L
+      expect_identical(data$df, original)
+    }
+    session$setInputs(edit_sample_owner = "", apply_sample_owner = 2L)
+    expect_identical(data$df, original)
+    session$setInputs(edit_sample_group = "", apply_sample_group = 2L)
+    original$sample_group_id[seq_len(4L)] <- NA_integer_
+
+    session$setInputs(edit_sample_observers = "1", apply_sample_observers = 1L)
+    expect_identical(
+      sample_observer_map(),
+      list(
+        linked = 4L,
+        removed = 5L,
+        "file-a" = 1L,
+        "manual-b" = 1L
+      )
+    )
+    session$setInputs(
+      edit_sample_observers = character(),
+      apply_sample_observers = 2L
+    )
+    expect_identical(sample_observer_map()[["manual-b"]], integer())
+    session$setInputs(
+      edit_sample_share_with = "editors",
+      apply_sample_share_with = 1L
+    )
+    expect_identical(
+      sample_share_map(),
+      list(
+        linked = "public_reader",
+        removed = "public_reader",
+        "file-a" = "editors",
+        "manual-b" = "editors"
+      )
+    )
+    session$setInputs(
+      edit_sample_share_with = c("public_reader", "editors"),
+      apply_sample_share_with = 2L
+    )
+    expect_identical(sample_share_map()[["manual-b"]], "editors")
+    expect_identical(data$df, original)
+    expect_identical(output$sample_editor$html, form_html)
+    expect_identical(input$edit_sample_note, "Unsaved note")
+
+    session$setInputs(sample_location_summary_rows_selected = 2L)
+    expect_match(
+      output$sample_editor$html,
+      '<option value="1" selected>Bottle',
+      fixed = TRUE
+    )
+    expect_match(
+      output$sample_editor$html,
+      '<option value="editors" selected>Editors',
+      fixed = TRUE
+    )
+    session$setInputs(sample_location_summary_rows_selected = 3L)
+    expect_false(grepl("Apply to all", output$sample_editor$html, fixed = TRUE))
+  })
+})
+
+test_that("linked samples show a new-results heading and nearby samples are flagged", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    expect_match(
+      output$selected_sample_results_heading$html,
+      "Results for selected sample",
+      fixed = TRUE
+    )
+    preview_sample_matches(data.frame(sample_key = c("a", "a", "b")))
+    session$flushReact()
+    expect_match(
+      output$possible_sample_matches$html,
+      "2 samples could match existing AquaCache samples",
+      fixed = TRUE
+    )
+    key <- selected_sample_row()$sample_key[[1L]]
+    data$df$existing_sample_id[data$df$sample_key == key] <- 16L
+    session$flushReact()
+    expect_match(
+      output$selected_sample_results_heading$html,
+      "New results for the selected sample",
+      fixed = TRUE
+    )
+  })
+})
+
+test_that("linked sample metadata fills blanks and supports custom conflict choices", {
+  fixture <- discrete_result_editor_fixture(sample_form = TRUE)
+  shiny::testServer(fixture$server, {
+    key <- "file-a"
+    ix <- which(data$df$sample_key == key)
+    data$df$sample_note[ix] <- "Field note from the workbook"
+    data$df$purge_volume_l[ix] <- 6
+    data$df$location_id[ix] <- 1L
+    data$df$media_id[ix] <- 1L
+    data$df$owner[ix] <- 1L
+    data$df$collection_method_id[ix] <- 1L
+    data$df$sample_type_id[ix] <- 1L
+    target <- data$df[ix[1L], ]
+    target$sample_id <- 16L
+    target$sample_version <- "current"
+    target$share_json <- '["editors"]'
+    target$sample_note <- ""
+    target$purge_volume_l <- 4
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    show_sample_link_dialog(
+      "Review matches",
+      "Existing samples",
+      action = shiny::actionButton(
+        ns("stage_sample_matches"),
+        "Use selected matches"
+      ),
+      size = "l"
+    )
+    session$flushReact()
+    expect_match(output$sample_link_body$html, "Existing samples")
+    review_sample_merge(key, target)
+    session$flushReact()
+
+    expect_true(all(is.na(data$df$existing_sample_id[ix])))
+    expect_identical(modal_opens(), 1L)
+    expect_identical(output$sample_link_title, "Review linked sample metadata")
+    expect_match(output$sample_link_action$html, "Link samples")
+    expect_match(output$sample_link_body$html, "AquaCache · 4", fixed = TRUE)
+    expect_match(output$sample_link_body$html, "Incoming · 6", fixed = TRUE)
+    expect_false(grepl(
+      "Field note from the workbook",
+      output$sample_link_body$html,
+      fixed = TRUE
+    ))
+    session$setInputs(
+      merge_sample_1_1_purge_volume_l = "custom",
+      merge_sample_1_1_purge_volume_l_custom = 5,
+      confirm_sample_merge = 1L
+    )
+    expect_null(modal())
+    expect_identical(data$df$existing_sample_id[ix], rep(16L, length(ix)))
+    expect_identical(data$df$purge_volume_l[ix], rep(5, length(ix)))
+    expect_identical(sample_share_map()[[key]], "editors")
+    expect_match(output$sample_editor$html, "Field note from the workbook")
+    expect_match(
+      output$sample_editor$html,
+      "Pending updates include Purge volume",
+      fixed = TRUE
+    )
+    expect_match(
+      output$stored_results_toggle$html,
+      "Show existing AquaCache results"
+    )
+    expect_false(grepl(
+      'checked="checked"',
+      output$stored_results_toggle$html,
+      fixed = TRUE
+    ))
+    old_results <- selected_results()$result
+    local_mocked_bindings(
+      dbGetQuery = function(con, statement, params) {
+        expect_identical(params, list(16L))
+        data.frame(Parameter = "Water temperature", `Result value` = 7.5)
+      },
+      .package = "DBI"
+    )
+    session$setInputs(show_stored_results = TRUE)
+    expect_match(output$stored_results_table, "Water temperature")
+    expect_identical(selected_results()$result, old_results)
+    session$setInputs(
+      linked_sample_datetime = "2026-11-01 12:00:00",
+      linked_sample_collection_method_id = "1",
+      linked_sample_sample_type_id = "1",
+      linked_sample_owner = "1",
+      linked_sample_purge_volume_l = 5,
+      linked_sample_sample_note = "Edited field note",
+      save_linked_sample = 1L
+    )
+    expect_identical(
+      data$df$sample_note[ix],
+      rep("Edited field note", length(ix))
+    )
+    session$setInputs(unlink_existing_sample = 1L)
+    expect_identical(data$df$purge_volume_l[ix], rep(6, length(ix)))
+    expect_identical(
+      data$df$sample_note[ix],
+      rep("Field note from the workbook", length(ix))
+    )
+    target$purge_volume_l <- 6
+    review_sample_merge(key, target)
+    expect_null(modal())
+    expect_identical(data$df$existing_sample_id[ix], rep(16L, length(ix)))
+    expect_identical(
+      data$df$sample_note[ix],
+      rep("Field note from the workbook", length(ix))
+    )
   })
 })
 

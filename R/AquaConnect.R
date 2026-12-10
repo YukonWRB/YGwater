@@ -46,26 +46,28 @@ AquaConnect <- function(
       }
 
       # Check if the database is at a minimum version. Within a try block in case the user can't see the information schema or the table.
-      try(
-        {
-          version <- as.integer(
-            DBI::dbGetQuery(
-              con,
-              "SELECT version FROM information.version_info WHERE item = 'Last patch number'"
-            )$version
-          )
-
-          if (length(version) == 1L && !is.na(version) && version < 74L) {
-            warning(
-              "YGwater requires AquaCache Patch 74 or later. This database is at Patch ",
-              version,
-              ".",
-              call. = FALSE
+      if (!silent) {
+        try(
+          {
+            version <- as.integer(
+              DBI::dbGetQuery(
+                con,
+                "SELECT version FROM information.version_info WHERE item = 'Last patch number'"
+              )$version
             )
-          }
-        },
-        silent = TRUE
-      )
+
+            if (length(version) == 1L && !is.na(version) && version < 74L) {
+              warning(
+                "YGwater requires AquaCache Patch 74 or later. This database is at Patch ",
+                version,
+                ". Some functions may not work as expected or at all.",
+                call. = FALSE
+              )
+            }
+          },
+          silent = TRUE
+        )
+      }
 
       # Add a new attribute to the connection object to track if a transaction is active
       attr(con, "active_transaction") <- FALSE

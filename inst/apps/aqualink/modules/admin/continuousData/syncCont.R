@@ -155,30 +155,39 @@ syncCont <- function(id, language) {
       parallel,
       config
     ) {
-      promises::future_promise({
-        con <- AquaConnect(
-          name = config$dbName,
-          host = config$dbHost,
-          port = config$dbPort,
-          username = config$dbUser,
-          password = config$dbPass,
-          silent = TRUE
-        )
-        if (!is.null(con)) {
-          on.exit(DBI::dbDisconnect(con))
-        }
-        AquaCache::synchronize_continuous(
-          con = if (parallel) NULL else con,
-          timeseries_id = ts_ids,
-          start_datetime = start_dt,
-          active = active,
-          dbName = if (parallel) config$dbName else NULL,
-          dbHost = if (parallel) config$dbHost else NULL,
-          dbPort = if (parallel) config$dbPort else NULL,
-          dbUser = if (parallel) config$dbUser else NULL,
-          dbPass = if (parallel) config$dbPass else NULL
-        )
-      })
+      mirai::mirai(
+        {
+          con <- NULL
+          if (!parallel) {
+            con <- YGwater::AquaConnect(
+              name = config$dbName,
+              host = config$dbHost,
+              port = config$dbPort,
+              username = config$dbUser,
+              password = config$dbPass,
+              silent = TRUE
+            )
+            on.exit(DBI::dbDisconnect(con))
+          }
+          AquaCache::synchronize_continuous(
+            con = con,
+            timeseries_id = ts_ids,
+            start_datetime = start_dt,
+            active = active,
+            dbName = if (parallel) config$dbName else NULL,
+            dbHost = if (parallel) config$dbHost else NULL,
+            dbPort = if (parallel) config$dbPort else NULL,
+            dbUser = if (parallel) config$dbUser else NULL,
+            dbPass = if (parallel) config$dbPass else NULL
+          )
+        },
+        ts_ids = ts_ids,
+        start_dt = start_dt,
+        active = active,
+        parallel = parallel,
+        config = config,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bind_task_button("run")
 

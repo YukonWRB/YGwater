@@ -182,6 +182,12 @@ YGwater_globals <- function(
   # 'Admin' side modules #####
 
   if (!public) {
+    # Shared by the location and borehole forms.
+    source(system.file(
+      "apps/aqualink/modules/admin/elevation_lookup.R",
+      package = "YGwater"
+    ))
+
     # database admin modules
     source(system.file(
       "apps/aqualink/modules/admin/locations/locationMetadata.R",
@@ -197,6 +203,11 @@ YGwater_globals <- function(
     ))
     source(system.file(
       "apps/aqualink/modules/admin/metadata/manageReferenceTables.R",
+      package = "YGwater"
+    ))
+
+    source(system.file(
+      "apps/aqualink/modules/admin/field/instrumentDeploymentHelpers.R",
       package = "YGwater"
     ))
 
@@ -219,6 +230,10 @@ YGwater_globals <- function(
     ))
     source(system.file(
       "apps/aqualink/modules/admin/instruments/instrumentMaintenance.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/instruments/instrumentRecords.R",
       package = "YGwater"
     ))
 
@@ -247,6 +262,13 @@ YGwater_globals <- function(
       "apps/aqualink/modules/admin/continuousData/addTimeseries.R",
       package = "YGwater"
     ))
+    source(
+      system.file(
+        "apps/aqualink/modules/admin/continuousData/findTimeseries.R",
+        package = "YGwater"
+      ),
+      encoding = "UTF-8"
+    )
     source(system.file(
       "apps/aqualink/modules/admin/continuousData/addCompoundTimeseries.R",
       package = "YGwater"
@@ -279,6 +301,10 @@ YGwater_globals <- function(
     ))
     source(system.file(
       "apps/aqualink/modules/admin/discreteData/addSampleSeries.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/discreteData/guideline_lookup.R",
       package = "YGwater"
     ))
     source(system.file(

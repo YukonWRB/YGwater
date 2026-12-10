@@ -2042,3 +2042,55 @@ add_gap_markers <- function(trace_data, period_seconds) {
   data.table::setorder(out, "datetime")
   out
 }
+#' @useDynLib YGwater, .registration = TRUE
+NULL
+
+# Keep the centered median/MAD filter identical to zoo for regular numeric
+# series. Preserve zoo's behavior for unusual inputs to the plotting API.
+continuous_rolling_outliers <- function(values, width) {
+  if (
+    is.numeric(values) && is.null(attributes(values)) && !any(is.infinite(values)) &&
+      is.numeric(width) && length(width) == 1L && is.finite(width) &&
+      width >= 1 && width <= 1024
+  ) {
+    outliers <- .Call(C_continuous_rolling_outliers, as.numeric(values), as.integer(width))
+    if (!is.null(outliers)) {
+      return(outliers)
+    }
+  }
+  center <- zoo::rollapply(
+    values, width, stats::median, align = "center", fill = "extend", na.rm = TRUE
+  )
+  spread <- zoo::rollapply(
+    values, width, stats::mad, align = "center", fill = "extend", na.rm = TRUE
+  )
+  abs(values - center) > 5 * spread
+}
+
+# Fetch the native readings in each selected series' own inclusive time window.
+# Bind the bounds as timestamps so PostgreSQL can use the series/datetime index.
+fetch_adaptive_basic_measurements <- function(con, bounds) {
+  rows <- seq_len(nrow(bounds))
+  placeholders <- sprintf(
+    "($%d::integer, $%d::timestamptz, $%d::timestamptz)",
+    3L * rows - 2L,
+    3L * rows - 1L,
+    3L * rows
+  )
+  params <- unlist(lapply(rows, function(i) {
+    list(bounds$timeseries_id[[i]], bounds$fetch_start[[i]], bounds$fetch_end[[i]])
+  }), recursive = FALSE)
+  dbGetQueryDT(
+    con,
+    paste0(
+      "SELECT m.timeseries_id, m.datetime, m.value, m.imputed
+       FROM (VALUES ", paste(placeholders, collapse = ", "), ")
+         AS bounds(timeseries_id, start_datetime, end_datetime)
+       JOIN continuous.measurements_continuous AS m
+         ON m.timeseries_id = bounds.timeseries_id
+        AND m.datetime BETWEEN bounds.start_datetime AND bounds.end_datetime
+       ORDER BY m.timeseries_id, m.datetime"
+    ),
+    params = params
+  )
+}

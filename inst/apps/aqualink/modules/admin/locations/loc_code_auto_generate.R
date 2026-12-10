@@ -159,39 +159,48 @@ auto_generate_server <- function(input, session, ns, moduleData) {
   # Make ExtendedTask to fetch NHN basins
   fetch_basins_task <- ExtendedTask$new(
     function(config) {
-      promises::future_promise(expr = {
-        con <- AquaConnect(
-          name = config$dbName,
-          host = config$dbHost,
-          port = config$dbPort,
-          username = config$dbUser,
-          password = config$dbPass,
-          silent = TRUE
-        )
-        on.exit(DBI::dbDisconnect(con)) # Disconnect when done
+      mirai::mirai(
+        {
+          con <- YGwater::AquaConnect(
+            name = config$dbName,
+            host = config$dbHost,
+            port = config$dbPort,
+            username = config$dbUser,
+            password = config$dbPass,
+            silent = TRUE
+          )
+          on.exit(DBI::dbDisconnect(con)) # Disconnect when done
 
-        # Fetch the file. terra::vect will auto-unzip.
-        vect <- terra::vect(
-          "https://ftp.maps.canada.ca/pub/nrcan_rncan/vector/geobase_nhn_rhn/gpkg_en/CA/rhn_nhn_decoupage.gpkg.zip"
-        )
-        vect <- vect[, c("validity_date", "dataset_name", "edition", "version")]
-        vect$description <- paste0(
-          "Edition: ",
-          vect$edition,
-          ", Version: ",
-          vect$version
-        )
+          # Fetch the file. terra::vect will auto-unzip.
+          vect <- terra::vect(
+            "https://ftp.maps.canada.ca/pub/nrcan_rncan/vector/geobase_nhn_rhn/gpkg_en/CA/rhn_nhn_decoupage.gpkg.zip"
+          )
+          vect <- vect[, c(
+            "validity_date",
+            "dataset_name",
+            "edition",
+            "version"
+          )]
+          vect$description <- paste0(
+            "Edition: ",
+            vect$edition,
+            ", Version: ",
+            vect$version
+          )
 
-        AquaCache::insertACVector(
-          geom = vect,
-          layer_name = "National Hydro Network - Basins",
-          feature_name_col = "dataset_name",
-          description_col = "description",
-          con = con,
-          overwrite = FALSE,
-          ask = FALSE
-        )
-      })
+          AquaCache::insertACVector(
+            geom = vect,
+            layer_name = "National Hydro Network - Basins",
+            feature_name_col = "dataset_name",
+            description_col = "description",
+            con = con,
+            overwrite = FALSE,
+            ask = FALSE
+          )
+        },
+        config = config,
+        .compute = "YGwater_aqualink"
+      )
     }
   ) |>
     bslib::bind_task_button("fetch_nhn")

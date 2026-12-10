@@ -175,7 +175,7 @@ snowInfo <- function(
       paste(locations$location_id, collapse = ", "),
       ") AND media_id = ",
       snow_id,
-      " AND collection_method = 1 ",
+      " AND collection_method_id = 1 ",
       "ORDER BY location_id, target_datetime;"
     )
   ) # media = 'snow', collection_method = 'observation'

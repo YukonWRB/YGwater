@@ -158,8 +158,7 @@ mapLocs <- function(id, language, outputs = NULL) {
       locations_networks = cached$locations_networks,
       media_types = cached$media_types,
       parameters = cached$parameters,
-      parameter_groups = cached$parameter_groups,
-      parameter_sub_groups = cached$parameter_sub_groups
+      parameter_groups = cached$parameter_groups
     )
 
     # Adjust filter selections based on if 'all' is selected (remove selections other than 'all')
@@ -372,16 +371,16 @@ mapLocs <- function(id, language, outputs = NULL) {
           ns("yrs"),
           label = tr("year_filter", language$language),
           min = lubridate::year(min(
-            moduleData$timeseries$start_datetime,
+            moduleData$timeseries$start_date,
             na.rm = TRUE
           )),
           max = lubridate::year(max(
-            moduleData$timeseries$end_datetime,
+            moduleData$timeseries$end_date,
             na.rm = TRUE
           )),
           value = lubridate::year(c(
-            min(moduleData$timeseries$start_datetime, na.rm = TRUE),
-            max(moduleData$timeseries$end_datetime, na.rm = TRUE)
+            min(moduleData$timeseries$start_date, na.rm = TRUE),
+            max(moduleData$timeseries$end_date, na.rm = TRUE)
           )),
           step = 1,
           sep = ""
@@ -467,16 +466,16 @@ mapLocs <- function(id, language, outputs = NULL) {
         session,
         "yrs",
         min = lubridate::year(min(
-          moduleData$timeseries$start_datetime,
+          moduleData$timeseries$start_date,
           na.rm = TRUE
         )),
         max = lubridate::year(max(
-          moduleData$timeseries$end_datetime,
+          moduleData$timeseries$end_date,
           na.rm = TRUE
         )),
         value = lubridate::year(c(
-          min(moduleData$timeseries$start_datetime, na.rm = TRUE),
-          max(moduleData$timeseries$end_datetime, na.rm = TRUE)
+          min(moduleData$timeseries$start_date, na.rm = TRUE),
+          max(moduleData$timeseries$end_date, na.rm = TRUE)
         ))
       )
       updateTextInput(
@@ -511,11 +510,7 @@ mapLocs <- function(id, language, outputs = NULL) {
           "_",
           selected_location_id
         ),
-        env = if (session$userData$user_logged_in) {
-          session$userData$app_cache
-        } else {
-          .GlobalEnv
-        },
+        env = cached$popup_cache,
         fetch_fun = function() {
           selected_timeseries <- moduleData$timeseries[
             location_id == selected_location_id
@@ -533,8 +528,8 @@ mapLocs <- function(id, language, outputs = NULL) {
           # Aggregate time range for each location
           time_range <- selected_timeseries[,
             .(
-              start_time = min(start_datetime),
-              end_time = max(end_datetime)
+              start_date = min(start_date),
+              end_date = max(end_date)
             ),
             by = location_id
           ]
@@ -546,11 +541,11 @@ mapLocs <- function(id, language, outputs = NULL) {
             formatted_param := paste(
               YGwater:::escape_html_text(get(param_name_col)),
               " (",
-              format(as.Date(start_datetime), "%Y-%m-%d"),
+              format(start_date, "%Y-%m-%d"),
               " ",
               to_text,
               " ",
-              format(as.Date(end_datetime), "%Y-%m-%d"),
+              format(end_date, "%Y-%m-%d"),
               ")",
               sep = ""
             )
@@ -599,7 +594,7 @@ mapLocs <- function(id, language, outputs = NULL) {
           tmp[
             time_range,
             on = .(location_id),
-            c("start_time", "end_time") := .(start_time, end_time)
+            c("start_date", "end_date") := .(start_date, end_date)
           ] # Join time_range
           tmp[
             location_parameters,
@@ -673,11 +668,11 @@ mapLocs <- function(id, language, outputs = NULL) {
               "<strong>",
               popup_name,
               "</strong><br/>",
-              substr(start_time, 1, 10),
+              format(start_date, "%Y-%m-%d"),
               " ",
               tr("to", language$language),
               " ",
-              substr(end_time, 1, 10),
+              format(end_date, "%Y-%m-%d"),
               "<br/><br/>",
               "<strong>",
               tr("parameter(s)", language$language),
@@ -706,10 +701,12 @@ mapLocs <- function(id, language, outputs = NULL) {
           tmp
         },
         ttl = 60 * 60
-      ) # Cache for 1 hours
+      )
     }
 
     # Create the basic map ###########################################################
+    map_instance <- (session$userData$monitoring_map_instance %||% 0L) + 1L
+    session$userData$monitoring_map_instance <- map_instance
     output$map <- leaflet::renderLeaflet({
       leaflet::leaflet(
         options = leaflet::leafletOptions(
@@ -733,9 +730,12 @@ mapLocs <- function(id, language, outputs = NULL) {
         ) |>
         leaflet::setView(lng = -135.05, lat = 64.00, zoom = 5) |> # Center on Yukon
         htmlwidgets::onRender(
-          "function(el, x) {
+          "function(el, x, instance) {
           L.control.zoom({position:'bottomright'}).addTo(this);
-        }"
+           Shiny.setInputValue(el.id + '_rendered',
+             {instance: instance, render: Math.random()}, {priority: 'event'});
+         }",
+          data = map_instance
         )
     })
 
@@ -844,16 +844,16 @@ mapLocs <- function(id, language, outputs = NULL) {
       ))
     }
 
-    map_ready <- reactiveVal(FALSE)
-    observeEvent(
-      input$map_zoom,
-      map_ready(TRUE),
-      ignoreNULL = TRUE,
-      once = TRUE
+    location_search <- shiny::debounce(
+      reactive(trimws(input$location_name_search %||% "")),
+      millis = 150
     )
+    last_markers <- NULL
+    last_legend <- NULL
 
     observe({
-      req(map_ready(), language$language)
+      rendered <- input$map_rendered
+      req(rendered$instance == map_instance, language$language)
       if (!is.null(input$data_type)) {
         if (length(input$data_type) > 1) {
           timeseries.sub <- moduleData$timeseries[
@@ -989,10 +989,8 @@ mapLocs <- function(id, language, outputs = NULL) {
       }
       if (!is.null(input$yrs)) {
         timeseries.sub <- timeseries.sub[
-          timeseries.sub$start_datetime <=
-            as.POSIXct(paste0(input$yrs[2], "-12-31 23:59:59"), tz = "UTC") &
-            timeseries.sub$end_datetime >=
-              as.POSIXct(paste0(input$yrs[1], "-01-01 00:00"), tz = "UTC"),
+          start_date <= as.Date(paste0(input$yrs[2], "-12-31")) &
+            end_date >= as.Date(paste0(input$yrs[1], "-01-01")),
         ]
       }
 
@@ -1000,8 +998,8 @@ mapLocs <- function(id, language, outputs = NULL) {
         moduleData$locations$location_id %in% timeseries.sub$location_id,
       ]
 
-      search_term <- trimws(input$location_name_search %||% "")
-      if (nzchar(search_term)) {
+      search_term <- location_search()
+      if (nzchar(search_term) && nrow(loc.sub) > 0L) {
         location_values <- loc.sub[, .(
           location_name = get(tr("generic_name_col", language$language)),
           location_code = location
@@ -1012,7 +1010,7 @@ mapLocs <- function(id, language, outputs = NULL) {
           search_term <- tolower(search_term)
         }
 
-        matches <- vapply(
+        matches <- lapply(
           location_values,
           function(values) {
             matched <- if (isTRUE(input$location_name_starts_with)) {
@@ -1024,11 +1022,9 @@ mapLocs <- function(id, language, outputs = NULL) {
             }
             matched[is.na(matched)] <- FALSE
             matched
-          },
-          logical(nrow(loc.sub))
+          }
         )
-        match_idx <- rowSums(matches) > 0
-        loc.sub <- loc.sub[match_idx]
+        loc.sub <- loc.sub[Reduce(`|`, matches)]
       }
 
       type_col <- if (language$abbrev == "fr") "type_fr" else "type"
@@ -1038,9 +1034,25 @@ mapLocs <- function(id, language, outputs = NULL) {
         is.na(type_label) | trimws(type_label) == "",
         type_label := unknown_label
       ]
-      loc.sub[, type_label := type_label]
-
       loc_types <- sort(unique(loc.sub$type_label))
+      has_locations <- nrow(loc.sub) > 0L
+      clustered <- has_locations && isTRUE(input$cluster_points)
+      legend_title <- if (has_locations) tr("location_type_legend", language$language)
+
+      # A newly rendered widget needs its layers even when the filters match.
+      markers <- list(
+        render = rendered$render,
+        locations = as.list(loc.sub[order(location_id), .(
+          location_id, longitude, latitude, type_label
+        )]),
+        clustered = clustered
+      )
+      legend <- list(render = rendered$render, types = loc_types, title = legend_title)
+      redraw_markers <- !identical(markers, last_markers)
+      redraw_legend <- !identical(legend, last_legend)
+      if (!redraw_markers && !redraw_legend) {
+        return(invisible(NULL))
+      }
 
       shape_choices <- c("circle", "square", "diamond")
 
@@ -1084,78 +1096,71 @@ mapLocs <- function(id, language, outputs = NULL) {
           ((seq_along(loc_types) - 1) %% length(shape_choices)) + 1
         ]
       )
-      type_map[,
-        icon_url := mapply(
-          svg_data_uri,
-          shape = shape,
-          fill = color_hex,
-          MoreArgs = list(size = 20, stroke = "#244C5A", stroke_width = 1),
-          USE.NAMES = FALSE
-        )
-      ]
-
-      loc.sub[
-        type_map,
-        on = .(type_label),
-        `:=`(
-          color_hex = i.color_hex,
-          shape = i.shape,
-          icon_url = i.icon_url
-        )
-      ]
-
-      map_proxy <- leaflet::leafletProxy("map", session = session) |>
-        leaflet::clearMarkers() |>
-        leaflet::clearMarkerClusters() |>
-        leaflet::removeControl("location_type_legend")
-
-      if (nrow(loc.sub) > 0) {
-        # Create icons with custom class names, used for pie chart cluster icons
-        slug <- function(x) gsub("[^A-Za-z0-9_-]", "_", x)
-        icons <- leaflet::icons(
-          iconUrl = loc.sub$icon_url,
-          iconWidth = 15,
-          iconHeight = 15,
-          className = paste0(
-            "loc-type-",
-            slug(loc.sub$type_label),
-            " loc-col-",
-            gsub("#", "", loc.sub$color_hex)
-          )
-        )
-
+      map_proxy <- leaflet::leafletProxy("map", session = session)
+      if (redraw_markers) {
         map_proxy <- map_proxy |>
-          leaflet::addMarkers(
+          leaflet::clearMarkers() |>
+          leaflet::clearMarkerClusters()
+
+        if (has_locations) {
+          type_map[,
+            icon_url := mapply(
+              svg_data_uri,
+              shape = shape,
+              fill = color_hex,
+              MoreArgs = list(size = 20, stroke = "#244C5A", stroke_width = 1),
+              USE.NAMES = FALSE
+            )
+          ]
+          marker_type <- match(loc.sub$type_label, type_map$type_label)
+          # The class names are used by the pie chart cluster icons.
+          icons <- leaflet::icons(
+            iconUrl = type_map$icon_url[marker_type],
+            iconWidth = 15,
+            iconHeight = 15,
+            className = paste0(
+              "loc-type-",
+              gsub("[^A-Za-z0-9_-]", "_", loc.sub$type_label),
+              " loc-col-",
+              sub("#", "", type_map$color_hex[marker_type], fixed = TRUE)
+            )
+          )
+
+          map_proxy <- leaflet::addMarkers(
+            map_proxy,
             data = loc.sub,
             lng = ~longitude,
             lat = ~latitude,
             layerId = ~location_id,
             icon = icons,
-            clusterOptions = if (isTRUE(input$cluster_points)) {
+            clusterOptions = if (clustered) {
               leaflet::markerClusterOptions(
-                iconCreateFunction = htmlwidgets::JS("pieClusterIcon"), # pieClusterIcon defined in tags$script above
-                maxClusterRadius = 80, # cluster radius in pixels
+                iconCreateFunction = htmlwidgets::JS("pieClusterIcon"),
+                maxClusterRadius = 80,
                 spiderfyOnMaxZoom = TRUE,
                 chunkedLoading = TRUE,
                 chunkInterval = 75,
                 chunkDelay = 10
               )
-            } else {
-              NULL
             }
-          ) |>
+          )
+        }
+        last_markers <<- markers
+      }
+
+      if (redraw_legend) {
+        map_proxy <- leaflet::removeControl(map_proxy, "location_type_legend")
+        if (has_locations) {
           leaflet::addControl(
-            build_symbol_legend(
-              type_map,
-              title = tr("location_type_legend", language$language),
-              stroke = "#244C5A" # same stroke as for markers
-            ),
+            map_proxy,
+            build_symbol_legend(type_map, title = legend_title),
             position = "bottomright",
             layerId = "location_type_legend",
             className = "custom-legend"
           )
+        }
+        last_legend <<- legend
       }
-      map_proxy
     }) # End of observe for map filters and rendering location points
 
     observeEvent(input$map_marker_click, {

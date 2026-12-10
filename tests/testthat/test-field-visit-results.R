@@ -30,6 +30,144 @@ field_visit_test_environment <- function() {
   env
 }
 
+test_that("field visit uploads keep original EXIF and link the returned image IDs", {
+  skip_if_not_installed("exifr")
+  skip_if_not(YGwater:::heif_jpeg_conversion_available())
+  module <- field_visit_test_environment()
+  photo <- tempfile(fileext = ".jpg")
+  plain <- tempfile(fileext = ".jpg")
+  heic <- tempfile(fileext = ".heic")
+  on.exit(unlink(c(photo, plain, heic)), add = TRUE)
+  magick::image_write(
+    magick::image_blank(32, 32),
+    path = plain,
+    format = "jpeg"
+  )
+  expect_true(file.copy(plain, photo))
+  expect_true(file.copy(test_path("fixtures", "upload-sample.heic"), heic))
+  expect_equal(
+    exifr::exiftool_call(
+      args = c(
+        "-overwrite_original",
+        "-n",
+        "-ExifVersion=0232",
+        "-GPSLatitude=60.123",
+        "-GPSLatitudeRef=N",
+        "-GPSLongitude=135.456",
+        "-GPSLongitudeRef=W",
+        "-GPSAltitude=15",
+        "-GPSAltitudeRef=1",
+        "-GPSHPositioningError=4.25",
+        "-GPSImgDirection=271.5",
+        "-GPSImgDirectionRef=T",
+        "-Make=TestMake",
+        "-Model=TestModel",
+        shQuote("-DateTimeOriginal=2026:11:25 11:30:40"),
+        "-OffsetTimeOriginal=-07:00"
+      ),
+      fnames = c(photo, heic),
+      quiet = TRUE
+    ),
+    0L
+  )
+  expect_equal(
+    exifr::exiftool_call(
+      args = c(
+        "-overwrite_original",
+        "-n",
+        "-ExifVersion=0300",
+        "-GPSAltitudeRef=1",
+        "-GPSLatitudeRef=S",
+        "-GPSImgDirectionRef=M",
+        "-OffsetTimeOriginal="
+      ),
+      fnames = heic,
+      quiet = TRUE
+    ),
+    0L
+  )
+
+  inserts <- list()
+  links <- list()
+  local_mocked_bindings(
+    dbGetQuery = function(con, statement, params = NULL, ...) {
+      if (grepl("FROM files.image_types", statement, fixed = TRUE)) {
+        return(data.frame(image_type_id = 8L))
+      }
+      if (grepl("FROM public.locations l", statement, fixed = TRUE)) {
+        return(data.frame(
+          location_id = 21L,
+          latitude = 60,
+          longitude = -135,
+          conversion_m = 650
+        ))
+      }
+      if (grepl("INSERT INTO files.images", statement, fixed = TRUE)) {
+        inserts[[length(inserts) + 1L]] <<- params
+        return(data.frame(image_id = 30L + length(inserts)))
+      }
+      data.frame()
+    },
+    dbExecute = function(con, statement, params = NULL, ...) {
+      if (
+        grepl("INSERT INTO field.field_visit_images", statement, fixed = TRUE)
+      ) {
+        links[[length(links) + 1L]] <<- params
+      }
+      1L
+    },
+    .package = "DBI"
+  )
+  local_mocked_bindings(
+    dbTransBegin = function(...) FALSE,
+    .package = "AquaCache"
+  )
+  visit_start <- as.POSIXct("2026-11-25 18:00:00", tz = "UTC")
+  session <- shiny::MockShinySession$new()
+  session$userData$AquaCache <- DBI::ANSI()
+  shiny::testServer(
+    module$visit,
+    args = list(language = shiny::reactiveValues(language = "en")),
+    session = session,
+    {
+      paths <- c(photo, plain, heic)
+      session$setInputs(
+        visit_photos = data.frame(
+          name = c("tagged.jpg", "plain.jpg", "tagged.heic"),
+          size = file.size(paths),
+          type = c("image/jpeg", "image/jpeg", "image/heic"),
+          datapath = paths
+        )
+      )
+      photos <- prepare_visit_photos()
+      expect_identical(photos$metadata$exif_read_failed, rep(FALSE, 3L))
+      save_visit_photos(
+        44L,
+        list(location_id = 21L, share_with = "{public_reader}", start_utc = visit_start),
+        photos
+      )
+    }
+  )
+  # The HEIC's coordinates, magnetic bearing and ellipsoidal height survive conversion.
+  fields <- c(2, 6:9, 15:17)
+  expect_equal(
+    inserts[[1]][fields],
+    list(visit_start + 1840, 21L, 60.123, -135.456, "jpg", 271.5, NA_real_, -15)
+  )
+  expect_equal(
+    inserts[[2]][fields],
+    list(visit_start, 21L, 60, -135, "jpg", NA_real_, NA_real_, 650)
+  )
+  expect_equal(
+    inserts[[3]][fields],
+    list(visit_start, 21L, -60.123, -135.456, "jpg", NA_real_, NA_real_, 650)
+  )
+  expect_equal(inserts[[1]][18:23], list(4.25, "exif", "TestMake", "TestModel", NA_real_, NA_real_))
+  expect_equal(inserts[[2]][18:23], list(NA_real_, "location", NA_character_, NA_character_, NA_real_, NA_real_))
+  expect_equal(inserts[[3]][18:23], list(4.25, "exif", "TestMake", "TestModel", 271.5, -15))
+  expect_identical(links, list(list(44L, 31L), list(44L, 32L), list(44L, 33L)))
+})
+
 field_visit_test_result <- function() {
   data.frame(
     result_id = 501L,

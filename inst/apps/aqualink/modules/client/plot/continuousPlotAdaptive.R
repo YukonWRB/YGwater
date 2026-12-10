@@ -2621,8 +2621,6 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
         plot_resolution = plot_resolution,
         plot_timezone = timezone_name,
         initial_target_bins = adaptive_target_bins(),
-        initial_legend_orientation = current_legend_orientation(),
-        plot_source = ns("plot"),
         as_of = if (
           is.null(input$as_of) ||
             length(input$as_of) == 0 ||
@@ -3100,11 +3098,8 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
       current_xlim = NULL,
       render_key = NULL,
       plot_ready = FALSE,
-      last_trace_count = 0L,
-      ignore_relayout_events = 0L,
-      ignore_relayout_until = NULL,
-      data = NULL,
-      meta = NULL,
+      view = NULL,
+      traces = NULL,
       payload = NULL
     )
 
@@ -3140,34 +3135,9 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
       req(isTRUE(adaptiveState$active))
       req(!is.null(adaptiveState$payload))
 
-      key_xlim <- if (is.null(xlim)) {
-        "full"
-      } else if (is.list(xlim) && !inherits(xlim, "POSIXt")) {
-        paste(
-          names(xlim),
-          vapply(
-            xlim,
-            function(axis_xlim) {
-              if (is.null(axis_xlim)) {
-                return("auto")
-              }
-              paste(format(axis_xlim, tz = "UTC", usetz = TRUE), collapse = "|")
-            },
-            character(1)
-          ),
-          collapse = ";"
-        )
-      } else {
-        paste(format(xlim, tz = "UTC", usetz = TRUE), collapse = "|")
-      }
       target_bins <- adaptive_target_bins()
       legend_orientation <- current_legend_orientation()
-      render_key <- paste(
-        key_xlim,
-        target_bins,
-        legend_orientation,
-        sep = "::"
-      )
+      render_key <- list(YGwater:::viewport_xlim_key(xlim), target_bins, legend_orientation)
 
       if (!force && identical(adaptiveState$render_key, render_key)) {
         return(invisible(NULL))
@@ -3175,35 +3145,28 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
 
       needs_full_plot <- full_render || !isTRUE(adaptiveState$plot_ready)
 
-      if (
-        !is.null(prebuilt) &&
-          identical(prebuilt$xlim, xlim) &&
-          identical(prebuilt$n_bins, as.integer(target_bins)) &&
-          identical(prebuilt$legend_orientation, legend_orientation)
-      ) {
-        output$plot <- plotly::renderPlotly({
-          prebuilt$plot
-        })
-        adaptiveState$current_xlim <- xlim
-        adaptiveState$render_key <- render_key
-        adaptiveState$last_trace_count <- prebuilt$trace_count
-        adaptiveState$plot_ready <- TRUE
-        return(invisible(NULL))
+      previous_view <- if (is.null(prebuilt)) adaptiveState$view else prebuilt
+      build_view <- function(widget, previous_view) {
+        YGwater:::viewport_adaptive_plot(
+          payload = adaptiveState$payload,
+          source = ns("plot"),
+          xlim = xlim,
+          n_bins = target_bins,
+          legend_orientation = legend_orientation,
+          build_plot = widget,
+          previous_view = previous_view,
+          keep_summaries = FALSE
+        )
       }
+      built <- build_view(needs_full_plot, previous_view)
 
-      built <- YGwater:::viewport_adaptive_plot(
-        payload = adaptiveState$payload,
-        source = ns("plot"),
-        xlim = xlim,
-        n_bins = target_bins,
-        legend_orientation = legend_orientation,
-        build_plot = needs_full_plot
-      )
-
-      old_trace_count <- adaptiveState$last_trace_count
+      previous_xlim <- adaptiveState$current_xlim
+      previous_traces <- adaptiveState$traces
+      traces <- built$trace_bundle$traces
       adaptiveState$current_xlim <- xlim
       adaptiveState$render_key <- render_key
-      adaptiveState$last_trace_count <- built$trace_bundle$trace_count
+      adaptiveState$view <- built$view
+      adaptiveState$traces <- traces
 
       if (needs_full_plot) {
         output$plot <- plotly::renderPlotly({
@@ -3213,23 +3176,16 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
         return(invisible(NULL))
       }
 
+      patch <- YGwater:::viewport_trace_patch(previous_traces, traces)
+      if (is.null(patch)) {
+        # Adding or removing a ribbon can also create or remove an axis.
+        # Rebuild once with the geometry already computed for this viewport.
+        replacement <- build_view(TRUE, built$view)$plot
+        output$plot <- plotly::renderPlotly(replacement)
+        return(invisible(NULL))
+      }
+
       proxy <- plotly::plotlyProxy("plot", session)
-      if (old_trace_count > 0) {
-        proxy <- plotly::plotlyProxyInvoke(
-          proxy,
-          "deleteTraces",
-          seq_len(old_trace_count) - 1L
-        )
-      }
-
-      if (built$trace_bundle$trace_count > 0) {
-        proxy <- plotly::plotlyProxyInvoke(
-          proxy,
-          "addTraces",
-          built$trace_bundle$traces
-        )
-      }
-
       xaxis_names <- adaptiveState$payload$xaxis_names
       if (is.null(xaxis_names) || length(xaxis_names) == 0) {
         xaxis_names <- "xaxis"
@@ -3237,13 +3193,15 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
       if (is.list(xlim) && !inherits(xlim, "POSIXt")) {
         xaxis_names <- adaptiveState$payload$series_xaxis_names
       }
+      axis_limit <- function(limits, axis_name) {
+        if (is.list(limits) && !inherits(limits, "POSIXt")) limits[[axis_name]] else limits
+      }
       relayout_args <- do.call(
         c,
         lapply(xaxis_names, function(axis_name) {
-          axis_xlim <- if (is.list(xlim) && !inherits(xlim, "POSIXt")) {
-            xlim[[axis_name]]
-          } else {
-            xlim
+          axis_xlim <- axis_limit(xlim, axis_name)
+          if (identical(as.numeric(axis_xlim), as.numeric(axis_limit(previous_xlim, axis_name)))) {
+            return(NULL)
           }
           if (is.null(axis_xlim)) {
             return(stats::setNames(
@@ -3258,12 +3216,17 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
           )
         })
       )
-      do.call(
-        plotly::plotlyProxyInvoke,
-        c(list(p = proxy, method = "relayout"), relayout_args)
-      )
-      adaptiveState$ignore_relayout_events <- 1L
-      adaptiveState$ignore_relayout_until <- Sys.time() + 2
+      if (length(patch$indices)) {
+        if (length(relayout_args)) {
+          # Update geometry and axis bounds in one browser redraw.
+          plotly::plotlyProxyInvoke(proxy, "update", patch$data, relayout_args, I(patch$indices))
+          return(invisible(NULL))
+        }
+        plotly::plotlyProxyInvoke(proxy, "restyle", patch$data, I(patch$indices))
+      }
+      if (length(relayout_args)) {
+        plotly::plotlyProxyInvoke(proxy, "relayout", relayout_args)
+      }
     }
 
     # ExtendedTask that does the heavy plotting work
@@ -3323,6 +3286,17 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                 plot_resolution <- NULL
               } else {
                 plot_resolution <- tolower(plot_resolution[[1]])
+              }
+
+              initial_view <- function(payload, xlim) {
+                n_bins <- suppressWarnings(as.integer(req$initial_target_bins))
+                if (length(n_bins) != 1L || is.na(n_bins) || n_bins < 1L) {
+                  n_bins <- 700L
+                }
+                YGwater:::viewport_adaptive_plot(
+                  payload = payload, xlim = xlim, n_bins = n_bins,
+                  build_plot = FALSE, keep_summaries = FALSE
+                )$view
               }
 
               normalize_plot_result <- function(result) {
@@ -3955,17 +3929,6 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                   return(trace_data)
                 }
 
-                supported_types <- c(
-                  "delete",
-                  "trim",
-                  "offset linear",
-                  "drift linear",
-                  "scale"
-                )
-                if (any(!(corrections$correction_type %in% supported_types))) {
-                  return(NULL)
-                }
-
                 for (i in seq_len(nrow(corrections))) {
                   corr <- corrections[i]
                   idx <- trace_data$datetime >= corr$start_dt &
@@ -4096,23 +4059,10 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                   trace_data[value < -100 & !is.na(value), value := NA_real_]
                 }
 
-                rollmedian <- zoo::rollapply(
-                  trace_data$value,
-                  width = req$filter,
-                  FUN = "median",
-                  align = "center",
-                  fill = "extend",
-                  na.rm = TRUE
-                )
-                rollmad <- zoo::rollapply(
-                  trace_data$value,
-                  width = req$filter,
-                  FUN = "mad",
-                  align = "center",
-                  fill = "extend",
-                  na.rm = TRUE
-                )
-                outlier <- abs(trace_data$value - rollmedian) > 5 * rollmad
+                 outlier <- YGwater:::continuous_rolling_outliers(
+                   trace_data$value,
+                   req$filter
+                 )
                 trace_data$value[outlier] <- NA_real_
                 trace_data
               }
@@ -4120,9 +4070,9 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
               fetch_fast_basic_traces <- function(meta_rows) {
                 ids <- as.numeric(meta_rows$timeseries_id)
                 traces <- stats::setNames(vector("list", length(ids)), ids)
-                eligible <- data.table::copy(meta_rows[
+                eligible <- meta_rows[
                   !is.na(timeseries_type) & timeseries_type == "basic"
-                ])
+                ]
                 if (!nrow(eligible)) {
                   return(traces)
                 }
@@ -4164,24 +4114,11 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                 )
                 min_start <- min(eligible$fetch_start)
                 max_end <- max(eligible$fetch_end)
-                trace_data <- YGwater::dbGetQueryDT(
-                  con,
-                  paste0(
-                    "SELECT timeseries_id, datetime, value, imputed
-                 FROM continuous.measurements_continuous
-                 WHERE timeseries_id IN (",
-                    ids_sql,
-                    ") AND datetime BETWEEN $1 AND $2
-                 ORDER BY timeseries_id, datetime ASC;"
-                  ),
-                  params = list(min_start, max_end)
-                )
                 corrections <- YGwater::dbGetQueryDT(
                   con,
                   paste0(
                     "SELECT c.timeseries_id, c.start_datetime AS start_dt, c.end_datetime AS end_dt,
-                        c.value1, c.value2, c.timestep_window, c.equation,
-                        ct.correction_type, ct.priority
+                         c.value1, c.value2, c.timestep_window, ct.correction_type
                  FROM continuous.corrections c
                  JOIN continuous.correction_types ct
                    ON c.correction_type = ct.correction_type_id
@@ -4194,6 +4131,20 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                   ),
                   params = list(min_start, max_end)
                 )
+                # The corrected-data fallback owns these series. Avoid reading
+                # their native measurements here as well.
+                simple_types <- c("delete", "trim", "offset linear", "drift linear", "scale")
+                fallback_ids <- corrections[
+                  !correction_type %in% simple_types, unique(timeseries_id)
+                ]
+                eligible <- eligible[!timeseries_id %in% fallback_ids]
+                if (!nrow(eligible)) {
+                  return(traces)
+                }
+
+                eligible <- unique(eligible, by = "timeseries_id")
+                trace_data <- YGwater:::fetch_adaptive_basic_measurements(con, eligible)
+                data.table::setkeyv(trace_data, "timeseries_id")
                 unusable_intervals <- data.table::data.table(
                   timeseries_id = integer(),
                   start_dt = as.POSIXct(character(), tz = "UTC"),
@@ -4221,12 +4172,7 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                 for (i in seq_len(nrow(eligible))) {
                   ts_meta <- eligible[i]
                   ts_id <- ts_meta$timeseries_id[[1]]
-                  trace_i <- data.table::copy(trace_data[
-                    timeseries_id == ts_id &
-                      datetime >= ts_meta$fetch_start[[1]] &
-                      datetime <= ts_meta$fetch_end[[1]],
-                    .(datetime, value, imputed)
-                  ])
+                  trace_i <- trace_data[.(ts_id), .(datetime, value, imputed), nomatch = 0L]
                   if (!nrow(trace_i)) {
                     next
                   }
@@ -4238,9 +4184,7 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                       value1,
                       value2,
                       timestep_window,
-                      equation,
-                      correction_type,
-                      priority
+                      correction_type
                     )
                   ]
                   trace_i <- apply_simple_corrections(trace_i, corrections_i)
@@ -4399,6 +4343,8 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                 )
                 meta_rows <- fetch_timeseries_plot_metadata(ids)
                 colors <- palette_for_series(length(ids))
+                # Automatic plots on this path retain native readings for both
+                # the trace and its download, even over long date ranges.
                 use_fast_trace <- is.null(req$as_of) &&
                   (is.null(plot_resolution) ||
                     identical(plot_resolution, "max"))
@@ -4659,24 +4605,6 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                 } else {
                   selected_xlim
                 }
-                initial_target_bins <- suppressWarnings(
-                  as.integer(req$initial_target_bins)
-                )
-                if (
-                  length(initial_target_bins) != 1L ||
-                    is.na(initial_target_bins) ||
-                    initial_target_bins < 1L
-                ) {
-                  initial_target_bins <- 700L
-                }
-                initial_legend_orientation <- if (
-                  length(req$initial_legend_orientation) == 1L &&
-                    req$initial_legend_orientation %in% c("h", "v")
-                ) {
-                  req$initial_legend_orientation
-                } else {
-                  "v"
-                }
                 adaptive_payload <- list(
                   series = series,
                   layout = layout,
@@ -4691,14 +4619,7 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                     NULL
                   }
                 )
-                initial_plot <- YGwater:::viewport_adaptive_plot(
-                  payload = adaptive_payload,
-                  source = req$plot_source,
-                  xlim = initial_xlim,
-                  n_bins = initial_target_bins,
-                  legend_orientation = initial_legend_orientation,
-                  build_plot = TRUE
-                )
+                view <- initial_view(adaptive_payload, initial_xlim)
                 plot_data <- if (length(payloads) == 1L) {
                   payloads[[1]]$data
                 } else {
@@ -4720,14 +4641,7 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                   adaptive = list(
                     mode = paste0("timeseries_", mode),
                     initial_xlim = initial_xlim,
-                    initial_render = list(
-                      plot = initial_plot$plot,
-                      trace_count = initial_plot$trace_bundle$trace_count,
-                      xlim = initial_xlim,
-                      n_bins = initial_target_bins,
-                      legend_orientation = initial_legend_orientation
-                    ),
-                    meta = list(),
+                    initial_view = view,
                     payload = adaptive_payload
                   )
                 )
@@ -5043,7 +4957,7 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                   selected_xlim <- range(trace_x_values, na.rm = TRUE)
                 }
 
-                list(
+                result <- list(
                   mode = "adaptive_plot",
                   data = if (length(overlap_payloads) == 1) {
                     overlap_payloads[[1]]$data
@@ -5056,7 +4970,6 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                   adaptive = list(
                     mode = "overlap",
                     initial_xlim = selected_xlim,
-                    meta = list(),
                     payload = list(
                       series = series,
                       layout = if (length(overlap_payloads) > 1) {
@@ -5083,6 +4996,8 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
                     )
                   )
                 )
+                result$adaptive$initial_view <- initial_view(result$adaptive$payload, selected_xlim)
+                result
               }
 
               if (plot_type == "timeseries") {
@@ -5278,11 +5193,8 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
       adaptiveState$current_xlim <- NULL
       adaptiveState$render_key <- NULL
       adaptiveState$plot_ready <- FALSE
-      adaptiveState$last_trace_count <- 0L
-      adaptiveState$ignore_relayout_events <- 0L
-      adaptiveState$ignore_relayout_until <- NULL
-      adaptiveState$data <- NULL
-      adaptiveState$meta <- NULL
+      adaptiveState$view <- NULL
+      adaptiveState$traces <- NULL
       adaptiveState$payload <- NULL
       historic_stats_caption(NULL)
       plot_notes(NULL)
@@ -5332,38 +5244,33 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
         }
         adaptiveState$active <- TRUE
         adaptiveState$mode <- result$adaptive$mode
-        adaptiveState$current_xlim <- NULL
-        if (!is.null(result$adaptive$initial_xlim)) {
-          adaptiveState$current_xlim <- result$adaptive$initial_xlim
-        }
+        adaptiveState$current_xlim <- result$adaptive$initial_xlim
         adaptiveState$render_key <- NULL
         adaptiveState$plot_ready <- FALSE
-        adaptiveState$last_trace_count <- 0L
-        adaptiveState$ignore_relayout_events <- 0L
-        adaptiveState$ignore_relayout_until <- NULL
-        adaptiveState$data <- result$data
-        adaptiveState$meta <- result$adaptive$meta
-        adaptiveState$payload <- result$adaptive$payload
-        if (!is.null(result$adaptive$initial_render)) {
-          plot_series_data <- if (length(adaptiveState$payload$series) == 1L) {
+        adaptiveState$view <- NULL
+        adaptiveState$traces <- NULL
+        payload <- result$adaptive$payload
+        if (!is.null(payload$series[[1L]]$data_index)) {
+          plot_series_data <- if (length(payload$series) == 1L) {
             list(result$data)
           } else {
             result$data
           }
-          for (i in seq_along(adaptiveState$payload$series)) {
-            series_item <- adaptiveState$payload$series[[i]]
+          for (i in seq_along(payload$series)) {
+            series_item <- payload$series[[i]]
             series_data <- plot_series_data[[series_item$data_index]]
             series_item$trace_data <- series_data$trace_data
             series_item$range_data <- series_data$range_data
             series_item$data_index <- NULL
-            adaptiveState$payload$series[[i]] <- series_item
+            payload$series[[i]] <- series_item
           }
         }
+        adaptiveState$payload <- YGwater:::viewport_prepare_adaptive_payload(payload)
         historic_stats_caption(result$historic_stats_caption)
         render_adaptive_plot(
           xlim = adaptiveState$current_xlim,
           force = TRUE,
-          prebuilt = result$adaptive$initial_render
+          prebuilt = result$adaptive$initial_view
         )
       } else {
         adaptiveState$active <- FALSE
@@ -5371,11 +5278,8 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
         adaptiveState$current_xlim <- NULL
         adaptiveState$render_key <- NULL
         adaptiveState$plot_ready <- FALSE
-        adaptiveState$last_trace_count <- 0L
-        adaptiveState$ignore_relayout_events <- 0L
-        adaptiveState$ignore_relayout_until <- NULL
-        adaptiveState$data <- NULL
-        adaptiveState$meta <- NULL
+        adaptiveState$view <- NULL
+        adaptiveState$traces <- NULL
         adaptiveState$payload <- NULL
 
         output$plot <- plotly::renderPlotly({
@@ -5892,22 +5796,6 @@ contPlotAdaptive <- function(id, language, windowDims, inputs) {
         ))
         if (!has_xaxis_change) {
           return()
-        }
-        if (adaptiveState$ignore_relayout_events > 0L) {
-          if (
-            is.null(adaptiveState$ignore_relayout_until) ||
-              Sys.time() <= adaptiveState$ignore_relayout_until
-          ) {
-            adaptiveState$ignore_relayout_events <-
-              adaptiveState$ignore_relayout_events - 1L
-            if (adaptiveState$ignore_relayout_events == 0L) {
-              adaptiveState$ignore_relayout_until <- NULL
-            }
-            return()
-          }
-
-          adaptiveState$ignore_relayout_events <- 0L
-          adaptiveState$ignore_relayout_until <- NULL
         }
         if (
           identical(adaptiveState$mode, "timeseries_subplots") &&

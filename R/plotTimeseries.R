@@ -969,9 +969,7 @@ plotTimeseries <- function(
   ## fetch trace and range data ###################
   # Trace data first
   if (trace_data_is_preprocessed) {
-    trace_data <- data.table::copy(data.table::as.data.table(
-      preprocessed_trace_data
-    ))
+    trace_data <- data.table::as.data.table(preprocessed_trace_data)
     required_trace_columns <- c("datetime", "value", "imputed")
     if (raw) {
       required_trace_columns <- c(required_trace_columns, "value_raw")
@@ -1061,9 +1059,7 @@ plotTimeseries <- function(
   # Range data
   if (historic_range) {
     if (!is.null(preprocessed_range_data)) {
-      range_data <- data.table::copy(data.table::as.data.table(
-        preprocessed_range_data
-      ))
+      range_data <- data.table::as.data.table(preprocessed_range_data)
       required_range_columns <- c("datetime", "min", "max", "q75", "q25")
       if (!all(required_range_columns %in% names(range_data))) {
         stop(
@@ -1334,7 +1330,9 @@ plotTimeseries <- function(
       range_data$q75 <- range_data$q75 + datum_m
     }
   }
-  trace_data <- trace_data[order(trace_data$datetime), ]
+  if (!identical(is.unsorted(trace_data$datetime), FALSE)) {
+    data.table::setorder(trace_data, datetime, na.last = TRUE)
+  }
 
   if (!trace_data_is_preprocessed && !is.null(filter)) {
     # Use the same approach as in ggplotOverlap to filter the value column
@@ -1371,45 +1369,18 @@ plotTimeseries <- function(
         ] <- NA
       }
 
-      rollmedian <- zoo::rollapply(
-        trace_data$value,
-        width = filter,
-        FUN = "median",
-        align = "center",
-        fill = "extend",
-        na.rm = TRUE
-      )
-      rollmad <- zoo::rollapply(
-        trace_data$value,
-        width = filter,
-        FUN = "mad",
-        align = "center",
-        fill = "extend",
-        na.rm = TRUE
-      )
-      outlier <- abs(trace_data$value - rollmedian) > 5 * rollmad
+      outlier <- continuous_rolling_outliers(trace_data$value, filter)
       trace_data$value[outlier] <- NA
     }
   }
 
-  # Fix the range data
-  # Identify rows where stats exist
+  # Only the conventional plot needs the historic range split into runs.
   if (historic_range) {
-    range_data[,
-      has_stats := !is.na(q25) & !is.na(q75) & !is.na(min) & !is.na(max)
-    ]
-
-    # Create a run id that increments each time has_stats changes
-    range_data[, run := data.table::rleid(has_stats)]
-
-    # Keep only runs with data
-    range_runs <- split(
-      range_data[has_stats == TRUE],
-      by = "run",
-      keep.by = FALSE
-    )
-    if (length(range_runs) == 0) {
-      historic_range <- FALSE
+    has_stats <- with(range_data, !is.na(q25) & !is.na(q75) & !is.na(min) & !is.na(max))
+    historic_range <- any(has_stats)
+    if (historic_range && build_plot) {
+      range_data[, run := data.table::rleid(has_stats)]
+      range_runs <- split(range_data[has_stats], by = "run", keep.by = FALSE)
     }
   }
 

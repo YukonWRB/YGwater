@@ -513,78 +513,87 @@ manageBoreholeDocuments <- function(id, language) {
     })
 
     upload_task <- ExtendedTask$new(function(request) {
-      promises::future_promise(seed = NULL, expr = {
-        # Shiny removes its upload tempfile independently of this worker. The
-        # request therefore points to a task-owned copy made before invoke().
-        on.exit(unlink(request$path, force = TRUE), add = TRUE)
+      job <- mirai::mirai(
+        {
+          # Shiny removes its upload tempfile independently of this worker. The
+          # request therefore points to a task-owned copy made before invoke().
+          on.exit(unlink(request$path, force = TRUE), add = TRUE)
 
-        con <- NULL
-        transaction_active <- FALSE
-        tryCatch(
-          {
-            con <- YGwater::AquaConnect(
-              name = request$db$name,
-              host = request$db$host,
-              port = request$db$port,
-              username = request$db$username,
-              password = request$db$password,
-              silent = TRUE
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
+          con <- NULL
+          transaction_active <- FALSE
+          tryCatch(
+            {
+              con <- YGwater::AquaConnect(
+                name = request$db$name,
+                host = request$db$host,
+                port = request$db$port,
+                username = request$db$username,
+                password = request$db$password,
+                silent = TRUE
+              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            DBI::dbExecute(con, "BEGIN")
-            transaction_active <- TRUE
-            on.exit(
-              {
-                if (isTRUE(transaction_active)) {
-                  try(DBI::dbExecute(con, "ROLLBACK"), silent = TRUE)
+              DBI::dbExecute(con, "BEGIN")
+              transaction_active <- TRUE
+              on.exit(
+                {
+                  if (isTRUE(transaction_active)) {
+                    try(DBI::dbExecute(con, "ROLLBACK"), silent = TRUE)
+                  }
+                },
+                add = TRUE,
+                after = FALSE
+              )
+
+              # insertACDocument resolves the indexed file-hash conflict and
+              # returns either the new or existing document ID.
+              result <- YGwater:::with_heif_upload_as_jpeg(
+                request$path,
+                function(upload_path) {
+                  AquaCache::insertACDocument(
+                    path = upload_path,
+                    name = request$name,
+                    type = request$type,
+                    description = request$description,
+                    tags = request$tags,
+                    authors = request$authors,
+                    publish_date = request$publish_date,
+                    url = request$url,
+                    share_with = request$share_with,
+                    geoms = NULL,
+                    con = con
+                  )
                 }
-              },
-              add = TRUE
-            )
-
-            # insertACDocument resolves the indexed file-hash conflict and
-            # returns either the new or existing document ID.
-            result <- YGwater:::with_heif_upload_as_jpeg(
-              request$path,
-              function(upload_path) {
-                AquaCache::insertACDocument(
-                  path = upload_path,
-                  name = request$name,
-                  type = request$type,
-                  description = request$description,
-                  tags = request$tags,
-                  authors = request$authors,
-                  publish_date = request$publish_date,
-                  url = request$url,
-                  share_with = request$share_with,
-                  geoms = NULL,
-                  con = con
-                )
+              )
+              document_id <- as.integer(result$new_document_id[[1]])
+              if (length(document_id) != 1L || is.na(document_id)) {
+                stop("The uploaded document ID was not returned.")
               }
-            )
-            document_id <- as.integer(result$new_document_id[[1]])
-            if (length(document_id) != 1L || is.na(document_id)) {
-              stop("The uploaded document ID was not returned.")
+
+              DBI::dbExecute(
+                con,
+                "INSERT INTO boreholes.boreholes_documents (borehole_id, document_id)
+                 VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING;",
+                params = list(request$borehole_id, document_id)
+              )
+
+              DBI::dbExecute(con, "COMMIT")
+              transaction_active <- FALSE
+
+              list(ok = TRUE, document_id = document_id)
+            },
+            error = function(e) {
+              list(ok = FALSE, message = conditionMessage(e))
             }
-
-            DBI::dbExecute(
-              con,
-              "INSERT INTO boreholes.boreholes_documents (borehole_id, document_id)
-               VALUES ($1, $2)
-               ON CONFLICT DO NOTHING;",
-              params = list(request$borehole_id, document_id)
-            )
-
-            DBI::dbExecute(con, "COMMIT")
-            transaction_active <- FALSE
-
-            list(ok = TRUE, document_id = document_id)
-          },
-          error = function(e) {
-            list(ok = FALSE, message = conditionMessage(e))
-          }
-        )
+          )
+        },
+        request = request,
+        .compute = "YGwater_aqualink"
+      )
+      promises::catch(job, function(error) {
+        unlink(request$path, force = TRUE)
+        list(ok = FALSE, message = conditionMessage(error))
       })
     }) |>
       bslib::bind_task_button("upload_and_associate")
