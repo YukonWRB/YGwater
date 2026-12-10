@@ -202,6 +202,11 @@ test_that("result identity conflicts identify the matching preview row or databa
       if (grepl("FROM discrete.import_sources", statement, fixed = TRUE)) {
         return(data.frame(import_source_id = 1L, source_code = "BV"))
       }
+      if (
+        grepl("SELECT s.sample_id, sd.document_id", statement, fixed = TRUE)
+      ) {
+        return(data.frame(sample_id = integer(), document_id = integer()))
+      }
       if (grepl("FROM discrete.samples WHERE", statement, fixed = TRUE)) {
         target <- rows[1L, ]
         target$sample_id <- 19L
@@ -337,11 +342,36 @@ test_that("an approved replacement updates the stored result and rejects a concu
   commands <- character()
   replacement <- NULL
   sample_update <- NULL
+  move_sample <- FALSE
+  visit_id <- NA_integer_
+  documents_to_lock <- NULL
+  documents_to_sync <- NULL
+  local_mocked_bindings(
+    lock_sample_documents = function(con, document_ids) {
+      documents_to_lock <<- document_ids
+    },
+    sync_sample_document_visibility = function(con, document_ids, sample_ids) {
+      documents_to_sync <<- sample_ids
+    },
+    .package = "YGwater"
+  )
   updated <- 1L
+  fail_insert <- FALSE
   local_mocked_bindings(
     dbListFields = function(...) character(),
     dbDisconnect = function(...) NULL,
-    dbGetQuery = function(conn, statement, ...) {
+    dbGetQuery = function(conn, statement, params = NULL, ...) {
+      if (startsWith(statement, "DELETE FROM discrete.results")) {
+        commands <<- c(commands, "remove stored result")
+        expect_identical(params, list(23L, 19L, "v1"))
+        return(data.frame(version = "v1"))
+      }
+      if (startsWith(statement, "UPDATE discrete.results")) {
+        commands <<- c(commands, "edit stored result")
+        expect_identical(params[1:3], list(21L, 19L, "v1"))
+        expect_match(params[[4L]], '"result_type_id":2', fixed = TRUE)
+        return(data.frame(version = "v2"))
+      }
       if (grepl("FROM discrete.import_sources", statement, fixed = TRUE)) {
         return(data.frame(
           import_source_id = integer(),
@@ -353,12 +383,29 @@ test_that("an approved replacement updates the stored result and rejects a concu
         target$sample_id <- 19L
         target$sample_version <- "current"
         target$sample_note <- NA_character_
+        target$location_id <- 34L
+        target$media_id <- 1L
+        target$field_visit_id <- visit_id
         return(target)
+      }
+      if (
+        grepl("SELECT s.sample_id, sd.document_id", statement, fixed = TRUE)
+      ) {
+        if (move_sample) {
+          return(data.frame(sample_id = 19L, document_id = 81L))
+        }
+        return(data.frame(sample_id = integer(), document_id = integer()))
+      }
+      if (grepl("FROM field.field_visits", statement, fixed = TRUE)) {
+        return(data.frame(location_id = 34L, sub_location_id = NA_integer_))
       }
       if (grepl("INSERT INTO discrete.samples", statement, fixed = TRUE)) {
         return(data.frame(sample_id = 20L))
       }
       if (grepl("INSERT INTO discrete.results", statement, fixed = TRUE)) {
+        if (fail_insert) {
+          stop("Incoming result failed")
+        }
         return(data.frame(result_id = 22L))
       }
       if (grepl("SELECT result_id AS stored_id", statement, fixed = TRUE)) {
@@ -433,6 +480,65 @@ test_that("an approved replacement updates the stored result and rejects a concu
   expect_identical(preferred_field$replaced_result_ids, 21L)
   expect_true(replacement[[14L]])
   expect_true(is.na(replacement[[15L]]))
+
+  move_sample <- TRUE
+  request$df$location_id[1L] <- 35L
+  request$df$media_id[1L] <- 2L
+  request$df$sampling_org_id[1L] <- 14L
+  request$locations <- rbind(
+    request$locations,
+    data.frame(location_id = 35L, name = "New site")
+  )
+  moved <- worker$addDiscData_run_upload(request)
+  expect_true(moved$ok, info = moved$message)
+  expect_identical(
+    sample_update,
+    list(35L, 2L, 14L, "Field notes from the incoming sample", 19L)
+  )
+  expect_identical(documents_to_lock, 81L)
+  expect_identical(documents_to_sync, 19L)
+
+  visit_id <- 12L
+  sample_update <- NULL
+  rejected_move <- worker$addDiscData_run_upload(request)
+  expect_false(rejected_move$ok)
+  expect_match(rejected_move$message, "must use its field visit's location")
+  expect_null(sample_update)
+  expect_identical(tail(commands, 1L), "ROLLBACK")
+
+  visit_id <- NA_integer_
+  request$stored_result_changes <- list(
+    "21" = list(
+      result_id = 21L,
+      sample_id = 19L,
+      sample_key = "source-measurement",
+      stored_version = "v1",
+      new_values = list(result_type_id = 2L)
+    ),
+    "23" = list(
+      result_id = 23L,
+      sample_id = 19L,
+      sample_key = "source-measurement",
+      stored_version = "v1",
+      new_values = NULL
+    )
+  )
+  with_changes <- worker$addDiscData_run_upload(request)
+  expect_true(with_changes$ok, info = with_changes$message)
+  expect_identical(with_changes$edited_stored_results, 1L)
+  expect_identical(with_changes$removed_stored_results, 1L)
+  expect_identical(replacement[[13L]], "v2")
+
+  commands <- character()
+  fail_insert <- TRUE
+  failed <- worker$addDiscData_run_upload(request)
+  expect_false(failed$ok)
+  expect_match(failed$message, "Incoming result failed")
+  expect_identical(
+    commands[1:3],
+    c("BEGIN", "remove stored result", "edit stored result")
+  )
+  expect_identical(tail(commands, 1L), "ROLLBACK")
 })
 
 test_that("upload review requires confirmation of distinct samples and each conflicting result", {

@@ -29,6 +29,16 @@ discrete_result_editor_fixture <- function(
     "selected_result_rows",
     "selected_results",
     "selected_result_row",
+    "stored_results_sample",
+    "show_stored_results",
+    "stored_result_changes",
+    "stored_result_cache",
+    "stored_results_revision",
+    "stored_results",
+    "displayed_stored_results",
+    "result_table_indices",
+    "selected_stored_change",
+    "stage_stored_result_change",
     "upload_plan",
     "parameter_requirement",
     "is_field_result_type"
@@ -38,7 +48,8 @@ discrete_result_editor_fixture <- function(
     "manual_lab_metadata",
     "sample_editor_state",
     "selected_sample_results_heading",
-    "possible_sample_matches"
+    "possible_sample_matches",
+    "undo_stored_result"
   )
   if (sample_form) {
     assignments <- c(
@@ -50,6 +61,7 @@ discrete_result_editor_fixture <- function(
       "sample_editor_refresh",
       "last_sample_editor_values",
       "sample_bulk_columns",
+      "sample_bulk_associations",
       "linked_sample_choices",
       "linked_sample_input",
       "read_linked_sample_input",
@@ -62,12 +74,10 @@ discrete_result_editor_fixture <- function(
       outputs,
       "sample_editor",
       "stored_results_toggle",
-      "stored_results_table",
       "sample_link_title",
       "sample_link_body",
       "sample_link_action"
     )
-    assignments <- c(assignments, "stored_results_sample")
   }
   if (tables) {
     assignments <- c(assignments, "result_display", "result_parameter_choices")
@@ -84,6 +94,7 @@ discrete_result_editor_fixture <- function(
     quote(input$new_result),
     quote(input$new_sample),
     quote(input$remove_result),
+    quote(input$undo_stored_result_change),
     quote(input$remove_sample),
     quote(data$preview_base),
     quote(selected_sample_key()),
@@ -95,7 +106,7 @@ discrete_result_editor_fixture <- function(
       list(
         quote(sample_editor_values()),
         quote(input$confirm_sample_merge),
-        quote(input$save_linked_sample),
+        quote(input$save_sample),
         quote(input$unlink_existing_sample)
       )
     )
@@ -193,6 +204,11 @@ discrete_result_editor_fixture <- function(
     pending_sample_merge <- reactiveVal(NULL)
     sample_merge_number <- reactiveVal(0L)
     con <- "db"
+    check_results <- list(
+      can_update = TRUE,
+      can_delete = TRUE,
+      can_check_dependencies = TRUE
+    )
     modal <- reactiveVal(NULL)
     modal_opens <- reactiveVal(0L)
     showModal <- function(ui) {
@@ -217,7 +233,10 @@ discrete_result_editor_fixture <- function(
       group_code = "TRIP-1",
       group_name = "Field trip"
     ))
-    media <- data.frame(media_id = 1L, media_type = "Freshwater")
+    media <- data.frame(
+      media_id = 1:2,
+      media_type = c("Freshwater", "Groundwater")
+    )
     collection_methods <- data.frame(
       collection_method_id = 1L,
       collection_method = "Bottle"
@@ -229,8 +248,13 @@ discrete_result_editor_fixture <- function(
       requires_sample_group = FALSE
     )
     organizations <- reactiveVal(data.frame(
-      organization_id = 1L,
-      name = "Organization"
+      organization_id = 1:4,
+      name = c(
+        "Organization",
+        "Contributor Org",
+        "Commissioning Org",
+        "Sampling Org"
+      )
     ))
     can_create_organization <- TRUE
     can_create_observer <- TRUE
@@ -918,7 +942,7 @@ test_that("the complete sample form renders for selected and new samples", {
   })
 })
 
-test_that("sample bulk edits stage only the chosen field on current unlinked samples", {
+test_that("bulk collection edits include linked samples and preserve unrelated inputs", {
   fixture <- discrete_result_editor_fixture(sample_form = TRUE)
   shiny::testServer(fixture$server, {
     others <- fixture$rows[c(1L, 1L), ]
@@ -946,7 +970,9 @@ test_that("sample bulk edits stage only the chosen field on current unlinked sam
           paste0(c("edit_sample_", "apply_sample_"), field)
         )
       )
-      original[[sample_bulk_columns[[field]]]][seq_len(4L)] <- 1L
+      original[[sample_bulk_columns[[field]]]][
+        if (field == "group") 1:4 else 1:5
+      ] <- 1L
       expect_identical(data$df, original)
     }
     session$setInputs(edit_sample_owner = "", apply_sample_owner = 2L)
@@ -1003,7 +1029,17 @@ test_that("sample bulk edits stage only the chosen field on current unlinked sam
       fixed = TRUE
     )
     session$setInputs(sample_location_summary_rows_selected = 3L)
-    expect_false(grepl("Apply to all", output$sample_editor$html, fixed = TRUE))
+    expect_match(output$sample_editor$html, "Apply to all", fixed = TRUE)
+    expect_false(grepl(
+      "apply_sample_group",
+      output$sample_editor$html,
+      fixed = TRUE
+    ))
+    session$setInputs(
+      edit_sample_sampling_org = "4",
+      apply_sample_sampling_org = 2L
+    )
+    expect_identical(data$df$sampling_org_id, c(rep(4L, 5), NA_integer_))
   })
 })
 
@@ -1052,6 +1088,12 @@ test_that("linked sample metadata fills blanks and supports custom conflict choi
     target$share_json <- '["editors"]'
     target$sample_note <- ""
     target$purge_volume_l <- 4
+    target$contributor <- 2L
+    target$commissioning_org_id <- 3L
+    target$sampling_org_id <- 4L
+    target$group_json <- '[1]'
+    target$qualifier_json <- '[1]'
+    target$sampler_json <- '[1]'
     session$setInputs(sample_location_summary_rows_selected = 1L)
     show_sample_link_dialog(
       "Review matches",
@@ -1088,6 +1130,22 @@ test_that("linked sample metadata fills blanks and supports custom conflict choi
     expect_identical(data$df$purge_volume_l[ix], rep(5, length(ix)))
     expect_identical(sample_share_map()[[key]], "editors")
     expect_match(output$sample_editor$html, "Field note from the workbook")
+    expect_match(output$sample_editor$html, "Sample datetime UTC", fixed = TRUE)
+    expect_match(
+      output$sample_editor$html,
+      '<option value="2" selected>Contributor Org',
+      fixed = TRUE
+    )
+    expect_match(
+      output$sample_editor$html,
+      '<option value="3" selected>Commissioning Org',
+      fixed = TRUE
+    )
+    expect_match(
+      output$sample_editor$html,
+      '<option value="4" selected>Sampling Org',
+      fixed = TRUE
+    )
     expect_match(
       output$sample_editor$html,
       "Pending updates include Purge volume",
@@ -1103,25 +1161,82 @@ test_that("linked sample metadata fills blanks and supports custom conflict choi
       fixed = TRUE
     ))
     old_results <- selected_results()$result
+    stored <- data$df[ix[1L], fixture$env$addDiscData_stored_result_fields()]
+    stored$result_id <- 101L
+    stored$sample_id <- 16L
+    stored$stored_version <- "version"
+    stored$protected <- FALSE
+    stored$result <- 7.5
+    stored$result_type_id <- 1L
+    conditions <- '{"reference_temperature_kelvin":293.15,"custom":"stored"}'
+    stored$analysis_conditions <- structure(conditions, class = "pq_jsonb")
+    reads <- 0L
     local_mocked_bindings(
       dbGetQuery = function(con, statement, params) {
+        reads <<- reads + 1L
         expect_identical(params, list(16L))
-        data.frame(Parameter = "Water temperature", `Result value` = 7.5)
+        expect_match(statement, "WHERE r.sample_id = $1", fixed = TRUE)
+        expect_false(grepl("results_metadata_en", statement, fixed = TRUE))
+        stored
       },
       .package = "DBI"
     )
     session$setInputs(show_stored_results = TRUE)
-    expect_match(output$stored_results_table, "Water temperature")
-    expect_identical(selected_results()$result, old_results)
-    session$setInputs(
-      linked_sample_datetime = "2026-11-01 12:00:00",
-      linked_sample_collection_method_id = "1",
-      linked_sample_sample_type_id = "1",
-      linked_sample_owner = "1",
-      linked_sample_purge_volume_l = 5,
-      linked_sample_sample_note = "Edited field note",
-      save_linked_sample = 1L
+    expect_match(
+      output$selected_sample_results_heading$html,
+      "New and existing results"
     )
+    expect_identical(selected_results()$result, c(old_results, 7.5))
+    expect_identical(
+      tail(selected_results()$analysis_conditions, 1L),
+      conditions
+    )
+    session$setInputs(data_table_rows_selected = length(old_results) + 1L)
+    expect_identical(selected_result_row()$result_id, 101L)
+    session$setInputs(
+      manual_parameter = "1",
+      manual_matrix_state = "1",
+      manual_result_type = "2",
+      manual_result_value_type = "1",
+      manual_result = 7.5,
+      add_manual_result = 1L
+    )
+    expect_identical(
+      stored_result_changes()[["101"]]$new_values$result_type_id,
+      2L
+    )
+    expect_identical(data$df$result_type_id[ix], rep(2L, length(ix)))
+    session$setInputs(remove_result = 1L)
+    expect_identical(selected_result_row()$mapping_status, "Removal pending")
+    expect_null(stored_result_changes()[["101"]]$new_values)
+    session$setInputs(undo_stored_result_change = 1L)
+    expect_length(stored_result_changes(), 0L)
+    expect_identical(selected_result_row()$result_type_id, 1L)
+    session$setInputs(show_stored_results = FALSE)
+    expect_identical(selected_results()$result, old_results)
+    session$setInputs(show_stored_results = TRUE)
+    expect_identical(reads, 1L)
+    new_location <- locations()
+    new_location[2L, ] <- list(2L, "Station B", "B", "")
+    locations(new_location)
+    session$setInputs(
+      edit_sample_datetime = "2026-11-01 12:00:00",
+      edit_sample_location = "2",
+      edit_sample_sublocation = "",
+      edit_sample_media = "2",
+      edit_sample_method = "1",
+      edit_sample_type = "1",
+      edit_sample_owner = "1",
+      edit_sample_contributor = "2",
+      edit_sample_commissioning_org = "3",
+      edit_sample_sampling_org = "4",
+      edit_sample_purge_volume = 5,
+      edit_sample_note = "Edited field note",
+      save_sample = 1L
+    )
+    expect_identical(data$df$location_id[ix], rep(2L, length(ix)))
+    expect_identical(data$df$media_id[ix], rep(2L, length(ix)))
+    expect_identical(data$df$sampling_org_id[ix], rep(4L, length(ix)))
     expect_identical(
       data$df$sample_note[ix],
       rep("Edited field note", length(ix))
