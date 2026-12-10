@@ -12,6 +12,7 @@ WQReportUI <- function(id) {
     card(
       card_body(
         class = "custom-card",
+        savedInputSetsUI(ns("saved_sets")),
         uiOutput(ns("main"))
       ) # End card_body
     ) # End card
@@ -22,6 +23,19 @@ WQReportUI <- function(id) {
 WQReport <- function(id, mdb_files, language) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
+    connection_version <- session$userData$AquaCache_version
+    if (!is.function(connection_version)) {
+      connection_version <- reactiveVal(0L)
+    }
+    main_ready <- reactiveVal(NULL)
+    selectors_ready <- reactiveVal(NULL)
+    tolerances_ready <- reactiveVal(NULL)
+    guidelines_ready <- reactiveVal(NULL)
+    binding_marker <- function(id, token) {
+      value <- YGwater:::shiny_ui_ready_token()
+      token(value)
+      YGwater:::shiny_ui_ready(ns(id), value)
+    }
     configured_mdb_files <- unique(as.character(mdb_files))
     configured_mdb_files <- configured_mdb_files[
       !is.na(configured_mdb_files) &
@@ -231,7 +245,7 @@ WQReport <- function(id, mdb_files, language) {
         format(Sys.Date() - 30, "%Y-%m-%d")
       )
       tagList(
-        YGwater:::shiny_ui_ready(ns("main_ready")),
+        binding_marker("main_ready", main_ready),
         uiOutput(ns("data_source_ui")),
         conditionalPanel(
           ns = ns,
@@ -506,7 +520,7 @@ WQReport <- function(id, mdb_files, language) {
         ) # Hidden; triggered automatically if 'go' is successful
       )
     }) %>%
-      bindEvent(language$language, ac_metadata_loaded())
+      bindEvent(language$language, ac_metadata_loaded(), connection_version())
 
     output$data_source_ui <- renderUI({
       if (!eqwin_available) {
@@ -530,7 +544,7 @@ WQReport <- function(id, mdb_files, language) {
         selected = saved_input("data_source", "EQ")
       )
     }) %>%
-      bindEvent(language$language)
+      bindEvent(language$language, connection_version())
 
     output$EQWin_source_ui <- renderUI({
       if (!eqwin_available) {
@@ -598,7 +612,7 @@ WQReport <- function(id, mdb_files, language) {
         )
       )
     }) %>%
-      bindEvent(language$language)
+      bindEvent(language$language, connection_version())
 
     output$standard_note <- renderUI({
       req(language$language)
@@ -612,7 +626,20 @@ WQReport <- function(id, mdb_files, language) {
       bindEvent(language$language)
 
     observeEvent(
-      selected_data_source(),
+      connection_version(),
+      {
+        for (key in names(reactiveValuesToList(saved_inputs))) {
+          saved_inputs[[key]] <- NULL
+        }
+        ac_metadata_loaded(FALSE)
+      },
+      priority = 100L,
+      ignoreInit = TRUE,
+      ignoreNULL = FALSE
+    )
+
+    observeEvent(
+      list(selected_data_source(), connection_version()),
       {
         if (
           !identical(selected_data_source(), "AC") ||
@@ -732,6 +759,7 @@ WQReport <- function(id, mdb_files, language) {
     # report's selected-filter date matching is then mirrored in memory, so
     # selector changes never trigger another database query.
     ac_selector_results <- reactive({
+      connection_version()
       empty <- data.frame(
         requested_date = as.Date(character()),
         location_id = integer(),
@@ -840,18 +868,22 @@ WQReport <- function(id, mdb_files, language) {
             duration = NULL,
             closeButton = TRUE
           )
-          empty
+          structure(empty, query_failed = TRUE)
         }
       )
     })
 
-    ac_selector_choices <- reactive({
+    ac_choices_for <- function(
+      available,
+      parameters,
+      matrix_states,
+      sample_fractions
+    ) {
       empty <- list(
         parameters = integer(),
         matrix_states = integer(),
         sample_fractions = integer()
       )
-      available <- ac_selector_results()
       if (is.null(available) || !nrow(available)) {
         if (is.null(available)) {
           return(NULL)
@@ -859,13 +891,13 @@ WQReport <- function(id, mdb_files, language) {
         return(empty)
       }
 
-      selected_ids <- function(id) {
-        value <- suppressWarnings(as.integer(input[[id]]))
+      selected_ids <- function(value) {
+        value <- suppressWarnings(as.integer(value))
         unique(value[!is.na(value)])
       }
-      selected_parameters <- selected_ids("parameters_AC")
-      selected_matrix_states <- selected_ids("matrix_states_AC")
-      selected_fractions <- selected_ids("sample_fractions_AC")
+      selected_parameters <- selected_ids(parameters)
+      selected_matrix_states <- selected_ids(matrix_states)
+      selected_fractions <- selected_ids(sample_fractions)
       filter_by_selection <- function(results, column, selected) {
         if (!length(selected)) {
           return(results)
@@ -969,6 +1001,15 @@ WQReport <- function(id, mdb_files, language) {
             !is.na(fraction_results$sample_fraction_id)
           ]
         ))
+      )
+    }
+
+    ac_selector_choices <- reactive({
+      ac_choices_for(
+        ac_selector_results(),
+        input$parameters_AC,
+        input$matrix_states_AC,
+        input$sample_fractions_AC
       )
     })
 
@@ -1106,6 +1147,7 @@ WQReport <- function(id, mdb_files, language) {
         if (is.null(value)) saved_input(id, character()) else value
       }
       tagList(
+        binding_marker("selectors_ready", selectors_ready),
         selectizeInput(
           ns("parameters_AC"),
           tooltip_label(
@@ -1172,6 +1214,9 @@ WQReport <- function(id, mdb_files, language) {
     ac_guideline_results <- reactiveVal(empty_ac_guidelines)
     latest_ac_guideline_key <- reactiveVal(NULL)
     loaded_ac_guideline_key <- reactiveVal(NULL)
+    failed_ac_guideline_key <- reactiveVal(NULL)
+    running_ac_guideline_key <- reactiveVal(NULL)
+    guideline_retry <- reactiveVal(0L)
     pending_ac_guideline_request <- reactiveVal(NULL)
 
     ac_guideline_request <- reactive({
@@ -1329,7 +1374,10 @@ WQReport <- function(id, mdb_files, language) {
         to_json(sample_fractions)
       )
       list(
-        key = paste(params, collapse = "\034"),
+        key = paste(
+          c(connection_version(), guideline_retry(), params),
+          collapse = "\034"
+        ),
         sql = sql,
         params = params
       )
@@ -1370,6 +1418,7 @@ WQReport <- function(id, mdb_files, language) {
             error = function(e) {
               list(
                 key = request$key,
+                failed = TRUE,
                 guidelines = empty_guidelines
               )
             }
@@ -1388,6 +1437,7 @@ WQReport <- function(id, mdb_files, language) {
         request <- ac_guideline_request_debounced()
         latest_ac_guideline_key(if (is.null(request)) NULL else request$key)
         loaded_ac_guideline_key(NULL)
+        failed_ac_guideline_key(NULL)
         ac_guideline_results(empty_ac_guidelines)
         if (is.null(request)) {
           pending_ac_guideline_request(NULL)
@@ -1407,6 +1457,7 @@ WQReport <- function(id, mdb_files, language) {
           # Keep only the latest selection while a query is in progress.
           pending_ac_guideline_request(task_request)
         } else {
+          running_ac_guideline_key(request$key)
           ac_guideline_task$invoke(
             request = request,
             db_config = db_config
@@ -1424,14 +1475,26 @@ WQReport <- function(id, mdb_files, language) {
       if (identical(status, "success")) {
         result <- ac_guideline_task$result()
         if (identical(result$key, isolate(latest_ac_guideline_key()))) {
-          ac_guideline_results(result$guidelines)
-          loaded_ac_guideline_key(result$key)
+          if (isTRUE(result$failed)) {
+            failed_ac_guideline_key(result$key)
+          } else {
+            ac_guideline_results(result$guidelines)
+            loaded_ac_guideline_key(result$key)
+          }
         }
+      } else if (
+        identical(
+          isolate(running_ac_guideline_key()),
+          isolate(latest_ac_guideline_key())
+        )
+      ) {
+        failed_ac_guideline_key(isolate(running_ac_guideline_key()))
       }
 
       next_request <- isolate(pending_ac_guideline_request())
       if (!is.null(next_request)) {
         pending_ac_guideline_request(NULL)
+        running_ac_guideline_key(next_request$request$key)
         ac_guideline_task$invoke(
           request = next_request$request,
           db_config = next_request$db_config
@@ -1454,6 +1517,12 @@ WQReport <- function(id, mdb_files, language) {
       }
       if (!ac_metadata_loaded()) {
         return(tags$p(tr("wq_loading_guidelines", language$language)))
+      }
+      if (!is.null(failed_ac_guideline_key())) {
+        return(tags$p(tr(
+          "wq_err_load_aquacache_guidelines",
+          language$language
+        )))
       }
       if (!isTRUE(ac_guideline_results_current())) {
         return(tags$p(tr("wq_loading_guidelines", language$language)))
@@ -1478,17 +1547,20 @@ WQReport <- function(id, mdb_files, language) {
       )
       choices <- stats::setNames(as.character(guidelines$guideline_id), labels)
       selected <- intersect(as.character(input$guidelines_AC), unname(choices))
-      selectizeInput(
-        ns("guidelines_AC"),
-        tooltip_label(
-          tr("wq_select_guidelines", language$language),
-          "wq_tooltip_guidelines",
-          language$language
-        ),
-        choices = choices,
-        selected = selected,
-        multiple = TRUE,
-        width = "100%"
+      tagList(
+        binding_marker("guidelines_ready", guidelines_ready),
+        selectizeInput(
+          ns("guidelines_AC"),
+          tooltip_label(
+            tr("wq_select_guidelines", language$language),
+            "wq_tooltip_guidelines",
+            language$language
+          ),
+          choices = choices,
+          selected = selected,
+          multiple = TRUE,
+          width = "100%"
+        )
       )
     })
 
@@ -1503,39 +1575,69 @@ WQReport <- function(id, mdb_files, language) {
         return(NULL)
       }
       if (!identical(input$date_approx_mode_AC, "per_date")) {
-        numericInput(
-          ns("date_approx_ac"),
-          tooltip_label(
-            tr("wq_date_match_window", language$language),
-            "wq_tooltip_date_match_window",
-            language$language
-          ),
-          value = saved_input("date_approx_ac", 1),
-          min = 0,
-          step = 1
+        tagList(
+          binding_marker("tolerances_ready", tolerances_ready),
+          numericInput(
+            ns("date_approx_ac"),
+            tooltip_label(
+              tr("wq_date_match_window", language$language),
+              "wq_tooltip_date_match_window",
+              language$language
+            ),
+            value = saved_input("date_approx_ac", 1),
+            min = 0,
+            step = 1
+          )
         )
       } else {
         date_ids <- format(dates, "%Y%m%d")
         date_labels <- format(dates, "%Y-%m-%d")
-        tagList(lapply(seq_along(date_ids), function(i) {
-          input_id <- paste0("date_approx_", date_ids[[i]])
-          numericInput(
-            ns(input_id),
-            tooltip_label(
-              sprintf(
-                tr("wq_date_approx_for_date", language$language),
-                date_labels[[i]]
+        tagList(
+          binding_marker("tolerances_ready", tolerances_ready),
+          lapply(seq_along(date_ids), function(i) {
+            input_id <- paste0("date_approx_", date_ids[[i]])
+            numericInput(
+              ns(input_id),
+              tooltip_label(
+                sprintf(
+                  tr("wq_date_approx_for_date", language$language),
+                  date_labels[[i]]
+                ),
+                "wq_tooltip_date_match_window",
+                language$language
               ),
-              "wq_tooltip_date_match_window",
-              language$language
-            ),
-            value = saved_input(input_id, 1),
-            min = 0,
-            step = 1
-          )
-        }))
+              value = saved_input(input_id, 1),
+              min = 0,
+              step = 1
+            )
+          })
+        )
       }
     })
+
+    wqReportSavedSets(
+      input,
+      session,
+      language,
+      saved_inputs,
+      selected_data_source,
+      eqwin_available,
+      ac_metadata_loaded,
+      moduleData,
+      ac_selector_results,
+      ac_choices_for,
+      choices_from_metadata,
+      ac_guideline_request,
+      ac_guideline_results_current,
+      ac_guideline_results,
+      failed_ac_guideline_key,
+      guideline_retry,
+      ac_selector_choice_cache,
+      main_ready,
+      selectors_ready,
+      tolerances_ready,
+      guidelines_ready
+    )
 
     observe({
       if (identical(input$date_mode_AC, "range")) {
