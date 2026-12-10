@@ -11,7 +11,7 @@ getHRDPS(clip = c("YT"), save_path = "choose", param = "APCP_Sfc")
 
 \item{save_path}{The path to the directory (folder) where the rasters should be saved. A new sub-directory will be created based on the \code{param} selected if not already present. Default \code{"choose"} lets you select your folder (do not choose the one named after the \code{param}), or enter the path as a character string. You must specify a save path when running in non-interactive mode.}
 
-\item{param}{The HRDPS parameter you wish to download. As of 2023-04-15, this list of \href{https://weather.gc.ca/grib/HRDPS_HR/HRDPS_ps2p5km_PNONZERO_deterministic_e.html}{published abbreviations} is out of date, so cross-reference it with those of the \href{https://dd.weather.gc.ca/model_hrdps/continental/2.5km/12/010/}{model outputs}. Defaults to accumulated precipitation at the surface.}
+\item{param}{The HRDPS parameter you wish to download. As of 2023-04-15, this list of \href{https://weather.gc.ca/grib/HRDPS_HR/HRDPS_ps2p5km_PNONZERO_deterministic_e.html}{published abbreviations} is out of date, so cross-reference it with those of the \href{https://dd.weather.gc.ca/}{model outputs} (under \code{YYYYMMDD/WXO-DD/model_hrdps/continental/2.5km/}). Defaults to accumulated precipitation at the surface.}
 }
 \value{
 Up to 48 rasters (one per hour) representing the HRDPS modeled output for the parameter selected.

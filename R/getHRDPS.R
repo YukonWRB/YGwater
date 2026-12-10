@@ -7,7 +7,7 @@
 #'
 #' @param clip The two-digit abbreviation(s) as per [Canadian Census](https://www12.statcan.gc.ca/census-recensement/2021/ref/dict/tab/index-eng.cfm?ID=t1_8) for the province(s) with which to clip the HRDPA. A 300 km buffer is added beyond the provincial boundaries. Set to NULL for no clip
 #' @param save_path The path to the directory (folder) where the rasters should be saved. A new sub-directory will be created based on the `param` selected if not already present. Default `"choose"` lets you select your folder (do not choose the one named after the `param`), or enter the path as a character string. You must specify a save path when running in non-interactive mode.
-#' @param param The HRDPS parameter you wish to download. As of 2023-04-15, this list of [published abbreviations](https://weather.gc.ca/grib/HRDPS_HR/HRDPS_ps2p5km_PNONZERO_deterministic_e.html) is out of date, so cross-reference it with those of the [model outputs](https://dd.weather.gc.ca/model_hrdps/continental/2.5km/12/010/). Defaults to accumulated precipitation at the surface.
+#' @param param The HRDPS parameter you wish to download. As of 2023-04-15, this list of [published abbreviations](https://weather.gc.ca/grib/HRDPS_HR/HRDPS_ps2p5km_PNONZERO_deterministic_e.html) is out of date, so cross-reference it with those of the [model outputs](https://dd.weather.gc.ca/) (under `YYYYMMDD/WXO-DD/model_hrdps/continental/2.5km/`). Defaults to accumulated precipitation at the surface.
 #'
 #' @seealso [getHRDPA()] if looking for precipitation reanalysis rasters instead. For nice precipitation maps and tabular reports of precipitation (past or future), try [basinPrecip()].
 #'
@@ -24,6 +24,10 @@ getHRDPS <- function(clip = c("YT"), save_path = "choose", param = "APCP_Sfc") {
     message("Select the path to the folder where you want these rasters saved.")
     save_path <- rstudioapi::selectDirectory(caption = "Select Save Folder")
   }
+
+  # Trust the CA bundled with the package for the downloads (GDAL/curl)
+  restore_ca <- use_eccc_ca()
+  on.exit(restore_ca(), add = TRUE)
 
   suppressWarnings(dir.create(paste0(save_path, "/", param)))
 
@@ -86,7 +90,9 @@ getHRDPS <- function(clip = c("YT"), save_path = "choose", param = "APCP_Sfc") {
         if (!(TRUE %in% grepl(name, existing))) {
           # Checks if the file exists already, runs if not.
           raster <- terra::rast(paste0(
-            "https://dd.weather.gc.ca/model_hrdps/continental/2.5km/",
+            "https://dd.weather.gc.ca/",
+            issue_date,
+            "/WXO-DD/model_hrdps/continental/2.5km/",
             issue_hour,
             "/0",
             i,
@@ -168,21 +174,10 @@ getHRDPS <- function(clip = c("YT"), save_path = "choose", param = "APCP_Sfc") {
             name <- paste0(param, "_", issue_timedate, "_", i, ".tiff")
           }
           if (!(TRUE %in% grepl(name, existing))) {
-            old_curl <- Sys.getenv("CURL_CA_BUNDLE")
-            on.exit(
-              Sys.setenv(CURL_CA_BUNDLE = old_curl),
-              add = TRUE
-            )
-
-            Sys.setenv(
-              CURL_CA_BUNDLE = system.file(
-                "extdata/weather-gc-ca.pem",
-                package = "YGwater"
-              )
-            )
-
             url <- paste0(
-              "https://dd.weather.gc.ca/model_hrdps/continental/2.5km/",
+              "https://dd.weather.gc.ca/",
+              issue_date,
+              "/WXO-DD/model_hrdps/continental/2.5km/",
               issue_hour,
               "/0",
               i,
@@ -218,7 +213,7 @@ getHRDPS <- function(clip = c("YT"), save_path = "choose", param = "APCP_Sfc") {
       },
       error = function(e) {
         cli::cli_alert_danger(
-          "{.fg_red Fetching rasters failed on the most recent release (issue time {issue_hour} UTC) as well as the prior release. Suggest you investigate connection issues: try accessing the rasters directly at https://dd.weather.gc.ca/model_hrdps/continental/2.5km and see if the directories are populated. If they are the issue is likely on this end, otherwise it's an ECCC issue.}"
+          "{.fg_red Fetching rasters failed on the most recent release (issue time {issue_hour} UTC) as well as the prior release. Suggest you investigate connection issues: try accessing the rasters directly at https://dd.weather.gc.ca/{issue_date}/WXO-DD/model_hrdps/continental/2.5km and see if the directories are populated. If they are the issue is likely on this end, otherwise it's an ECCC issue.}"
         )
       }
     )
