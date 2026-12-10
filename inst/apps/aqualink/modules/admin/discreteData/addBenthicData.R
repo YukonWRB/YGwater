@@ -2,6 +2,7 @@ addBenthicDataUI <- function(id) {
   ns <- shiny::NS(id)
   tagList(
     h2("Add benthic analyses"),
+    uiOutput(ns("itis_update_status")),
     uiOutput(ns("workbook_ui")),
     uiOutput(ns("review_ui")),
     uiOutput(ns("receipt"))
@@ -31,6 +32,45 @@ addBenthicData <- function(id) {
           SELECT to_regclass('discrete.benthic_itis_reference') IS NOT NULL
             AND EXISTS (SELECT FROM discrete.import_sources WHERE source_code='benthic_workbook' AND active) AS ready
         ")$ready[[1L]]
+    })
+
+    itis_check <- ExtendedTask$new(function(db) {
+      mirai::mirai(
+        {
+          tryCatch({
+            con <- YGwater::AquaConnect(
+              name = db$dbName, host = db$dbHost, port = db$dbPort,
+              username = db$dbUser, password = db$dbPass, silent = TRUE
+            )
+            tryCatch(
+              AquaCache::syncACBenthicITIS(con, refresh = FALSE),
+              finally = DBI::dbDisconnect(con)
+            )
+          }, error = function(e) list(status = "check_failed"))
+        },
+        db = db, .compute = "YGwater_aqualink"
+      )
+    })
+    observeEvent(enabled(), {
+      req(enabled(), "syncACBenthicITIS" %in% getNamespaceExports("AquaCache"))
+      config <- session$userData$config
+      connection_fields <- c("dbName", "dbHost", "dbPort", "dbUser", "dbPass")
+      req(all(connection_fields %in% names(config)))
+      itis_check$invoke(config[connection_fields])
+    }, once = TRUE)
+
+    output$itis_update_status <- renderUI({
+      check <- itis_check$result()
+      if (identical(check$status, "update_available")) {
+        div(class = "alert alert-info", role = "status",
+          "An ITIS lookup update is available. Imports use the currently installed release.")
+      } else if (identical(check$status, "check_failed")) {
+        div(class = "alert alert-warning", role = "status",
+          "The ITIS release check could not finish. The installed lookup is available for imports.")
+      } else if (identical(check$status, "maintenance_connection_required")) {
+        div(class = "alert alert-info", role = "status",
+          "The ITIS release check is due and requires an AquaCache maintenance connection.")
+      }
     })
 
     output$workbook_ui <- renderUI({
