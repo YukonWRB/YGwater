@@ -191,6 +191,7 @@ test_that("selected and bulk reviews use the same candidate rules as preview cou
     exclude_linked_destinations = TRUE
   )
   expect_identical(search$keys, c("Routine", "Replicate", "Other"))
+  expect_identical(search$hours, 24L)
   expect_false(search$details)
   expect_identical(flagged$sample_id, c(101L, 102L, 201L))
 
@@ -208,25 +209,78 @@ test_that("selected and bulk reviews use the same candidate rules as preview cou
   state$session <- list(userData = list(AquaCache = NULL))
   state$input <- list()
   state$sample_location_rows <- function() rows
-  state$sample_match_review <- function(review) state$review <- review
+  state$sample_match_review <- function(review) {
+    if (!missing(review)) {
+      state$review <- review
+    }
+    state$review
+  }
   eval(search_assignment, state)
-  state$search_sample_matches(12L, "Routine")
+  for (name in c("sample_match_windows", "show_sample_match_review")) {
+    assignment <- Filter(
+      function(x) {
+        is.call(x) &&
+          identical(x[[1L]], quote(`<-`)) &&
+          identical(x[[2L]], as.name(name))
+      },
+      statements
+    )[[1L]]
+    eval(assignment, state)
+  }
+  state$can_link_existing_sample <- function() TRUE
+  state$ns <- identity
+  for (name in c(
+    "helpText",
+    "fluidRow",
+    "column",
+    "selectInput",
+    "actionButton",
+    "uiOutput",
+    "req"
+  )) {
+    state[[name]] <- getExportedValue("shiny", name)
+  }
+  state$tags <- htmltools::tags
+  state$show_sample_link_dialog <- function(title, ..., action, size) {
+    state$dialog <- as.character(htmltools::tagList(...))
+  }
+  state$show_sample_match_review("Routine")
+  expect_identical(
+    state$sample_match_windows,
+    c(
+      "1 day" = 24L,
+      "2 days" = 48L,
+      "3 days" = 72L,
+      "7 days" = 168L,
+      "14 days" = 336L
+    )
+  )
+  expect_match(state$dialog, '<option value="336">14 days', fixed = TRUE)
   expect_identical(
     state$review$candidates,
     flagged[flagged$sample_key == "Routine", ]
   )
-  expect_identical(search, list(keys = "Routine", hours = 12L, details = TRUE))
-  state$search_sample_matches(24L, state$review$sample_key)
+  expect_identical(search, list(keys = "Routine", hours = 24L, details = TRUE))
+  search_event <- Filter(
+    function(x) {
+      is.call(x) &&
+        identical(x[[1L]], quote(observeEvent)) &&
+        identical(x[[2L]], quote(input$search_sample_matches))
+    },
+    statements
+  )[[1L]]
+  state$input$sample_match_hours <- "336"
+  eval(search_event[[3L]], state)
   expect_identical(search$keys, "Routine")
-  expect_identical(search$hours, 24L)
+  expect_identical(search$hours, 336L)
 
-  state$search_sample_matches(12L)
+  state$search_sample_matches(24L)
   expect_identical(state$review$candidates, flagged)
 
   # A stored destination assigned elsewhere in the preview is unavailable
   # for review, but still counts when checking whether a new upload is distinct.
   rows$existing_sample_id[4L] <- 101L
-  state$search_sample_matches(12L, "Routine")
+  state$search_sample_matches(24L, "Routine")
   expect_equal(nrow(state$review$candidates), 0L)
   expect_identical(
     env$addDiscData_unlinked_sample_candidates(
