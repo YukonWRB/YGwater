@@ -1,0 +1,472 @@
+addBenthicDataUI <- function(id) {
+  ns <- shiny::NS(id)
+  tagList(
+    h2("Add benthic analyses"),
+    uiOutput(ns("workbook_ui")),
+    uiOutput(ns("review_ui")),
+    uiOutput(ns("receipt"))
+  )
+}
+
+addBenthicData <- function(id) {
+  moduleServer(id, function(input, output, session) {
+    ns <- session$ns
+    con <- session$userData$AquaCache
+    data <- reactiveVal(NULL)
+    review <- reactiveVal(NULL)
+    assignments <- reactiveVal(list())
+    measurements <- reactiveVal(list())
+    sample_matches <- reactiveVal(NULL)
+    receipt <- reactiveVal(NULL)
+
+    choices <- function(rows, id, label, prompt = "Choose a value") {
+      c(stats::setNames("", prompt), stats::setNames(as.character(rows[[id]]), rows[[label]]))
+    }
+    notify_error <- function(error) showNotification(conditionMessage(error), type = "error", duration = NULL)
+    choice_id <- function(value) addDiscData_int(value)[1L]
+    has_value <- function(value) length(value) == 1L && !is.na(value) && nzchar(value)
+    enabled <- reactive({
+      all(c("previewACBenthicTaxa", "addACBenthicTaxa") %in% getNamespaceExports("AquaCache")) &&
+        DBI::dbGetQuery(con, "
+          SELECT to_regclass('discrete.benthic_itis_reference') IS NOT NULL
+            AND EXISTS (SELECT FROM discrete.import_sources WHERE source_code='benthic_workbook' AND active) AS ready
+        ")$ready[[1L]]
+    })
+
+    output$workbook_ui <- renderUI({
+      validate(need(enabled(), "Benthic imports require the AquaCache patch 76 lookup and import source."))
+      bslib::card(
+        bslib::card_header("Workbook"),
+        fileInput(ns("file"), "Lab workbook or CSV", accept = c(".xlsx", ".xls", ".csv")),
+        uiOutput(ns("sheet_ui")),
+        helpText("Use the lab’s raw count sheet, or a table with Sample, Taxon, and Count columns."),
+        tags$details(
+          tags$summary("How the benthic import works"),
+          p("Assign each workbook sample to a stored sample or enter its new sample details. Linking preserves the stored sample’s metadata."),
+          p("Review the taxon matches before saving. You can keep a laboratory identification without linking it to the taxon catalogue."),
+          p("The import saves observed counts and laboratory-reported estimates separately. The original workbook is attached to the linked samples.")
+        )
+      )
+    })
+
+    load_preview <- function(file, sheet = NULL) {
+      req(enabled())
+      receipt(NULL)
+      assignments(list())
+      measurements(list())
+      sample_matches(NULL)
+      data(NULL)
+      review(NULL)
+      withProgress(message = "Preparing benthic import", {
+        parsed <- addBenthicData_read_workbook(file, sheet)
+        parsed$file_hash <- unname(tools::md5sum(file$datapath))
+        incProgress(0.6, detail = "Checking taxon names")
+        mapped <- addBenthicData_review_taxa(con, parsed$rows)
+        review(mapped)
+        data(parsed)
+      })
+    }
+    observeEvent(input$file, {
+      tryCatch(load_preview(input$file), error = notify_error)
+    })
+    observeEvent(input$observed_sheet, {
+      current <- data()
+      if (!is.null(current) && input$observed_sheet %in% current$candidates &&
+          !identical(input$observed_sheet, current$sheet)) {
+        tryCatch(load_preview(input$file, input$observed_sheet), error = notify_error)
+      }
+    })
+    output$sheet_ui <- renderUI({
+      current <- req(data())
+      if (length(current$candidates) > 1L) {
+        selectInput(ns("observed_sheet"), "Observed-count sheet", current$candidates, selected = current$sheet)
+      } else {
+        p("Observed-count sheet", tags$strong(current$sheet))
+      }
+    })
+
+    output$review_ui <- renderUI({
+      current <- req(data())
+      bslib::navset_card_underline(
+        id = ns("review_tab"),
+        bslib::nav_panel(
+          "Sample assignments", value = "samples",
+          tableOutput(ns("sample_summary")),
+          selectInput(ns("sample_key"), "Workbook sample",
+            stats::setNames(current$samples$sample_key, paste(current$samples$label,
+              ifelse(is.na(current$samples$lab_sample_no), "", paste0(" (", current$samples$lab_sample_no, ")"))))),
+          uiOutput(ns("sample_editor"))
+        ),
+        bslib::nav_panel(
+          "Taxon review", value = "taxa",
+          uiOutput(ns("taxon_editor")),
+          DT::DTOutput(ns("observation_preview"))
+        ),
+        bslib::nav_panel(
+          "Save analyses", value = "save",
+          uiOutput(ns("save_summary")),
+          selectInput(ns("release_status"), "Analysis status", c("Draft" = "draft", "Released" = "released")),
+          uiOutput(ns("save_action"))
+        )
+      )
+    })
+
+    output$sample_summary <- renderTable({
+      samples <- req(data())$samples
+      planned <- assignments()
+      data.frame(
+        Sample = samples$label,
+        Date = ifelse(is.na(samples$collection_date), "Not supplied", format(samples$collection_date, "%Y-%m-%d")),
+        `Lab sample` = samples$lab_sample_no,
+        Destination = vapply(samples$sample_key, function(key) {
+          if (is.null(planned[[key]])) return("Choose a destination")
+          if (is.na(planned[[key]]$sample_id)) "New sample" else paste("Sample", planned[[key]]$sample_id)
+        }, character(1L)), check.names = FALSE
+      )
+    }, spacing = "s")
+
+    catalogues <- reactive({
+      req(enabled())
+      list(
+        locations = DBI::dbGetQuery(con, "SELECT location_id, concat_ws(' · ', location_code, name) AS label
+          FROM public.locations ORDER BY label"),
+        sublocations = DBI::dbGetQuery(con, "SELECT sub_location_id, sub_location_name, location_id
+          FROM public.sub_locations ORDER BY sub_location_name"),
+        types = DBI::dbGetQuery(con, "SELECT sample_type_id, sample_type, requires_location, requires_sample_group
+          FROM discrete.sample_types ORDER BY sample_type"),
+        media = DBI::dbGetQuery(con, "SELECT media_id, media_type FROM public.media_types ORDER BY media_type"),
+        methods = DBI::dbGetQuery(con, "SELECT collection_method_id, collection_method
+          FROM discrete.collection_methods ORDER BY collection_method"),
+        organizations = DBI::dbGetQuery(con, "SELECT organization_id, name FROM public.organizations ORDER BY name"),
+        groups = DBI::dbGetQuery(con, "SELECT sample_group_id, group_name FROM discrete.sample_groups
+          WHERE active ORDER BY group_name"),
+        visits = DBI::dbGetQuery(con, "SELECT v.field_visit_id, v.location_id, v.sub_location_id,
+            concat_ws(' · ', to_char(v.start_datetime AT TIME ZONE 'America/Whitehorse','YYYY-MM-DD'),
+                      l.name, v.purpose, 'visit ' || v.field_visit_id) AS label
+          FROM field.field_visits v JOIN public.locations l USING (location_id)
+          ORDER BY v.start_datetime DESC, v.field_visit_id DESC")
+      )
+    })
+
+    output$sample_editor <- renderUI({
+      current <- req(data())
+      key <- req(input$sample_key)
+      sample <- current$samples[match(key, current$samples$sample_key), ]
+      catalog <- catalogues()
+      target <- isolate(assignments())[[key]]
+      default_value <- function(name, fallback = "") {
+        field <- target[[name]]
+        if (is.null(field) || is.na(field)) fallback else field
+      }
+      mode <- if (!is.null(target) && is.na(target$sample_id)) "new" else "existing"
+      tagList(
+        radioButtons(ns("sample_mode"), "Destination", c("Link an existing sample" = "existing",
+          "Create a new sample" = "new"), selected = mode, inline = TRUE),
+        conditionalPanel(
+          "input.sample_mode === 'existing'", ns = ns,
+          bslib::layout_columns(
+            dateInput(ns("search_date"), "Collection date ±1 day", value = sample$collection_date),
+            selectizeInput(ns("search_location"), "Location filter", choices(catalog$locations, "location_id", "label", "Any location")),
+            numericInput(ns("search_sample_id"), "Sample ID", value = NA_integer_, min = 1L)
+          ),
+          actionButton(ns("find_samples"), "Find samples"),
+          uiOutput(ns("existing_choices"))
+        ),
+        conditionalPanel(
+          "input.sample_mode === 'new'", ns = ns,
+          bslib::layout_columns(
+            dateInput(ns("sample_date"), "Collection date", value = default_value("date", sample$collection_date)),
+            textInput(ns("sample_time"), "Collection time (HH:MM)", value = default_value("time")),
+            selectizeInput(ns("time_zone"), "Time zone", OlsonNames(), selected = default_value("timezone", "America/Whitehorse"))
+          ),
+          checkboxInput(ns("date_only"), "Collection time unknown", value = isTRUE(target$date_only)),
+          bslib::layout_columns(
+            selectizeInput(ns("location"), "Location", choices(catalog$locations, "location_id", "label", "Choose a location"),
+              selected = default_value("location_id")),
+            selectizeInput(ns("field_visit"), "Field visit", choices(catalog$visits, "field_visit_id", "label", "No field visit"),
+              selected = default_value("field_visit_id")),
+            uiOutput(ns("sublocation_ui"))
+          ),
+          bslib::layout_columns(
+            selectizeInput(ns("media"), "Medium", choices(catalog$media, "media_id", "media_type"), selected = default_value("media_id")),
+            selectizeInput(ns("method"), "Collection method", choices(catalog$methods, "collection_method_id", "collection_method"),
+              selected = default_value("collection_method_id")),
+            selectizeInput(ns("sample_type"), "Sample type", choices(catalog$types, "sample_type_id", "sample_type"),
+              selected = default_value("sample_type_id"))
+          ),
+          bslib::layout_columns(
+            selectizeInput(ns("owner"), "Owner", choices(catalog$organizations, "organization_id", "name"),
+              selected = default_value("owner")),
+            selectizeInput(ns("sample_group"), "Sample group", choices(catalog$groups, "sample_group_id", "group_name", "No sample group"),
+              selected = default_value("sample_group_id"))
+          ),
+          selectizeInput(ns("share_with"), "Share with", choices = addDiscData_share_choices(con, "discrete.samples"),
+            selected = if (is.null(target$share_with)) "public_reader" else target$share_with, multiple = TRUE),
+          textInput(ns("sample_note"), "Sample note", value = default_value("entered_note")),
+          uiOutput(ns("field_measurements_ui"))
+        ),
+        actionButton(ns("assign_sample"), "Set destination sample", class = "btn-primary")
+      )
+    })
+    output$sublocation_ui <- renderUI({
+      catalog <- catalogues()
+      location <- choice_id(input$location)
+      target <- isolate(assignments())[[req(input$sample_key)]]
+      sublocations <- catalog$sublocations[which(catalog$sublocations$location_id == location), ]
+      selectizeInput(ns("sublocation"), "Sub-location",
+        choices(sublocations, "sub_location_id", "sub_location_name", "No sub-location"),
+        selected = target$sub_location_id)
+    })
+    can_write_results <- reactive({
+      DBI::dbGetQuery(con, "SELECT bool_and(has_table_privilege('discrete.results', privilege)) AS allowed
+        FROM unnest(ARRAY['SELECT','INSERT','UPDATE']) privilege")$allowed[[1L]]
+    })
+    result_parameters <- reactive({
+      req(can_write_results(), !is.na(choice_id(input$field_visit)), !is.na(choice_id(input$media)))
+      addBenthicData_field_parameters(con, choice_id(input$media))
+    })
+    output$field_measurements_ui <- renderUI({
+      parameters <- result_parameters()
+      if (!nrow(parameters)) return(NULL)
+      tagList(
+        h4("Optional field readings"),
+        helpText("Readings use the new sample’s collection time and the units shown for the selected medium."),
+        bslib::layout_columns(
+          selectizeInput(ns("field_parameter"), "Field parameter", choices(parameters, "parameter_id", "label")),
+          numericInput(ns("field_result"), "Measured value", value = NA_real_)
+        ),
+        actionButton(ns("stage_field_result"), "Add reading"),
+        actionButton(ns("clear_field_results"), "Clear readings"),
+        tableOutput(ns("field_results"))
+      )
+    })
+    output$field_results <- renderTable({
+      rows <- measurements()[[req(input$sample_key)]]
+      if (is.null(rows) || !nrow(rows)) return(NULL)
+      data.frame(Parameter = rows$label, Value = rows$result)
+    }, spacing = "s")
+    observeEvent(input$stage_field_result, {
+      tryCatch({
+        key <- req(input$sample_key)
+        parameters <- result_parameters()
+        id <- choice_id(input$field_parameter)
+        index <- match(id, parameters$parameter_id)
+        if (is.na(index) || length(input$field_result) != 1L || !is.finite(input$field_result)) {
+          stop("Choose a field parameter and enter a finite measured value.", call. = FALSE)
+        }
+        values <- measurements()
+        keep <- values[[key]]
+        if (!is.null(keep)) keep <- keep[which(keep$parameter_id != id), , drop = FALSE]
+        values[[key]] <- rbind(keep, data.frame(
+          parameter_id = id, label = parameters$label[index], result = input$field_result,
+          media_id = choice_id(input$media), visit_id = choice_id(input$field_visit)
+        ))
+        measurements(values)
+        planned <- assignments()
+        planned[[key]] <- NULL
+        assignments(planned)
+      }, error = notify_error)
+    })
+    observeEvent(input$clear_field_results, {
+      key <- req(input$sample_key)
+      values <- measurements()
+      values[[key]] <- NULL
+      measurements(values)
+      planned <- assignments()
+      planned[[key]] <- NULL
+      assignments(planned)
+    })
+    observeEvent(input$sample_key, sample_matches(NULL))
+    observeEvent(input$find_samples, {
+      tryCatch({
+        id <- choice_id(input$search_sample_id)
+        location <- choice_id(input$search_location)
+        date <- addBenthicData_collection_date(input$search_date)
+        if (length(date) != 1L) date <- as.Date(NA)
+        if (is.na(id) && is.na(location) && is.na(date)) {
+          stop("Enter a sample ID, a date, or a location to find samples.", call. = FALSE)
+        }
+        found <- DBI::dbGetQuery(con,
+          "SELECT s.sample_id, s.xmin::text AS row_version,
+             concat_ws(' · ', 'Sample ' || s.sample_id,
+               to_char(s.datetime AT TIME ZONE 'America/Whitehorse','YYYY-MM-DD HH24:MI'), l.name,
+               st.sample_type) AS label
+           FROM discrete.samples s
+           LEFT JOIN public.locations l ON l.location_id = s.location_id
+           LEFT JOIN discrete.sample_types st USING (sample_type_id)
+           WHERE CASE WHEN $1::integer IS NOT NULL THEN s.sample_id = $1
+                 ELSE ($2::integer IS NULL OR s.location_id = $2)
+                  AND ($3::date IS NULL OR s.datetime >= (($3::date - 1)::timestamp AT TIME ZONE 'America/Whitehorse')
+                    AND s.datetime < (($3::date + 2)::timestamp AT TIME ZONE 'America/Whitehorse')) END
+           ORDER BY s.datetime DESC, s.sample_id DESC LIMIT 200",
+          params = list(id, location, date)
+        )
+        sample_matches(found)
+        if (!nrow(found)) showNotification("No visible samples matched.", type = "warning")
+      }, error = notify_error)
+    })
+    output$existing_choices <- renderUI({
+      matches <- sample_matches()
+      if (is.null(matches) || !nrow(matches)) return(NULL)
+      selectInput(ns("existing_sample"), "Matching sample", choices(matches, "sample_id", "label"))
+    })
+
+    observeEvent(input$assign_sample, {
+      tryCatch({
+        key <- req(input$sample_key)
+        if (identical(input$sample_mode, "existing")) {
+          matches <- sample_matches()
+          index <- match(choice_id(input$existing_sample), matches$sample_id)
+          if (is.na(index)) stop("Find and choose a stored sample first.", call. = FALSE)
+          target <- as.list(matches[index, c("sample_id", "row_version")])
+        } else {
+          catalog <- catalogues()
+          target <- list(
+            sample_id = NA_integer_, location_id = choice_id(input$location),
+            sub_location_id = choice_id(input$sublocation), field_visit_id = choice_id(input$field_visit),
+            media_id = choice_id(input$media), collection_method_id = choice_id(input$method),
+            sample_type_id = choice_id(input$sample_type), owner = choice_id(input$owner),
+            sample_group_id = choice_id(input$sample_group), date = input$sample_date,
+            time = input$sample_time, timezone = input$time_zone, date_only = isTRUE(input$date_only),
+            entered_note = input$sample_note
+          )
+          if (anyNA(unlist(target[c("media_id", "collection_method_id", "sample_type_id", "owner")]))) {
+            stop("Choose the medium, collection method, sample type, and owner.", call. = FALSE)
+          }
+          type <- catalog$types[match(target$sample_type_id, catalog$types$sample_type_id), ]
+          if (is.na(target$location_id) && is.na(target$field_visit_id) &&
+              (isTRUE(type$requires_location) || is.na(target$sample_group_id))) {
+            stop("Choose a location or field visit. An unlocated sample requires a sample group when the sample type permits it.", call. = FALSE)
+          }
+          if (isTRUE(type$requires_sample_group) && is.na(target$sample_group_id)) {
+            stop("This sample type requires a sample group.", call. = FALSE)
+          }
+          if (!target$date_only && (!has_value(target$time) ||
+              !grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]$", target$time))) {
+            stop("Enter the collection time in HH:MM format or indicate that it is unknown.", call. = FALSE)
+          }
+          time <- if (target$date_only) "00:00" else target$time
+          target$datetime <- addDiscData_datetime(target$date, time, tz = target$timezone)
+          if (length(target$datetime) != 1L || is.na(target$datetime)) {
+            stop("Choose a valid collection date and time zone.", call. = FALSE)
+          }
+          note <- target$entered_note
+          if (target$date_only) note <- trimws(paste(note, "Collection time unknown. Timestamp records the collection date at local midnight."))
+          target$note <- if (has_value(note)) note else NA_character_
+          target$share_with <- addDiscData_share_selection(input$share_with, addDiscData_share_choices(con, "discrete.samples"))
+          if (!length(target$share_with)) stop("Choose sample visibility.", call. = FALSE)
+          target$measurements <- measurements()[[key]]
+          if (!is.null(target$measurements) && nrow(target$measurements) > 0L &&
+              (target$date_only || is.na(target$field_visit_id) ||
+                any(target$measurements$media_id != target$media_id |
+                  target$measurements$visit_id != target$field_visit_id))) {
+            stop("Use a collection time and the same medium and visit used to enter the field readings, or clear those readings.", call. = FALSE)
+          }
+        }
+        planned <- assignments()
+        planned[[key]] <- target
+        assignments(planned)
+        showNotification("Destination sample set.", type = "message")
+      }, error = notify_error)
+    })
+
+    output$taxon_editor <- renderUI({
+      mapped <- req(review())
+      if (!nrow(mapped$taxa)) return(p("This import has no observed taxa."))
+      tagList(
+        p(paste(sum(is.na(mapped$choices)), "identifications still need review.")),
+        selectizeInput(ns("taxon_key"), "Reported identification",
+          stats::setNames(seq_len(nrow(mapped$taxa)), paste0(mapped$taxa$taxon_name,
+            ifelse(is.na(mapped$taxa$taxon_rank), "", paste0(" · ", mapped$taxa$taxon_rank)))),
+          selected = isolate(input$taxon_key)),
+        uiOutput(ns("taxon_matches")),
+        actionButton(ns("set_taxon"), "Set identification"),
+        actionButton(ns("keep_unmatched"), "Keep remaining identifications as reported")
+      )
+    })
+    output$taxon_matches <- renderUI({
+      mapped <- req(review())
+      key <- choice_id(input$taxon_key)
+      req(!is.na(key), key <= nrow(mapped$taxa))
+      candidates <- mapped$candidates[mapped$candidates$input_row == key, ]
+      display <- paste(
+        candidates$taxon_name, candidates$taxon_rank,
+        ifelse(is.na(candidates$parent_name), "", candidates$parent_name),
+        ifelse(is.na(candidates$itis_tsn), paste("local", candidates$taxon_id), paste("TSN", candidates$itis_tsn)),
+        sep = " · "
+      )
+      supplied <- mapped$taxa$itis_tsn[key]
+      options <- c("Choose a candidate" = "", stats::setNames(candidates$choice, display),
+        "Keep laboratory name without a taxon link" = "reported")
+      submitted <- paste0("verify:", supplied)
+      if (!is.na(supplied) && !nrow(candidates)) {
+        options <- c(options, stats::setNames(submitted, paste("Verify submitted TSN on save", supplied)))
+      }
+      selectInput(ns("taxon_choice"), "Identification to store", options, selected = mapped$choices[key])
+    })
+    observeEvent(input$set_taxon, {
+      req(has_value(input$taxon_choice))
+      mapped <- req(review())
+      key <- choice_id(input$taxon_key)
+      req(!is.na(key), key <= nrow(mapped$taxa))
+      mapped$choices[key] <- input$taxon_choice
+      review(mapped)
+    })
+    observeEvent(input$keep_unmatched, {
+      mapped <- req(review())
+      mapped$choices[is.na(mapped$choices)] <- "reported"
+      review(mapped)
+    })
+    output$observation_preview <- DT::renderDT({
+      current <- req(data())
+      mapped <- req(review())
+      rows <- current$rows
+      selected <- mapped$choices[match(addBenthicData_taxon_key(rows), addBenthicData_taxon_key(mapped$taxa))]
+      labels <- mapped$candidates$taxon_name[match(selected, mapped$candidates$choice)]
+      labels[which(selected == "reported")] <- "Kept as reported"
+      labels[is.na(selected)] <- "Review required"
+      DT::datatable(data.frame(
+        Sample = current$samples$label[match(rows$sample_key, current$samples$sample_key)],
+        Reported = rows$taxon_name, Count = rows$count, Identification = labels,
+        `Life stage` = rows$life_stage, Flag = rows$lab_flag, Row = rows$source_row_number,
+        check.names = FALSE
+      ), rownames = FALSE, options = list(pageLength = 10L, scrollX = TRUE))
+    })
+    output$save_summary <- renderUI({
+      current <- req(data())
+      mapped <- req(review())
+      done <- length(assignments())
+      todo <- sum(is.na(mapped$choices))
+      tagList(
+        p(sprintf("%s of %s samples assigned", done, nrow(current$samples))),
+        p(sprintf("%s observed-count rows and %s reported count or total cells", nrow(current$rows), nrow(current$reports))),
+        if (todo) p(sprintf("%s taxon identifications still need review.", todo)),
+        p("The original workbook will be attached to all linked samples. Workbook visibility follows sample permissions.")
+      )
+    })
+    output$save_action <- renderUI({
+      if (is.null(receipt())) actionButton(ns("save"), "Save analyses", class = "btn-primary")
+    })
+    observeEvent(input$save, {
+      req(enabled(), is.null(receipt()))
+      tryCatch({
+        saved <- withProgress(message = "Saving benthic analyses", {
+          addBenthicData_save(con, req(input$file), req(data()), assignments(), req(review()), input$release_status)
+        })
+        receipt(saved)
+        showNotification("Benthic analyses saved.", type = "message")
+      }, error = notify_error)
+    })
+    output$receipt <- renderUI({
+      saved <- req(receipt())
+      bslib::card(
+        bslib::card_header("Saved benthic analyses"),
+        p(paste("Import run", saved$import_run_id, "· Workbook document", saved$document_id)),
+        tags$ul(lapply(seq_len(nrow(saved$samples)), function(i) {
+          row <- saved$samples[i, ]
+          tags$li(paste("Analysis", row$analysis_id, "linked to sample", row$sample_id))
+        }))
+      )
+    })
+  })
+}

@@ -297,6 +297,18 @@ YGwater_globals <- function(
       package = "YGwater"
     ))
     source(system.file(
+      "apps/aqualink/modules/admin/discreteData/benthicWorkbook.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/discreteData/benthicUpload.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/discreteData/addBenthicData.R",
+      package = "YGwater"
+    ))
+    source(system.file(
       "apps/aqualink/modules/admin/discreteData/importSetup.R",
       package = "YGwater"
     ))

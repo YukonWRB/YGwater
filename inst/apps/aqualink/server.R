@@ -149,6 +149,7 @@ app_server <- function(input, output, session) {
     "imputeMissing",
     "continuousDataReview",
     "addDiscData",
+    "addBenthicData",
     "importSetup",
     "editSamples",
     "addGuidelines",
@@ -229,6 +230,7 @@ app_server <- function(input, output, session) {
     "manageBoreholeDocuments",
     "manageDuplicateBoreholes",
     "addDiscData",
+    "addBenthicData",
     "importSetup",
     "addContData",
     "manageInstruments",
@@ -1126,6 +1128,7 @@ app_server <- function(input, output, session) {
       if (
         any(
           session$userData$admin_privs$addDiscData,
+          session$userData$admin_privs$addBenthicData,
           session$userData$admin_privs$importSetup,
           session$userData$admin_privs$editSamples,
           session$userData$admin_privs$addSampleSeries,
@@ -1139,6 +1142,9 @@ app_server <- function(input, output, session) {
         }
         if (!isTRUE(session$userData$admin_privs$addDiscData)) {
           nav_hide(id = "navbar", target = "addDiscData")
+        }
+        if (!isTRUE(session$userData$admin_privs$addBenthicData)) {
+          nav_hide(id = "navbar", target = "addBenthicData")
         }
         if (!isTRUE(session$userData$admin_privs$editSamples)) {
           nav_hide(id = "navbar", target = "editSamples")
@@ -1808,6 +1814,7 @@ app_server <- function(input, output, session) {
     ui_loaded$addCompoundTimeseries <- FALSE
 
     ui_loaded$addDiscData <- FALSE
+    ui_loaded$addBenthicData <- FALSE
     ui_loaded$importSetup <- FALSE
     ui_loaded$editSamples <- FALSE
     ui_loaded$addGuidelines <- FALSE
@@ -1905,6 +1912,7 @@ app_server <- function(input, output, session) {
     "imputeMissing",
     "continuousDataReview",
     "addDiscData",
+    "addBenthicData",
     "importSetup",
     "editSamples",
     "addSampleSeries",
@@ -3570,6 +3578,11 @@ WHERE rolname = current_user;"
           nav_select
         )
       }
+    }
+    if (input$navbar == "addBenthicData" && !ui_loaded$addBenthicData) {
+      output$addBenthicData_ui <- renderUI(addBenthicDataUI("addBenthicData"))
+      ui_loaded$addBenthicData <- TRUE
+      addBenthicData("addBenthicData")
     }
     if (input$navbar == "editSamples") {
       if (!ui_loaded$editSamples) {

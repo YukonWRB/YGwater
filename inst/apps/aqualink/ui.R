@@ -577,6 +577,11 @@ app_ui <- function(request) {
               uiOutput("addDiscData_ui")
             ),
             nav_panel(
+              title = "Add benthic analyses",
+              value = "addBenthicData",
+              uiOutput("addBenthicData_ui")
+            ),
+            nav_panel(
               title = "Manage import setups",
               value = "importSetup",
               uiOutput("importSetup_ui")
