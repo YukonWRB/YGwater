@@ -8211,6 +8211,7 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
           with(add_timeseries_worker_env, {
             con <- NULL
             transaction_active <- FALSE
+            timeseries_saved <- FALSE
             worker_step <- "connecting to the database"
             tryCatch(
               {
@@ -8407,6 +8408,7 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
                 worker_step <- "committing the timeseries configuration"
                 DBI::dbCommit(con)
                 transaction_active <- FALSE
+                timeseries_saved <- TRUE
 
                 if (identical(source_fx, "downloadECCCPrognos")) {
                   forecasts <- AquaCache::updateECCCPrognos(
@@ -8510,14 +8512,10 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
                 ) {
                   try(DBI::dbRollback(con), silent = TRUE)
                 }
-                if (!isTRUE(transaction_active) && !is.null(con)) {
+                if (timeseries_saved) {
                   return(list(
                     status = "saved_fetch_failed",
-                    timeseries_id = if (exists("new_timeseries_id")) {
-                      as.integer(new_timeseries_id)
-                    } else {
-                      NA_integer_
-                    },
+                    timeseries_id = as.integer(new_timeseries_id),
                     message = paste(
                       "Timeseries configuration was saved, but the initial",
                       "fetch failed:",
@@ -8528,8 +8526,9 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
                   return(list(
                     status = "error",
                     timeseries_id = NA_integer_,
-                    message = paste(
-                      "Error adding timeseries:",
+                    message = sprintf(
+                      "Could not add the timeseries while %s. %s",
+                      worker_step,
                       conditionMessage(e)
                     )
                   ))
@@ -8567,18 +8566,58 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
       bslib::bind_task_button("add_timeseries")
     # End of ExtendedTask$new
 
-    observeEvent(input$add_timeseries, {
-      # validate inputs
-      validate(
-        need(input$location, "Please select a location."),
-        need(input$parameter, "Please select a parameter."),
-        need(input$media, "Please select a media type."),
-        need(input$matrix_state, "Please select a matrix state."),
-        need(input$aggregation_type, "Please select an aggregation type."),
-        need(input$default_owner, "Please select a default owner."),
-        need(input$sensor_priority, "Please select a sensor priority."),
-        need(input$record_rate, "Please specify a record rate.")
+    notify_add_timeseries_error <- function(message) {
+      showNotification(
+        message,
+        id = ns("add_timeseries_error"),
+        type = "error",
+        duration = NULL,
+        session = session
       )
+    }
+
+    submit_new_timeseries <- function() {
+      if (!identical(input$mode, "add")) {
+        stop("Select 'Add new' mode to add a timeseries.", call. = FALSE)
+      }
+
+      required_fields <- c(
+        location = "Location",
+        tz = "Timezone for daily aggregation",
+        parameter = "Parameter",
+        media = "Media",
+        matrix_state = "Matrix state",
+        aggregation_type = "Aggregation type",
+        record_rate = "Rough record rate",
+        sensor_priority = "Sensor priority",
+        default_owner = "Default owner"
+      )
+      missing_fields <- vapply(
+        names(required_fields),
+        function(id) is.na(nullable_text(input[[id]])),
+        logical(1)
+      )
+      if (any(missing_fields)) {
+        notify_add_timeseries_error(tagList(
+          tags$p(
+            class = "mb-1",
+            "Complete these required fields to add the timeseries."
+          ),
+          tags$ul(
+            class = "mb-0",
+            lapply(unname(required_fields[missing_fields]), tags$li)
+          )
+        ))
+        return()
+      }
+
+      owner_ids <- as.character(moduleData$organizations$organization_id)
+      if (!nullable_text(input$default_owner) %in% owner_ids) {
+        stop(
+          "Select an existing Default owner or finish adding the new owner.",
+          call. = FALSE
+        )
+      }
 
       matrix_state_error <- validate_timeseries_matrix_state(
         parameter_id = input$parameter,
@@ -8586,22 +8625,7 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
         matrix_state_id = input$matrix_state
       )
       if (!is.null(matrix_state_error)) {
-        showNotification(
-          matrix_state_error,
-          type = "error",
-          duration = 8
-        )
-        return()
-      }
-
-      if (input$mode != "add") {
-        # This is an error: show the user a notification to select 'add' mode
-        showNotification(
-          "Please select 'Add new' mode to add a timeseries.",
-          type = "error",
-          duration = 8
-        )
-        return()
+        stop(matrix_state_error, call. = FALSE)
       }
 
       methods_to_save <- pending_aggregation_methods()
@@ -8624,12 +8648,10 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
               "instantaneous"
             )
         ) {
-          showNotification(
+          stop(
             "Instantaneous timeseries cannot have value derivation methods.",
-            type = "error",
-            duration = 8
+            call. = FALSE
           )
-          return()
         }
 
         methods_match_aggregation <- vapply(
@@ -8670,26 +8692,16 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
           logical(1)
         )
         if (!all(methods_match_aggregation)) {
-          showNotification(
-            paste(
-              "Each staged method must end with the aggregation type",
-              "currently selected. Reopen the methods to adjust them, or",
-              "clear the staged methods before saving."
-            ),
-            type = "error",
-            duration = 10
+          stop(
+            "Each staged method must end with the aggregation type currently selected. ",
+            "Reopen the methods to adjust them, or clear the staged methods before saving.",
+            call. = FALSE
           )
-          return()
         }
       }
 
       if (current_z_has_input() && is.na(current_z_value())) {
-        showNotification(
-          "Elevation/depth must be numeric.",
-          type = "error",
-          duration = 8
-        )
-        return()
+        stop("Elevation/depth must be numeric.", call. = FALSE)
       }
 
       selected_source_fx <- nullable_text(input$source_fx)
@@ -8697,16 +8709,12 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
         !is.na(selected_source_fx) &&
           is.null(current_adapter_capability())
       ) {
-        showNotification(
-          paste0(
-            "Source function '",
-            selected_source_fx,
-            "' is not enabled in the source-adapter registry."
-          ),
-          type = "error",
-          duration = 8
+        stop(
+          "Source function '",
+          selected_source_fx,
+          "' is not enabled in the source-adapter registry.",
+          call. = FALSE
         )
-        return()
       }
       selected_secondary_source_fx <- if (
         isTRUE(
@@ -8721,69 +8729,18 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
         !is.na(selected_secondary_source_fx) &&
           is.null(secondary_adapter_capability())
       ) {
-        showNotification(
-          paste0(
-            "Secondary source function '",
-            selected_secondary_source_fx,
-            "' is not enabled in the source-adapter registry."
-          ),
-          type = "error",
-          duration = 8
+        stop(
+          "Secondary source function '",
+          selected_secondary_source_fx,
+          "' is not enabled in the source-adapter registry.",
+          call. = FALSE
         )
-        return()
       }
 
-      source_assignments <- tryCatch(
-        collect_source_assignments(),
-        error = function(e) {
-          showNotification(e$message, type = "error", duration = 8)
-          NULL
-        }
-      )
-      if (is.null(source_assignments)) {
-        return()
-      }
-
-      qc_assignments <- tryCatch(
-        collect_qc_assignments(),
-        error = function(e) {
-          showNotification(e$message, type = "error", duration = 8)
-          NULL
-        }
-      )
-      if (is.null(qc_assignments)) {
-        return()
-      }
-
-      transmission_mappings <- tryCatch(
-        current_transmission_mappings_input(),
-        error = function(e) {
-          showNotification(
-            conditionMessage(e),
-            type = "error",
-            duration = 10
-          )
-          structure(list(), class = "transmission_mapping_error")
-        }
-      )
-      if (inherits(transmission_mappings, "transmission_mapping_error")) {
-        return()
-      }
-
-      default_corrections <- tryCatch(
-        build_default_corrections(),
-        error = function(e) {
-          showNotification(
-            conditionMessage(e),
-            type = "error",
-            duration = 8
-          )
-          NULL
-        }
-      )
-      if (is.null(default_corrections)) {
-        return()
-      }
+      source_assignments <- collect_source_assignments()
+      qc_assignments <- collect_qc_assignments()
+      transmission_mappings <- current_transmission_mappings_input()
+      default_corrections <- build_default_corrections()
 
       # Call the extendedTask to add a new timeseries
       fetch_source <- if (nrow(source_assignments)) {
@@ -8840,28 +8797,49 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
         default_corrections = default_corrections,
         aggregation_methods = methods_to_save
       )
+    }
+
+    observeEvent(input$add_timeseries, {
+      removeNotification(ns("add_timeseries_error"), session = session)
+      tryCatch(
+        submit_new_timeseries(),
+        error = function(e) {
+          submitted_aggregation_methods(NULL)
+          message <- conditionMessage(e)
+          if (!nzchar(message)) {
+            message <- "The form is still loading. Wait for the fields to finish loading and try again."
+          }
+          notify_add_timeseries_error(message)
+        }
+      )
     })
 
-    # Observe the result of the ExtendedTask
-    observeEvent(addNewTimeseries$result(), {
-      result <- addNewTimeseries$result()
-      if (is.null(result)) {
-        return() # No result yet, do nothing
+    observeEvent(addNewTimeseries$status(), {
+      status <- addNewTimeseries$status()
+      if (identical(status, "error")) {
+        submitted_aggregation_methods(NULL)
+        notify_add_timeseries_error(
+          "The add timeseries task did not return a result. Check the timeseries list before retrying."
+        )
+        return()
       }
+      if (!identical(status, "success")) {
+        return()
+      }
+      result <- addNewTimeseries$result()
       if (
         !is.list(result) ||
-          is.null(result$status) ||
-          !nzchar(result$status)
+          !isTruthy(result$status)
       ) {
-        showNotification(
-          "The timeseries task returned an invalid result.",
-          type = "error"
+        submitted_aggregation_methods(NULL)
+        notify_add_timeseries_error(
+          "The timeseries task returned an invalid result."
         )
         return()
       }
       if (identical(result$status, "error")) {
         submitted_aggregation_methods(NULL)
-        showNotification(result$message, type = "error", duration = 10)
+        notify_add_timeseries_error(result$message)
         return()
       }
 

@@ -33,8 +33,28 @@ findTimeseriesUI <- function(id) {
       label_busy = "Checking sources..."
     ),
     uiOutput(ns("checks")),
-    DT::DTOutput(ns("candidates")),
-    uiOutput(ns("use_candidate"))
+    conditionalPanel(
+      "output.has_results",
+      ns = ns,
+      tags$p(
+        class = "text-muted small mb-2",
+        tags$strong("Numeric readings"),
+        "counts the numeric values found during discovery. Time windows and limits vary by source. A blank means the lookup did not count readings."
+      ),
+      tags$h4("Already registered"),
+      DT::DTOutput(ns("registered")),
+      tags$h4(class = "mt-4", "Available to add"),
+      conditionalPanel(
+        "output.has_other_results",
+        ns = ns,
+        checkboxInput(
+          ns("include_other"),
+          "Show historical results and results that need review"
+        )
+      ),
+      DT::DTOutput(ns("candidates")),
+      uiOutput(ns("use_candidate"))
+    )
   )
 }
 
@@ -126,11 +146,30 @@ findTimeseries <- function(id, on_select) {
     )
     result <- reactiveVal(NULL)
     error_message <- reactiveVal(NULL)
+    location_generation <- reactiveVal(0L)
+
+    clear_results <- function() {
+      result(NULL)
+      error_message(NULL)
+      updateCheckboxInput(session, "include_other", value = FALSE)
+      DT::selectRows(DT::dataTableProxy("candidates"), NULL)
+    }
+
+    observeEvent(
+      input$location,
+      {
+        # Invalidate the search even if the user switches back before it finishes.
+        location_generation(location_generation() + 1L)
+        clear_results()
+      },
+      ignoreNULL = FALSE,
+      priority = 100
+    )
 
     task <- ExtendedTask$new(function(request) {
       mirai::mirai(
         {
-          tryCatch(
+          outcome <- tryCatch(
             {
               con <- AquaCache::AquaConnect(
                 name = request$config$dbName,
@@ -153,6 +192,8 @@ findTimeseries <- function(id, on_select) {
               )
             }
           )
+          outcome$location_generation <- request$location_generation
+          outcome
         },
         request = request,
         .compute = "YGwater_aqualink"
@@ -163,9 +204,7 @@ findTimeseries <- function(id, on_select) {
     observeEvent(input$check, {
       req(isTRUE(session$userData$admin_privs$addTimeseries))
       req(!identical(task$status(), "running"))
-      result(NULL)
-      error_message(NULL)
-      DT::selectRows(DT::dataTableProxy("candidates"), NULL)
+      clear_results()
       if (
         !isTruthy(input$location) ||
           !as.character(input$location) %in%
@@ -220,6 +259,7 @@ findTimeseries <- function(id, on_select) {
       }
       config <- session$userData$config
       task$invoke(list(
+        location_generation = location_generation(),
         args = args,
         config = config[c("dbName", "dbHost", "dbPort", "dbUser", "dbPass")]
       ))
@@ -227,6 +267,7 @@ findTimeseries <- function(id, on_select) {
 
     observe({
       outcome <- task$result()
+      req(identical(outcome$location_generation, location_generation()))
       result(outcome$value)
       error_message(outcome$error)
     }) |>
@@ -243,7 +284,15 @@ findTimeseries <- function(id, on_select) {
         return(tags$p(class = "alert alert-danger mt-3", error_message()))
       }
       outcome <- result()
-      req(!is.null(outcome))
+      if (is.null(outcome)) {
+        if (isTruthy(input$location) && !identical(task$status(), "running")) {
+          return(tags$p(
+            class = "text-muted mt-3",
+            "Click Check sources to search this location."
+          ))
+        }
+        return(NULL)
+      }
       tags$ul(
         class = "mt-3",
         lapply(seq_len(nrow(outcome$checks)), function(i) {
@@ -260,37 +309,92 @@ findTimeseries <- function(id, on_select) {
       )
     })
 
-    output$candidates <- DT::renderDT({
-      candidates <- result()$candidates
-      req(NROW(candidates) > 0L)
-      DT::datatable(
-        data.frame(
-          Source = unname(source_labels[candidates$source_fx]),
-          Station = candidates$station,
-          Series = candidates$label,
-          Units = candidates$unit,
-          Details = candidates$details,
-          Status = unname(status_labels[candidates$status]),
-          `AquaCache ID` = candidates$timeseries_id,
-          Evidence = candidates$evidence,
-          `Numeric readings` = candidates$observation_count,
-          `Last observed (UTC)` = format(
-            candidates$last_seen,
-            "%Y-%m-%d %H:%M",
-            tz = "UTC"
-          ),
-          check.names = FALSE
-        ),
-        selection = "single",
-        rownames = FALSE,
-        options = list(pageLength = 15L, scrollX = TRUE)
+    result_rows <- reactive({
+      rows <- req(result())$candidates
+      registered <- rows$status %in% c("registered", "inactive")
+      available <- rows$status %in% "available"
+      list(
+        registered = rows[registered, ],
+        available = rows[available, ],
+        other = rows[!registered & !available, ]
       )
     })
 
+    output$has_results <- reactive(!is.null(result()))
+    outputOptions(output, "has_results", suspendWhenHidden = FALSE)
+
+    output$has_other_results <- reactive({
+      !is.null(result()) && nrow(result_rows()$other) > 0L
+    })
+    outputOptions(output, "has_other_results", suspendWhenHidden = FALSE)
+
+    candidate_rows <- reactive({
+      rows <- result_rows()
+      # Appending other results keeps available row indices stable when toggled.
+      if (isTRUE(input$include_other)) {
+        return(data.table::rbindlist(list(rows$available, rows$other)))
+      }
+      rows$available
+    })
+
+    result_table <- function(rows, selection) {
+      display <- data.frame(
+        Source = factor(unname(source_labels[rows$source_fx])),
+        Station = factor(rows$station),
+        Series = rows$label,
+        Units = factor(rows$unit),
+        Details = factor(rows$details),
+        Status = factor(unname(status_labels[rows$status])),
+        `AquaCache ID` = rows$timeseries_id,
+        Evidence = rows$evidence,
+        `Numeric readings` = rows$observation_count,
+        `Last observed (UTC)` = format(
+          rows$last_seen,
+          "%Y-%m-%d %H:%M",
+          tz = "UTC"
+        ),
+        check.names = FALSE
+      )
+      DT::datatable(
+        display,
+        filter = "top",
+        selection = selection,
+        rownames = FALSE,
+        # The results panel may still be hidden when DT receives fresh data.
+        lazyRender = FALSE,
+        options = list(pageLength = 15L, scrollX = TRUE)
+      )
+    }
+
+    output$registered <- DT::renderDT({
+      rows <- result_rows()$registered
+      validate(need(
+        nrow(rows) > 0L,
+        "No registered timeseries matched this search."
+      ))
+      result_table(rows, selection = "none")
+    })
+    outputOptions(output, "registered", suspendWhenHidden = FALSE)
+
+    output$candidates <- DT::renderDT({
+      rows <- candidate_rows()
+      validate(need(
+        nrow(rows) > 0L,
+        "No timeseries were found that are ready to add."
+      ))
+      result_table(rows, selection = "single")
+    })
+    outputOptions(output, "candidates", suspendWhenHidden = FALSE)
+
     selected <- reactive({
-      candidates <- result()$candidates
+      candidates <- candidate_rows()
       row <- input$candidates_rows_selected
-      req(length(row) == 1L, row >= 1L, row <= NROW(candidates))
+      req(
+        length(row) == 1L,
+        row >= 1L,
+        row <= NROW(candidates),
+        row %in% input$candidates_rows_all
+      )
       candidate <- candidates[row, ]
       req(
         identical(candidate$status, "available"),
