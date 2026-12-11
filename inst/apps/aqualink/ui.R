@@ -51,6 +51,7 @@ app_ui <- function(request) {
       tags$script(src = "js/idle_timer.js"), # JS to report user activity for inactivity logout
       tags$script(src = "js/usage_tracking.js"), # JS telemetry for usage analytics events
       tags$script(src = "js/air_datepicker_manual_fix.js"), # Fix manual text entry for shinyWidgets::airDatepickerInput
+      tags$script(src = "js/shiny_modals.js"),
       # JS below is for updating the title of the page from the server, when the user changes language
       tags$script(HTML(
         "

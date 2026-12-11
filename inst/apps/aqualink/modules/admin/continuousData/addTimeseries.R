@@ -7468,7 +7468,6 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
           return()
         }
 
-        removeModal()
         aggregation_period_recalc_pending(editor$timeseries_id)
         showModal(modalDialog(
           title = "Recalculate existing measurement periods?",
@@ -8142,7 +8141,6 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
         update_default_owner_selectize(new_id)
         pending_default_owner_selection(new_id)
         pending_default_owner_new(NULL)
-        removeModal()
         showModal(modalDialog(
           "New owner added.",
           easyClose = TRUE

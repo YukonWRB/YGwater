@@ -1635,7 +1635,6 @@ addContData <- function(id, language) {
             "organization_id"
           ]
         )
-        removeModal()
         showModal(modalDialog(
           "New organization added.",
           easyClose = TRUE
@@ -1713,7 +1712,6 @@ addContData <- function(id, language) {
             "organization_id"
           ]
         )
-        removeModal()
         showModal(modalDialog(
           "New organization added.",
           easyClose = TRUE

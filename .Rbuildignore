@@ -2,6 +2,7 @@
 ^.*\.Rproj$
 ^\.Rproj\.user($|/)
 ^README\.Rmd$
+^AGENTS\.md$
 ^cran-comments\.md$
 ^doc$
 ^Meta$

@@ -653,7 +653,6 @@ addImgSeries <- function(id, language) {
             "organization_id"
           ]
         )
-        removeModal()
         showModal(modalDialog(
           "New owner added.",
           easyClose = TRUE
