@@ -340,7 +340,6 @@ editBoreholesWells <- function(id, language) {
         estimate <- fetched_elevation()
         req(estimate)
         if (!identical(estimate$request, elevation_lookup$coordinates())) {
-          removeModal()
           showModal(modalDialog(
             "The coordinates changed after this estimate was fetched. Fetch a new estimate for the current coordinates.",
             easyClose = TRUE,

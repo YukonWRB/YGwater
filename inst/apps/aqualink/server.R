@@ -2572,13 +2572,6 @@ WHERE rolname = current_user;"
     ignoreInit = TRUE
   )
 
-  clear_modals <- function() {
-    removeModal()
-    shinyjs::runjs(
-      "$('.modal-backdrop').remove();$('body').removeClass('modal-open');$('body').css('padding-right','');"
-    )
-  }
-
   perform_logout <- function(show_idle_modal = FALSE) {
     if (!isTRUE(session$userData$user_logged_in)) {
       return()
@@ -2592,7 +2585,6 @@ WHERE rolname = current_user;"
     session$userData$last_activity(NULL)
 
     if (show_idle_modal) {
-      clear_modals() # Remove any existing modals
       showModal(modalDialog(
         title = tr("logout_inactive_title", languageSelection$language),
         tr("logout_inactive_msg", languageSelection$language),
@@ -2701,7 +2693,6 @@ WHERE rolname = current_user;"
     input$loginBtn + input$loginBtnMobile,
     {
       req(languageSelection$language) # Ensure language is set before proceeding (might not be yet if the app is still loading)
-      clear_modals() # Remove any existing modals
       # Check if the user has exceeded the maximum number of login attempts
       if (log_attempts() > 5) {
         showModal(modalDialog(
@@ -2793,7 +2784,6 @@ WHERE rolname = current_user;"
     )
 
     if (nchar(input$username) == 0 || nchar(input$password) == 0) {
-      clear_modals()
       showModal(modalDialog(
         title = tr("login_fail", languageSelection$language),
         tr("login_fail_missing", languageSelection$language),
@@ -2804,7 +2794,6 @@ WHERE rolname = current_user;"
     }
     # prevent public_reader from logging in on normal and test instances
     if (input$username == 'public_reader') {
-      clear_modals()
       showModal(modalDialog(
         title = tr("login_fail", languageSelection$language),
         tr("login_fail_public_reader", languageSelection$language),
@@ -2815,7 +2804,6 @@ WHERE rolname = current_user;"
     }
     # prevent 'tester' from logging in on production instances
     if (input$username == 'tester' && !input$test_login) {
-      clear_modals()
       showModal(modalDialog(
         title = tr("login_fail", languageSelection$language),
         tr("login_fail_tester", languageSelection$language),
@@ -2879,7 +2867,6 @@ WHERE rolname = current_user;"
           # Select the last tab the user was on in viz mode. This will reload the module since the tab was previously set to 'home'.
           updateTabsetPanel(session, "navbar", selected = last_viz_tab())
 
-          clear_modals()
           showModal(modalDialog(
             title = tr("login_success", languageSelection$language),
             paste0(
@@ -2912,7 +2899,6 @@ WHERE rolname = current_user;"
           return()
         } else {
           # Connection failed (without throwing an explicit error) or could not see any records
-          clear_modals()
           showModal(modalDialog(
             title = tr("login_fail", languageSelection$language),
             tr("login_fail_msg", languageSelection$language),
@@ -2926,7 +2912,6 @@ WHERE rolname = current_user;"
       },
       error = function(e) {
         # Connection failed with error
-        clear_modals()
         showModal(modalDialog(
           title = tr("login_fail", languageSelection$language),
           tr("login_fail_msg", languageSelection$language),

@@ -349,6 +349,7 @@ addLocation <- function(id, inputs, language) {
 
         hr(),
         # Add UI for well association
+        uiOutput(ns("saved_well_note")),
         checkboxInput(
           ns("associate_well"),
           "Associate with nearby well",
@@ -1304,7 +1305,6 @@ addLocation <- function(id, inputs, language) {
         estimate <- fetched_elevation()
         req(estimate)
         if (!identical(estimate$request, elevation_lookup$coordinates())) {
-          removeModal()
           showModal(modalDialog(
             "The coordinates changed after this estimate was fetched. Fetch a new estimate for the current coordinates.",
             easyClose = TRUE,
@@ -1733,12 +1733,59 @@ addLocation <- function(id, inputs, language) {
     selected_well_id <- reactiveVal(NULL)
     selected_well_label <- reactiveVal(NULL)
 
-    format_well_label <- function(row) {
-      name <- if (is.na(row$well_name) || !nzchar(row$well_name)) {
-        "Unnamed well"
-      } else {
-        row$well_name
+    # Saved links belong to the location, regardless of its coordinates or search radius.
+    saved_wells <- reactive({
+      req(input$mode == "modify", selected_loc())
+      session$userData$AquaCache_version()
+      moduleData$exist_locs # Refresh after a successful save.
+      safe(DBI::dbGetQuery(
+        session$userData$AquaCache,
+        "SELECT borehole_id AS well_id, borehole_name AS well_name
+         FROM boreholes.boreholes
+         WHERE location_id = $1
+         ORDER BY borehole_id;",
+        params = list(selected_loc())
+      ))
+    })
+
+    observeEvent(
+      list(input$mode, selected_loc(), session$userData$AquaCache_version()),
+      {
+        selected_well_id(NULL)
+        selected_well_label(NULL)
+        linked <- identical(input$mode, "modify") && isTruthy(selected_loc()) &&
+          NROW(saved_wells()) > 0L
+        updateCheckboxInput(session, "associate_well", value = linked)
       }
+    )
+
+    well_identity <- function(rows) {
+      name <- rows$well_name
+      name[is.na(name) | !nzchar(trimws(name))] <- "Unnamed borehole"
+      sprintf("ID %s - %s", rows$well_id, name)
+    }
+
+    saved_well_note <- function() {
+      if (!identical(input$mode, "modify") || !isTruthy(selected_loc())) {
+        return(NULL)
+      }
+      rows <- saved_wells()
+      if (is.null(rows)) {
+        return(div("Could not check existing borehole or well associations."))
+      }
+      if (nrow(rows) > 0L) {
+        div(
+          strong("Boreholes or wells already linked to this location"),
+          lapply(well_identity(rows), div)
+        )
+      }
+    }
+
+    output$saved_well_note <- renderUI({
+      saved_well_note()
+    })
+
+    format_well_label <- function(row) {
       location_label <- if (
         is.na(row$location_code) || !nzchar(row$location_code)
       ) {
@@ -1747,10 +1794,7 @@ addLocation <- function(id, inputs, language) {
         paste("linked to", row$location_code)
       }
       paste0(
-        "ID ",
-        row$well_id,
-        " - ",
-        name,
+        well_identity(row),
         " (",
         round(row$distance_m),
         " m, ",
@@ -1760,12 +1804,13 @@ addLocation <- function(id, inputs, language) {
     }
 
     nearby_wells <- reactive({
+      session$userData$AquaCache_version()
       req(isTruthy(input$lat), isTruthy(input$lon))
       radius <- suppressWarnings(as.numeric(input$well_radius_m))
       if (is.na(radius) || radius <= 0) {
         return(data.frame())
       }
-      DBI::dbGetQuery(
+      safe(DBI::dbGetQuery(
         session$userData$AquaCache,
         "SELECT b.borehole_id AS well_id,
                   b.borehole_name AS well_name,
@@ -1794,7 +1839,7 @@ addLocation <- function(id, inputs, language) {
           input$lat,
           radius
         )
-      )
+      ))
     })
 
     output$nearby_well_count <- renderUI({
@@ -1805,35 +1850,42 @@ addLocation <- function(id, inputs, language) {
       if (is.na(radius) || radius <= 0) {
         return(div("Set a radius to check nearby wells."))
       }
-      count <- nrow(nearby_wells())
+      wells <- nearby_wells()
+      if (is.null(wells)) {
+        return(div("Could not load nearby wells."))
+      }
+      count <- nrow(wells)
       div(sprintf("Wells within radius: %d", count))
     })
 
     output$selected_well_note <- renderUI({
       label <- selected_well_label()
-      if (is.null(label)) {
-        return(div(strong("Selected well: none")))
+      if (!is.null(label)) {
+        div(
+          strong("Well to link when you save"),
+          div(label)
+        )
       }
-      div(strong(paste("Selected well:", label)))
     })
 
-    observeEvent(
-      nearby_wells(),
-      {
-        current <- selected_well_id()
-        if (!is.null(current) && !current %in% nearby_wells()$well_id) {
-          selected_well_id(NULL)
-          selected_well_label(NULL)
-        }
-      },
-      ignoreInit = TRUE
-    )
+    observe({
+      current <- selected_well_id()
+      req(current)
+      wells <- nearby_wells()
+      if (!is.null(wells) && !current %in% wells$well_id) {
+        selected_well_id(NULL)
+        selected_well_label(NULL)
+      }
+    })
 
     observeEvent(input$choose_well, {
       wells <- nearby_wells()
-      if (nrow(wells) == 0) {
+      saved_note <- saved_well_note()
+      if (is.null(wells) || nrow(wells) == 0L) {
         showModal(modalDialog(
-          "No wells found within the selected radius.",
+          saved_note,
+          if (is.null(wells)) "Could not load nearby wells."
+          else "No wells found within the selected radius.",
           easyClose = TRUE,
           footer = tagList(
             actionButton(ns("close"), "Close")
@@ -1846,14 +1898,27 @@ addLocation <- function(id, inputs, language) {
         function(i) format_well_label(wells[i, ]),
         character(1)
       )
-      choices <- stats::setNames(wells$well_id, labels)
+      linked_ids <- if (
+        identical(input$mode, "modify") && isTruthy(selected_loc())
+      ) {
+        saved_wells()$well_id
+      }
+      selected <- c(
+        selected_well_id(),
+        intersect(linked_ids, wells$well_id),
+        ""
+      )[[1L]]
       showModal(modalDialog(
         title = "Associate nearby well",
+        saved_note,
         selectizeInput(
           ns("nearby_well_select"),
           "Well",
-          choices = choices,
-          selected = selected_well_id(),
+          choices = stats::setNames(
+            c("", wells$well_id),
+            c("Choose a well", labels)
+          ),
+          selected = selected,
           options = list(maxItems = 1)
         ),
         footer = tagList(
@@ -1866,26 +1931,20 @@ addLocation <- function(id, inputs, language) {
     })
 
     observeEvent(input$confirm_well_selection, {
-      selected <- input$nearby_well_select
-      if (!isTruthy(selected)) {
-        selected_well_id(NULL)
-        selected_well_label(NULL)
-      } else {
-        selected <- as.numeric(selected)
-        wells <- nearby_wells()
-        match_row <- wells[
-          wells$well_id == selected,
-          ,
-          drop = FALSE
-        ]
-        if (nrow(match_row) > 0) {
-          selected_well_id(selected)
-          selected_well_label(format_well_label(match_row[1, ]))
-        } else {
-          selected_well_id(selected)
-          selected_well_label(paste("ID", selected))
-        }
+      wells <- nearby_wells()
+      index <- match(input$nearby_well_select %||% "", wells$well_id)
+      row <- if (!is.na(index)) wells[index, , drop = FALSE]
+      # Only an explicit new selection should stage a write when the location is saved.
+      if (
+        identical(input$mode, "modify") && isTruthy(selected_loc()) &&
+          isTRUE(row$location_id == selected_loc())
+      ) {
+        row <- NULL
       }
+      selected_well_id(row$well_id)
+      selected_well_label(
+        if (!is.null(row)) format_well_label(row)
+      )
       removeModal()
     })
 
@@ -2036,7 +2095,6 @@ addLocation <- function(id, inputs, language) {
         update_network_selectize(selected_values)
         pending_network_selection(selected_values)
         pending_network_new(NULL)
-        removeModal()
         showModal(modalDialog(
           "New network added.",
           easyClose = TRUE,
@@ -2188,7 +2246,6 @@ addLocation <- function(id, inputs, language) {
         update_project_selectize(selected_values)
         pending_project_selection(selected_values)
         pending_project_new(NULL)
-        removeModal()
         showModal(modalDialog(
           "New project added.",
           easyClose = TRUE,
