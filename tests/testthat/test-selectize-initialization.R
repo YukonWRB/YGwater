@@ -40,6 +40,137 @@ selectize_initialization_code <- function(path, module, qualified = FALSE) {
   matches[[1L]]
 }
 
+test_that("Add timeseries names the blockers before invoking the task", {
+  expressions <- selectize_module_expressions(
+    "admin/continuousData/addTimeseries.R",
+    "addTimeseries"
+  )
+  code <- Filter(
+    function(expr) {
+      if (!is.call(expr)) {
+        return(FALSE)
+      }
+      if (identical(expr[[1L]], quote(`<-`))) {
+        return(
+          is.name(expr[[2L]]) &&
+            as.character(expr[[2L]]) %in%
+              c(
+                "nullable_text",
+                "nullable_integer",
+                "notify_add_timeseries_error",
+                "submit_new_timeseries"
+              )
+        )
+      }
+      identical(expr[[1L]], quote(observeEvent)) &&
+        (identical(expr[[2L]], quote(input$add_timeseries)) ||
+          identical(expr[[2L]], quote(addNewTimeseries$status())))
+    },
+    expressions
+  )
+
+  server <- function(input, output, session) {
+    ns <- session$ns
+    tags <- shiny::tags
+    tagList <- shiny::tagList
+    observeEvent <- shiny::observeEvent
+    reactiveValuesToList <- shiny::reactiveValuesToList
+    showNotification <- shiny::showNotification
+    removeNotification <- shiny::removeNotification
+    notice <- shiny::reactiveVal(NULL)
+    submitted <- shiny::reactiveVal(NULL)
+    moduleData <- shiny::reactiveValues(
+      organizations = data.frame(organization_id = 7L)
+    )
+    task_status <- shiny::reactiveVal("initial")
+    session$sendNotification <- function(type, message) {
+      if (identical(type, "show")) {
+        notice(message)
+      } else if (identical(message, ns("add_timeseries_error"))) {
+        notice(NULL)
+      }
+    }
+    validate_timeseries_matrix_state <- function(...) {
+      shiny::req(!isTRUE(input$loading))
+      NULL
+    }
+    pending_aggregation_methods <- function() list()
+    submitted_aggregation_methods <- shiny::reactiveVal(NULL)
+    current_z_has_input <- function() FALSE
+    current_z_value <- function() NA_real_
+    current_adapter_capability <- secondary_adapter_capability <- function() {
+      NULL
+    }
+    collect_source_assignments <- function() {
+      if (isTRUE(input$invalid_source)) {
+        stop("Select a primary source before configuring a secondary source.")
+      }
+      data.frame()
+    }
+    collect_qc_assignments <- build_default_corrections <- function() {
+      data.frame()
+    }
+    current_transmission_mappings_input <- function() list()
+    addNewTimeseries <- list(
+      invoke = function(...) submitted(list(...)),
+      status = task_status
+    )
+    for (expr in code) {
+      eval(expr, environment())
+    }
+  }
+
+  shiny::testServer(server, {
+    session$setInputs(
+      mode = "add",
+      location = "2",
+      tz = "0",
+      parameter = "3",
+      media = "4",
+      matrix_state = "5",
+      aggregation_type = "6",
+      sensor_priority = "1",
+      record_rate = " ",
+      add_timeseries = 1
+    )
+    expect_match(notice()$html, "<li>Default owner</li>", fixed = TRUE)
+    expect_match(notice()$html, "<li>Rough record rate</li>", fixed = TRUE)
+    expect_false(grepl(
+      "Timezone for daily aggregation",
+      notice()$html,
+      fixed = TRUE
+    ))
+    expect_identical(notice()$type, "error")
+    expect_identical(notice()$id, session$ns("add_timeseries_error"))
+    expect_null(notice()$duration)
+    expect_null(submitted())
+
+    session$setInputs(record_rate = "1 hour", add_timeseries = 2)
+    expect_match(notice()$html, "<li>Default owner</li>", fixed = TRUE)
+    expect_false(grepl("Rough record rate", notice()$html, fixed = TRUE))
+    expect_null(submitted())
+
+    session$setInputs(default_owner = "New owner draft", add_timeseries = 3)
+    expect_match(notice()$html, "finish adding the new owner", fixed = TRUE)
+    session$setInputs(default_owner = "7", loading = TRUE, add_timeseries = 4)
+    expect_match(notice()$html, "form is still loading", fixed = TRUE)
+    session$setInputs(
+      loading = FALSE,
+      invalid_source = TRUE,
+      add_timeseries = 5
+    )
+    expect_match(notice()$html, "Select a primary source", fixed = TRUE)
+    expect_null(submitted())
+
+    session$setInputs(invalid_source = FALSE, add_timeseries = 6)
+    expect_null(notice())
+    expect_identical(submitted()$owner, "7")
+    task_status("error")
+    session$flushReact()
+    expect_match(notice()$html, "task did not return a result", fixed = TRUE)
+  })
+})
+
 test_that("guideline defaults wait for browser binding and run once", {
   code <- selectize_initialization_code(
     "admin/discreteData/addGuidelines.R",
