@@ -145,6 +145,8 @@ test_that("metadata downloads use bilingual identity columns and parameter scope
 
 test_that("report matrices and SD calculations distinguish result value types", {
   rows <- client_discrete_fixture()
+  rows$protocol_method_id <- 1:2
+  rows$analytical_method <- c("Method A", "Method B")
   history <- rows[rep(1:2, each = 2L), ]
   history$result <- c(0, 2, 90, 110)
   local_mocked_bindings(
@@ -213,6 +215,8 @@ test_that("report matrices and SD calculations distinguish result value types", 
       )
       details <- openxlsx::read.xlsx(path, "Result details", sep.names = " ")
       expect_equal(nrow(matrix), 2L, info = paste(format, range))
+      expect_identical(details$`Analytical method`, rows$analytical_method)
+      expect_false("Analytical method" %in% names(matrix))
       expect_identical(matrix$`Result value type`, c("Actual", "Calculated"))
       expect_equal(as.numeric(matrix[[ncol(matrix)]]), c(10, 100))
       expect_equal(details$`SD sample count`, c(2, 2))
