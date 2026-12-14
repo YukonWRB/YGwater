@@ -51,7 +51,7 @@ snowInfoMod <- function(id, language) {
          JOIN public.locations_networks AS ln ON l.location_id = ln.location_id
          JOIN public.networks AS n ON ln.network_id = n.network_id
          JOIN discrete.samples AS s ON l.location_id = s.location_id
-         WHERE n.name = 'Yukon Snow Survey Network'
+         WHERE n.name = 'Yukon Snow and Meteorological Monitoring Network'
          ORDER BY l.name;"
       )
     )
@@ -296,52 +296,55 @@ snowInfoMod <- function(id, language) {
         {
           tryCatch(
             {
-            con <- YGwater::AquaConnect(
-              name = config$dbName,
-              host = config$dbHost,
-              port = config$dbPort,
-              username = config$dbUser,
-              password = config$dbPass,
-              silent = TRUE
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
-
-            work_dir <- tempfile("snowInfoOutput_")
-            dir.create(work_dir, recursive = TRUE)
-
-            suppressWarnings(YGwater::snowInfo(
-              con = con,
-              locations = req$loc,
-              inactive = req$inactive,
-              stats = req$stats,
-              complete_yrs = req$complete,
-              plots = req$plots,
-              plot_type = req$plot_type,
-              save_path = work_dir,
-              quiet = TRUE
-            ))
-
-            files <- list.files(work_dir, full.names = FALSE)
-            if (!length(files)) {
-              stop(tr("report_error_no_files", req$ui_language), call. = FALSE)
-            }
-
-            zip_path <- file.path(work_dir, "report.zip")
-            zip::zip(
-              zipfile = zip_path,
-              files = files,
-              mode = "cherry-pick",
-              include_directories = FALSE,
-              root = work_dir
-            )
-
-            list(
-              path = zip_path,
-              filename = sprintf(
-                YGwater:::tr("snow_info_filename", req$ui_language),
-                Sys.Date()
+              con <- YGwater::AquaConnect(
+                name = config$dbName,
+                host = config$dbHost,
+                port = config$dbPort,
+                username = config$dbUser,
+                password = config$dbPass,
+                silent = TRUE
               )
-            )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
+
+              work_dir <- tempfile("snowInfoOutput_")
+              dir.create(work_dir, recursive = TRUE)
+
+              suppressWarnings(YGwater::snowInfo(
+                con = con,
+                locations = req$loc,
+                inactive = req$inactive,
+                stats = req$stats,
+                complete_yrs = req$complete,
+                plots = req$plots,
+                plot_type = req$plot_type,
+                save_path = work_dir,
+                quiet = TRUE
+              ))
+
+              files <- list.files(work_dir, full.names = FALSE)
+              if (!length(files)) {
+                stop(
+                  tr("report_error_no_files", req$ui_language),
+                  call. = FALSE
+                )
+              }
+
+              zip_path <- file.path(work_dir, "report.zip")
+              zip::zip(
+                zipfile = zip_path,
+                files = files,
+                mode = "cherry-pick",
+                include_directories = FALSE,
+                root = work_dir
+              )
+
+              list(
+                path = zip_path,
+                filename = sprintf(
+                  YGwater:::tr("snow_info_filename", req$ui_language),
+                  Sys.Date()
+                )
+              )
             },
             error = function(e) {
               e$message
