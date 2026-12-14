@@ -382,13 +382,7 @@ snowInfo <- function(
           )
         )
       }
-      AllSWEMax <- stats::na.omit(inf_to_na(AllSWEMax))
-      if (length(AllSWEMax) > 6) {
-        AllSWESensMax <- trend::sens.slope(AllSWEMax)
-      } else {
-        AllSWESensMax$estimates <- NA
-        AllSWESensMax$p.value <- NA
-      }
+      AllSWESensMax <- snow_annual_trend(yrs, AllSWEMax, min_years = 7L)
 
       AllDepthMax <- numeric(0)
       for (j in unique(yrs)) {
@@ -405,13 +399,7 @@ snowInfo <- function(
           )
         )
       }
-      AllDepthMax <- stats::na.omit(inf_to_na(AllDepthMax))
-      if (length(AllDepthMax) > 6) {
-        AllDepthSensMax <- trend::sens.slope(AllDepthMax)
-      } else {
-        AllDepthSensMax$estimates <- NA
-        AllDepthSensMax$p.value <- NA
-      }
+      AllDepthSensMax <- snow_annual_trend(yrs, AllDepthMax, min_years = 7L)
 
       trends <- rbind(
         trends,
@@ -548,10 +536,10 @@ snowInfo <- function(
         }
       }
 
-      meanMaxSWESens <- trend::sens.slope(meanMaxSWE)
-      meanMaxDepthSens <- trend::sens.slope(meanMaxDepth)
-      meanApr1SWESens <- trend::sens.slope(meanApr1SWE)
-      meanApr1DepthSens <- trend::sens.slope(meanApr1Depth)
+      meanMaxSWESens <- snow_annual_trend(meanMaxYears, meanMaxSWE)
+      meanMaxDepthSens <- snow_annual_trend(meanMaxYears, meanMaxDepth)
+      meanApr1SWESens <- snow_annual_trend(meanApr1Years, meanApr1SWE)
+      meanApr1DepthSens <- snow_annual_trend(meanApr1Years, meanApr1Depth)
 
       plot_all_SWE <- data.frame(
         "location" = "all_locs_max",
@@ -1205,10 +1193,10 @@ snowInfo <- function(
       "",
       "Fields information:",
       "p.value_SWE_max: P-value for Mann-Kendall trend test on annual maximum SWE (mm) values",
-      "sens.slope_SWE_max: Sen's slope estimate for trend on annual maximum SWE (mm) values",
+      "sens.slope_SWE_max: Sen's slope for annual maximum SWE (mm/year)",
       "n_years_SWE: Number of years of data used in trend calculation for SWE",
       "p.value_DEPTH_max: P-value for Mann-Kendall trend test on annual maximum snow depth (cm) values",
-      "sens.slope_DEPTH_max: Sen's slope estimate for trend on annual maximum snow depth (cm) values",
+      "sens.slope_DEPTH_max: Sen's slope for annual maximum snow depth (cm/year)",
       "n_years_DEPTH: Number of years of data used in trend calculation for snow depth",
       "annual_prct_chg_SWE: Estimated annual percent change in maximum SWE (mm)",
       "annual_prct_chg_DEPTH: Estimated annual percent change in maximum snow depth (cm)",
@@ -1239,9 +1227,9 @@ snowInfo <- function(
       "mean_DEPTH_cm: Mean snow depth (cm) across all locations and years",
       "median_DEPTH_cm: Median snow depth (cm) across all locations and years",
       "p.val_SWE_mean: P-value for Mann-Kendall trend test on territory-averaged SWE (mm)",
-      "sens.slope_SWE_mean: Sen's slope estimate for trend on territory-averaged SWE (mm)",
+      "sens.slope_SWE_mean: Sen's slope for territory-averaged SWE (mm/year)",
       "p.val_DEPTH_mean: P-value for Mann-Kendall trend test on territory-averaged snow depth (cm)",
-      "sens.slope_DEPTH_mean: Sen's slope estimate for trend on territory-averaged snow depth (cm)",
+      "sens.slope_DEPTH_mean: Sen's slope for territory-averaged snow depth (cm/year)",
       "annual_prct_chg_SWE: Estimated annual percent change in territory-averaged SWE (mm)",
       "annual_prct_chg_DEPTH: Estimated annual percent change in territory-averaged snow depth (cm)",
       "description: Additional information about the calculations"
@@ -1439,3 +1427,29 @@ snowInfo <- function(
 
   return(out)
 } #End of function
+
+# Callers supply one value per year in chronological order. Keep years paired
+# with values because SWE and depth can be missing in different years.
+snow_annual_trend <- function(years, values, min_years = 2L) {
+  keep <- is.finite(years) & is.finite(values)
+  years <- years[keep]
+  values <- values[keep]
+  n <- length(values)
+  if (n < min_years) {
+    return(list(estimates = NA_real_, p.value = NA_real_, parameter = n))
+  }
+
+  # Mann-Kendall depends only on order. Sen's slope needs the elapsed
+  # calendar years for each pair, which sens.slope assumes are index gaps.
+  pairs <- utils::combn(n, 2L)
+  i <- pairs[1L, ]
+  j <- pairs[2L, ]
+  slope <- stats::median((values[j] - values[i]) / (years[j] - years[i]))
+  # mk.test requires three observations, but territory means can have two.
+  p <- if (n == 2L) {
+    trend::sens.slope(values)$p.value
+  } else {
+    trend::mk.test(values)$p.value
+  }
+  list(estimates = slope, p.value = p, parameter = n)
+}
