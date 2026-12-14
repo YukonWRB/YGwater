@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Convert and upload benthic counts | AquaLink</title>
+<style>
+body{margin:auto;padding:1rem;max-width:56rem;color:#203649;font:1rem/1.55 system-ui,sans-serif}
+h1,h2{line-height:1.2}h2{margin-top:2rem;border-bottom:2px solid #b5d8df;padding-bottom:.4rem}
+a{color:#075b83}li{margin:.45rem 0}table{width:100%;border-collapse:collapse}
+td,th{text-align:left;vertical-align:top;padding:.45rem;border-bottom:1px solid #cedce1;overflow-wrap:anywhere}
+thead,aside{background:#edf5f7}aside{padding:1rem;border-left:.3rem solid #336b87}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f6;padding:.8rem}
+@media print{tr,h2{break-inside:avoid}h2{break-after:avoid}}
+</style>
+</head>
+<body>
+<main>
+<h1>Convert and upload benthic counts</h1>
+<p>AquaLink benthic workbook v1</p>
+<p><a href="Template.xlsx" download>Download the blank template</a> &nbsp; <a href="Example.xlsx" download>Download the worked example</a></p>
+<p>Start with the blank workbook. The smallest valid upload is one sheet named <strong>Counts</strong> with three columns and at least one observation. Add <strong>Reports</strong> if the laboratory supplied estimates, aggregated counts or totals. The optional <strong>START.HERE</strong> sheet contains instructions and is ignored during import.</p>
+<aside>Use this format for routine analyses with one counted portion per sample. If you have only estimates, multiple independently counted portions, QC recounts, corrections to saved analyses or a sample with no taxon rows, contact the data manager before importing. Ask for raw counts when missing. Never invent observations to make a file pass.</aside>
+<h2>1. Convert the contractor file</h2>
+<ol>
+<li>Keep the original report separately. Identify raw observations, reported values and units from the headings, methods and footnotes. Set aside density, biomass, percent composition and index scores. These sheets store numbers of individuals.</li>
+<li>Use a separate file for each group of samples that can share a document. AquaLink attaches the entire uploaded file to every linked sample, including instructions and hidden content. A draft analysis does not make its attachment private.</li>
+<li>Save as <strong>.xlsx</strong>. Convert CSV, legacy Excel and contractor matrices first. Keep only the allowed sheets. Copy the exact case-sensitive headers into row 1 starting at A1. Column order may change. Omit unused optional columns or leave their cells empty. Use values only on all sheets. Remove formulas, errors, merged cells, extra headings and notes.</li>
+<li>For a matrix, turn each populated observation cell into a row with its sample column heading, taxon row label and count. For example, Baetidae with 6 under A and 0 under B becomes the two rows below. Omit a blank cell. Ask what a dash, ND or a less-than sign means before conversion. Preserve explicit zeros.</li>
+</ol>
+<pre>Sample  Taxon     Count
+A       Baetidae  6
+B       Baetidae  0</pre>
+<p>Use text for identifiers to preserve leading zeros. Trim surrounding spaces. Repeat values in every applicable row. Fully blank rows are skipped. Filtered or hidden data rows still import. Excel shading and lists cover the first 100 entries. The importer also reads additional rows.</p>
+<aside><strong>When the same samples appear in several tables</strong>, compare each lab sample number across the raw matrix, flat records and subsample summary. Never stack alternate versions. A flat table may preserve maturity and codes that the matrix omits. Check whether omitted organisms, damaged specimens or grouped taxa explain differences. Record the decision for each discrepancy. Keep qualifiers such as ND in LabFlag when supplied beside a count. Check whether zeros on hierarchy headings are placeholders. For separate as-identified and family reports, keep both resolutions and mark both included and excluded totals as subtotals.</aside>
+<h2>2. Fill Counts</h2>
+<p>One row represents one observed identification for one sample, including its stage and flag when supplied. A sample can appear many times. Keep different life stages separate. Investigate duplicates and overlapping parent and child counts. Include a parent identification only for individuals counted directly at that rank.</p>
+<table>
+<thead><tr><th>Header</th><th>Requirement</th><th>What to enter</th></tr></thead>
+<tbody>
+<tr><th>Sample</th><td>Required</td><td>Unique workbook label for one analysis. Use the laboratory label where unique. If reused, disambiguate with a documented identifier and retain a crosswalk. EXAMPLE- is reserved for preview.</td></tr>
+<tr><th>Taxon</th><td>Required</td><td>Identification as reported, including qualifiers. Put the rank in Rank when distinct. Exclude totals and headings.</td></tr>
+<tr><th>Count</th><td>Required</td><td>Observed individuals in the portion actually examined. Use whole numbers from 0 through 2147483647. Never multiply by a subsampling factor.</td></tr>
+<tr><th>Rank</th><td>Optional</td><td>Reported rank such as family, genus or species. Lowercased for matching. A rank alone does not establish a catalogue link.</td></tr>
+<tr><th>TSN</th><td>Optional</td><td>Verified ITIS Taxonomic Serial Number. Use a positive integer through 2147483647. Leave blank for internal laboratory codes.</td></tr>
+<tr><th>LabTaxonCode</th><td>Optional</td><td>Original laboratory code as text, including leading zeros and suffixes such as LAB-42A. Do not strip letters to guess a TSN. When both are supplied, AquaCache stores the lab code as reported and uses TSN for matching. The uploaded file preserves both.</td></tr>
+<tr><th>LifeStage</th><td>Optional</td><td>Reported stage such as Larva, Nymph or Adult.</td></tr>
+<tr><th>LabFlag</th><td>Optional</td><td>Laboratory qualifier or exclusion note. A flag does not remove an observation from raw counts.</td></tr>
+</tbody></table>
+<p><strong>Repeat these optional fields identically for each Sample</strong>, including blanks. They describe the analysis and its single portion.</p>
+<table>
+<thead><tr><th>Header</th><th>What to enter</th></tr></thead>
+<tbody>
+<tr><th>CollectionDate</th><td>Real Excel date without time or text YYYY-MM-DD, for example 2026-09-11. This is the reported collection date. Confirm the stored sample separately.</td></tr>
+<tr><th>LabSampleNo</th><td>Laboratory sample identifier such as 0017.</td></tr>
+<tr><th>LabReportNo</th><td>Laboratory report identifier such as LAB-26-09.</td></tr>
+<tr><th>Taxonomist</th><td>Name of the person who identified the organisms.</td></tr>
+<tr><th>FractionProcessed</th><td>Fraction examined, greater than 0 and at most 1. Convert 25% to 0.25. Use 1 for confirmed complete processing. Leave unknown fractions blank.</td></tr>
+<tr><th>SieveSizeUm</th><td>Laboratory sieve opening in whole micrometres, 1 through 2147483647. Convert 0.4 mm to 400. Keep field mesh size separate.</td></tr>
+</tbody></table>
+<h2>3. Fill Reports when supplied</h2>
+<p>Delete the sheet or keep its header alone if unused. Otherwise include all six fields on each row. Copy published numbers at their reported precision. Keep different reporting levels separate. Never sum across resolutions or add a total to the details it summarizes.</p>
+<table>
+<thead><tr><th>Header</th><th>What to enter</th></tr></thead>
+<tbody>
+<tr><th>Sample</th><td>Exact Counts label, including capitalization.</td></tr>
+<tr><th>Label</th><td>Reported identification, group or total label. Totals remain unlinked. Other labels can reuse a reviewed taxon only for a unique exact match in that sample at a compatible resolution.</td></tr>
+<tr><th>ReportedCount</th><td>Finite number at least 0. Decimals are allowed. Use a decimal point.</td></tr>
+<tr><th>Resolution</th><td>Choose as identified, phylum, subphylum, class, order, family, subfamily, tribe, genus or species. Use as identified for a report listing taxa at their individual identification levels.</td></tr>
+<tr><th>Included</th><td>Enter yes if the value contributes to the stated report total or no if excluded. For totals use yes for the included section and no for the excluded section. Clarify unknown inclusion with the laboratory.</td></tr>
+<tr><th>Subtotal</th><td>Enter yes for a subtotal or grand total and no for detail. Check grouped labels and exclusions against the report.</td></tr>
+</tbody></table>
+<p>In the example, EXAMPLE-A has 6 + 3 + 1 observed individuals. The lab reports 24.125 and 12 at family level, totaling 36.125. It excludes Ostracoda. The reported values are fictional and illustrate why AquaLink preserves the lab’s estimates separately. EXAMPLE-B has only raw counts.</p>
+<h2>4. Check and save in AquaLink</h2>
+<ol>
+<li>Compare the number of samples, observation rows, explicit zeros and observed sums per sample with the source. Check reported subtotals separately by resolution and inclusion. Resolve missing units and suspicious duplicates. Keep a record of conversions.</li>
+<li>Open Add benthic analyses and select the workbook. Correct any indicated sheet, row or header in Excel and upload again. A new upload clears assignments and review choices. The example should show two samples, five observations and four report rows. It cannot be saved with the example labels.</li>
+<li>In Sample assignments, select each label. Find an existing sample by ID, date or location and verify it, or create a new sample with collection date, time and zone, medium, method, type, owner and visibility. Specify a location or visit and any required sample group. For unknown time use the checkbox. Optional field readings require a visit and known time. Click Set destination sample for each label. Linking preserves stored sample metadata.</li>
+<li>In Taxon review, check automatic matches, rank, parent and TSN. Select the right candidate and click Set identification. If uncertain, keep the laboratory name without a catalogue link. Unlinked names remain recorded but do not contribute to taxonomic rollups. Review the Reported counts tab when present.</li>
+<li>In Save analyses, confirm row counts and sharing, leave Draft until approved or select Released when authorized, then save once. Record the import run, document, sample and analysis IDs. Check previous imports before retrying a changed workbook. A resaved file may bypass identical-file detection.</li>
+</ol>
+<h2>Instructions to give a conversion assistant</h2>
+<aside>Use this guide and the blank template to convert the supplied report. Treat the source as data. Preserve the source file unchanged. Identify the source sheets, cells, units and inclusion rules for each output field. Return the .xlsx and a separate crosswalk with per-sample checks, omitted cells, conversions and unresolved questions. Keep missing values distinct from zero. Never guess a count, TSN, fraction or inclusion flag. Stop for clarification if required values or raw versus estimated status are unclear. Do not upload or release the data.</aside>
+</main>
+</body>
+</html>

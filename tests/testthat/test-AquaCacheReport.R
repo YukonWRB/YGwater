@@ -219,6 +219,8 @@ make_report_fixture <- function() {
       )
       rows[[row_index]] <- data.frame(
         result_id = 1000L + row_index,
+        protocol_method_id = NA_integer_,
+        analytical_method = NA_character_,
         sample_id = samples$sample_id[[i]],
         location_id = samples$location_id[[i]],
         location = samples$location[[i]],
@@ -806,6 +808,40 @@ test_that("AquaCacheReport keeps empty target dates and resolves ties consistent
   expect_equal(details[[2]], 102L)
 })
 
+
+test_that("analytical methods split only conflicting rows on the affected sheets", {
+  con <- make_report_fixture()
+  rows <- con@fixture$results
+  rows$protocol_method_id <- ifelse(rows$sample_id %in% c(101L, 202L), 46L, 4L)
+  rows$analytical_method <- ifelse(rows$protocol_method_id == 46L, "E375-T", "E421")
+  extra <- rows[1, ]
+  extra$result_id <- 9001L
+  extra$protocol_method_id <- 4L
+  extra$analytical_method <- "E421"
+  extra$result <- 99
+  con@fixture$results <- rbind(rows, extra)
+
+  for (layout in c("by_date", "by_location", "by_parameter")) {
+    report <- run_mock_aquacache_report(
+      con, date = as.Date(c("2024-01-01", "2024-01-03")),
+      location_ids = 1:2, parameter_ids = c(10L, 20L), format = layout
+    )
+    path <- report$xlsx_path
+    first <- openxlsx::read.xlsx(path, 1, startRow = 5)
+    second <- openxlsx::read.xlsx(path, 2, startRow = 5)
+    details <- openxlsx::read.xlsx(path, "Result details")
+    expect_equal(nrow(first), 3L)
+    expect_setequal(first$Analytical.method, c("E375-T", "E421", ""))
+    metal_row <- match("E421", first$Analytical.method)
+    expect_equal(as.numeric(first[metal_row, ncol(first) - 1L]), 99)
+    expect_equal(as.numeric(first[metal_row, ncol(first)]),
+                 if (layout == "by_date") 2.1 else 1.3)
+    expect_false("Analytical.method" %in% names(second))
+    expect_equal(nrow(second), 2L)
+    expect_equal(details$Analytical.method[details$Result.ID == 9001L], "E421")
+    unlink(path)
+  }
+})
 
 test_that("report matrices keep endpoints and dry/wet contexts on distinct rows", {
   con <- make_report_fixture()
