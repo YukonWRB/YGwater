@@ -116,7 +116,10 @@ in the report matrix and result details. Reporting basis, chemical form,
 analytical target, endpoint, and analysis conditions distinguish report rows
 whenever recorded for a measurement. Matrix rows also
 distinguish result type and value type, so field, laboratory, actual, and
-calculated measurements remain separate. When \code{date_range} is
+calculated measurements remain separate. Result details always include the
+analytical method. A worksheet adds a method column only when one sample
+has multiple recorded methods for an otherwise identical row. Other samples
+on that row align with their respective methods. When \code{date_range} is
 supplied, all eligible samples collected in the inclusive interval are
 included directly, and matrix columns represent individual sample IDs.
 Location worksheets use location codes as tab names; their report headings

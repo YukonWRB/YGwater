@@ -18,7 +18,10 @@
 #' analytical target, endpoint, and analysis conditions distinguish report rows
 #' whenever recorded for a measurement. Matrix rows also
 #' distinguish result type and value type, so field, laboratory, actual, and
-#' calculated measurements remain separate. When `date_range` is
+#' calculated measurements remain separate. Result details always include the
+#' analytical method. A worksheet adds a method column only when one sample
+#' has multiple recorded methods for an otherwise identical row. Other samples
+#' on that row align with their respective methods. When `date_range` is
 #' supplied, all eligible samples collected in the inclusive interval are
 #' included directly, and matrix columns represent individual sample IDs.
 #' Location worksheets use location codes as tab names; their report headings
@@ -489,6 +492,7 @@ AquaCacheReport <- function(
     "  r.endpoint_mode, r.endpoint_ph, r.analysis_conditions, r.analysis_conditions_key,\n",
     "  r.result_type_id, rt.result_type,\n",
     "  r.result_value_type_id, rvt.result_value_type,\n",
+    "  r.protocol_method_id, pm.protocol_name AS analytical_method,\n",
     "  r.result, r.result_condition_id AS result_condition, rc.result_condition AS result_condition_label,\n",
     "  r.result_condition_value, ",
     unit_sql,
@@ -512,6 +516,7 @@ AquaCacheReport <- function(
     "LEFT JOIN discrete.result_targets target ON target.result_target_id = r.result_target_id\n",
     "LEFT JOIN discrete.result_types rt ON rt.result_type_id = r.result_type_id\n",
     "LEFT JOIN discrete.result_value_types rvt ON rvt.result_value_type_id = r.result_value_type_id\n",
+    "LEFT JOIN discrete.protocols_methods pm ON pm.protocol_method_id = r.protocol_method_id\n",
     "LEFT JOIN discrete.result_conditions rc ON rc.result_condition_id = r.result_condition_id\n",
     "LEFT JOIN public.grade_types gt ON gt.grade_type_id = r.grade_type_id\n",
     "LEFT JOIN public.approval_types at ON at.approval_type_id = r.approval_type_id\n",
@@ -1393,6 +1398,7 @@ AquaCacheReport <- function(
     `Endpoint mode` = results$endpoint_mode,
     `Endpoint pH` = results$endpoint_ph,
     `Analysis conditions` = results$analysis_conditions,
+    `Analytical method` = results$analytical_method,
     Unit = results$units,
     `Numeric result` = results$result,
     `Result display` = results$result_display,
@@ -1571,6 +1577,37 @@ AquaCacheReport <- function(
       row_results$result_row_key
     }
     guide_limit_map <- list()
+    # Different methods across samples alone do not warrant extra rows.
+    # Count distinct known methods within each sample and existing row identity.
+    methods <- unique(data.table::as.data.table(row_results[c(
+      "cell_row_key", "sample_id", "protocol_method_id"
+    )]))
+    methods <- methods[!is.na(methods$protocol_method_id)]
+    split_keys <- unique(methods$cell_row_key[duplicated(
+      methods, by = c("cell_row_key", "sample_id")
+    )])
+    if (length(split_keys)) {
+      # Expand only affected rows on this sheet, before matching limits and
+      # flags. Keep unrecorded methods separate from known ones on split rows.
+      affected <- which(row_results$cell_row_key %in% split_keys)
+      base_keys <- row_results$cell_row_key[affected]
+      row_results$cell_row_key[affected] <- paste(
+        base_keys, row_results$protocol_method_id[affected], sep = "\034"
+      )
+      first <- !duplicated(row_results$cell_row_key[affected])
+      keep <- which(!row_groups$cell_row_key %in% split_keys)
+      indices <- c(keep, match(base_keys[first], row_groups$cell_row_key))
+      labels <- row_results$analytical_method[affected[first]]
+      labels[is.na(labels) | !nzchar(labels)] <- "Unspecified"
+      row_groups <- row_groups[indices, , drop = FALSE]
+      row_groups$cell_row_key <- c(
+        row_groups$cell_row_key[seq_along(keep)],
+        row_results$cell_row_key[affected[first]]
+      )
+      row_groups$analytical_method <- c(rep("", length(keep)), labels)
+      row_groups <- row_groups[order(indices), , drop = FALSE]
+    }
+
     if (nrow(guideline_summary) && nrow(row_results) && nrow(row_groups)) {
       result_groups <- unique(row_results[c("result_id", "cell_row_key")])
       result_groups$row_index <- match(
@@ -1695,11 +1732,14 @@ AquaCacheReport <- function(
         Matrix = row_groups$matrix_label,
         `Sample fraction` = row_groups$sample_fraction,
         `Analytical identity` = row_groups$analytical_identity,
-        `Result type` = row_groups$result_type,
-        `Result value type` = row_groups$result_value_type,
         check.names = FALSE,
         stringsAsFactors = FALSE
       )
+      if (length(split_keys)) {
+        matrix_report$`Analytical method` <- row_groups$analytical_method
+      }
+      matrix_report$`Result type` <- row_groups$result_type
+      matrix_report$`Result value type` <- row_groups$result_value_type
     } else {
       matrix_report <- data.frame(
         Parameter = row_groups$parameter_label,
@@ -1737,6 +1777,9 @@ AquaCacheReport <- function(
       matrix_report$Matrix <- row_groups$matrix_label
       matrix_report$`Sample fraction` <- row_groups$sample_fraction
       matrix_report$`Analytical identity` <- row_groups$analytical_identity
+      if (length(split_keys)) {
+        matrix_report$`Analytical method` <- row_groups$analytical_method
+      }
       matrix_report$`Result type` <- row_groups$result_type
       matrix_report$`Result value type` <- row_groups$result_value_type
     }
@@ -2129,6 +2172,12 @@ AquaCacheReport <- function(
         sheet_name,
         cols = context_start:context_end,
         widths = 15
+      )
+    }
+    if (length(split_keys)) {
+      openxlsx::setColWidths(
+        wb, sheet_name, cols = match("Analytical method", names(matrix_report)),
+        widths = min(65, max(20, nchar(row_groups$analytical_method) + 3))
       )
     }
     if (guide_count) {
