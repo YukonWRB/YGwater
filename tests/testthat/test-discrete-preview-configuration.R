@@ -97,6 +97,8 @@ discrete_preview_server_state <- function(env, path) {
   state$sample_types <- data.frame()
   state$media <- data.frame(media_id = integer(), media_type = character())
   state$sample_link_originals <- function(...) invisible(NULL)
+  state$stored_result_changes <- function(...) invisible(NULL)
+  state$stored_result_cache <- new.env(parent = emptyenv())
   state$mapping_revision <- local({
     value <- 0L
     function(new_value) {
@@ -773,8 +775,14 @@ test_that("location creation submits only checked rows and preserves skipped sel
       logical(1)
     )))
     expect_identical(new_location_conflict_ids(), ns(id("name", "First")))
-    do.call(session$setInputs, stats::setNames(list("  in-use  "), id("code", "First")))
-    expect_identical(new_location_conflict_ids(), ns(id(c("name", "code"), "First")))
+    do.call(
+      session$setInputs,
+      stats::setNames(list("  in-use  "), id("code", "First"))
+    )
+    expect_identical(
+      new_location_conflict_ids(),
+      ns(id(c("name", "code"), "First"))
+    )
 
     first <- list(
       create = TRUE,
@@ -831,9 +839,13 @@ test_that("location creation submits only checked rows and preserves skipped sel
       data.frame(name = "Well 01", location_code = "CUSTOM-01")
     ))
     session$setInputs(workflow_tabs = "create_locations")
-    expect_setequal(new_location_conflict_ids(), ns(c(
-      id(c("name", "code"), "MW-01"), id("code", "GW-Dup")
-    )))
+    expect_setequal(
+      new_location_conflict_ids(),
+      ns(c(
+        id(c("name", "code"), "MW-01"),
+        id("code", "GW-Dup")
+      ))
+    )
 
     do.call(
       session$setInputs,

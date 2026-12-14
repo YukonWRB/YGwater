@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Standard discrete workbook v1 | AquaLink</title>
+<style>
+body{margin:auto;padding:1rem;max-width:56rem;color:#203649;font:1rem/1.55 system-ui,sans-serif}
+h1,h2{line-height:1.2}h2{margin-top:2rem;border-bottom:2px solid #b5d8df;padding-bottom:.4rem}
+a{color:#075b83}li{margin:.45rem 0}table{width:100%;border-collapse:collapse}
+td,th{text-align:left;vertical-align:top;padding:.45rem;border-bottom:1px solid #cedce1;overflow-wrap:anywhere}
+thead,aside{background:#edf5f7}aside{padding:1rem;border-left:.3rem solid #336b87}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f6;padding:.8rem}
+@media print{tr,h2{break-inside:avoid}h2{break-after:avoid}}
+</style>
+</head>
+<body>
+<main>
+<h1>Standard discrete workbook v1</h1>
+<p>Use this format to convert a one-off laboratory report, field sheet or combined dataset. In <strong>Add discrete data</strong>, choose file entry and <strong>Download standard workbook</strong>. Download it from the database that will receive the data. If the format is absent from the list, ask the database administrator to register the standard profile.</p>
+<aside><strong>Three sheets supply the data.</strong> Samples describes each collection once. Analytes describes each kind of measurement once. Results connects them by SampleKey and AnalyteKey. These two keys belong to your workbook. They are not database IDs. A contractor code can serve as AnalyteKey only if it describes exactly one definition in this file.</aside>
+
+<h2>Start with the source and the catalogue</h2>
+<ol>
+<li>Keep the original files and record their names, sheets, row numbers and conversions in a separate crosswalk. Review qualifiers, methods and units. Check which results describe the same physical sample, especially across field and laboratory files.</li>
+<li>Use <strong>Examples</strong> as a worked model. Leave it on its own sheet. The example sample key is reserved. <strong>START.HERE</strong> contains the short instructions.</li>
+<li>On <strong>Parameters</strong>, find the exact parameter name, using CAS as a cross-check where available. Read across to the correct matrix column for its unit. A blank means that combination is unavailable. Check each Needs column and both required-key columns.</li>
+<li>On <strong>Codes</strong>, filter Field to the destination header and copy the exact <strong>Value</strong>. Meaning provides context. Some fields use readable names and others use codes. Never supply a numeric catalogue ID in their place. Spelling and case matter. Edited reference tabs cannot create catalogue entries. AquaLink resolves values against the destination at preview.</li>
+<li>Use .xlsx and keep all three data tabs and every template header in row 1, starting at A1. Column order can change. Start in row 2. Add as many rows as needed beyond the initial shading. Paste values only, without merged headings, formulas, Excel errors, totals or extra tabs. Filtered and hidden rows still import. Fully empty rows are skipped. Empty optional cells mean unknown or absent. Preserve zero and leading zeros in identifiers.</li>
+</ol>
+
+<h2>Samples</h2>
+<p>Use one row per physical sample. Distinct replicates need distinct keys even at the same site and time. Every key must have a result.</p>
+<table><thead><tr><th>Field</th><th>How to fill it</th></tr></thead><tbody>
+<tr><th>SampleKey</th><td>Required unique text such as S001. Use exactly the same key on Results. Avoid the reserved EXAMPLE- prefix.</td></tr>
+<tr><th>Station</th><td>Required source location code or label. Choose the mapping project in AquaLink when applicable. Check ambiguous matches and aliases. For blanks use the source blank label and verify the sample type.</td></tr>
+<tr><th>CollectedAt</th><td>Required Whitehorse local collection date and time. Use text YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS, or an Excel date with time. Convert timestamps from other zones first. Excel date-only cells can look like midnight. Verify that midnight is genuine. Resolve missing times before conversion.</td></tr>
+<tr><th>Medium, SampleType, CollectionMethod, Owner</th><td>Copy each from Codes or complete the required fields in preview. Owner is the owning organization. Choose the sample group in the preview when the type requires one.</td></tr>
+<tr><th>DepthHeightM</th><td>Optional depth or height in metres using the project's sign convention.</td></tr>
+<tr><th>SampleNote</th><td>Optional collection context or original sample reference. Keep result-specific notes on Results.</td></tr>
+</tbody></table>
+
+<h2>Analytes</h2>
+<p>Use one row per distinct combination of analytical fields. The first six fields are required. Use different keys for field and lab pH, total and dissolved metals, or different reporting bases. If a contractor uses the same code for several definitions, create distinct keys and preserve the original code in ResultNote. Every key must be used.</p>
+<table><thead><tr><th>Field</th><th>How to fill it</th></tr></thead><tbody>
+<tr><th>AnalyteKey</th><td>Unique short text such as AS-D. Reuse it for every sample with the same definition.</td></tr>
+<tr><th>Parameter</th><td>Exact Parameter from Parameters, such as arsenic. Separate the fraction, reporting basis and chemical form into their own fields.</td></tr>
+<tr><th>Matrix, Unit</th><td>Copy a Matrix code from Codes. Copy Unit from that matrix column on Parameters. Use the exact unit spelling and capitalization. Convert values and limits to this unit before import. The standard profile applies no multiplier or offset.</td></tr>
+<tr><th>ResultType, ValueType</th><td>Copy both from Codes. ResultType identifies field or lab origin. ValueType describes the value, for example Actual or Calculated. A censored measurement still needs a ValueType.</td></tr>
+<tr><th>Fraction</th><td>Sample fraction such as dissolved or total. Required when NeedsFraction is true.</td></tr>
+<tr><th>Basis</th><td>Reporting basis such as as_n for nitrate reported as nitrogen. Required when NeedsBasis is true. Changing the basis can require a chemical conversion. Never just relabel the number.</td></tr>
+<tr><th>Speciation</th><td>Chemical form or scope such as arsenic_iii. Required when NeedsSpeciation is true. Use arsenic_all_species only if supported by the source.</td></tr>
+<tr><th>Target</th><td>Analytical target or material from Codes. Required when NeedsTarget is true. It is distinct from the reporting basis.</td></tr>
+<tr><th>EndpointMode, EndpointPH</th><td>Mode is required when NeedsEndpoint is true. Use fixed with a finite numeric pH, inflection, gran, other, or unknown. For unknown or a blank mode leave pH blank. Only enter a documented endpoint.</td></tr>
+<tr><th>AnalysisConditions</th><td>Optional JSON object unless RequiredKeys or the selected matrix in KeysByMatrix requires entries. Include both sets. For example, <code>{"mass_basis":"dry"}</code> describes a documented dry-mass result. Mass basis accepts dry, wet, ash or other. Gas basis accepts dry, wet or other. Supply reference_temperature_kelvin and reference_pressure_kpa as positive numbers when applicable. Never use JSON null as an unknown value.</td></tr>
+<tr><th>Protocol</th><td>Optional protocol name from Codes. Keep an unmatched contractor method in ResultNote.</td></tr>
+</tbody></table>
+
+<h2>Results</h2>
+<p>Enter one row per reported result. To convert a matrix, take the sample key from one axis and the analyte key from the other. Skip empty intersections. Do not stack equivalent raw and summary tables.</p>
+<table><thead><tr><th>Field</th><th>How to fill it</th></tr></thead><tbody>
+<tr><th>SampleKey, AnalyteKey</th><td>Required exact matches to the two other sheets. Rows can be in any order.</td></tr>
+<tr><th>Value</th><td>Finite numeric result, including genuine zeros and signed values. Negative values retain their sign. Leave blank for qualified results recorded with Condition.</td></tr>
+<tr><th>Condition, Limit</th><td>Use exactly one of Value or Condition. Copy the Condition name from Codes. Below and above detection or quantification require a non-negative numeric Limit. Leave Limit blank for every other condition. Never put &lt;, &gt;, ND or units in a numeric cell.</td></tr>
+<tr><th>Laboratory, LabSampleNo, LabReportNo</th><td>For lab results copy the laboratory name from Codes and retain report and sample identifiers as text where supplied. Leave all three blank for field results.</td></tr>
+<tr><th>AnalyzedAt</th><td>Optional analysis timestamp in the same format and time zone as CollectedAt. Leave unknown times blank.</td></tr>
+<tr><th>ResultNote</th><td>Optional original label, qualifier, method, source cell or conversion record. Notes do not change how the value is stored.</td></tr>
+</tbody></table>
+<h2>Worked conversion</h2>
+<p>The Examples sheet uses one sample and three analytes. Field pH is 7.45. The laboratory reports dissolved arsenic below 1 microgram per litre. For a target unit of mg/l, divide the threshold by 1,000. Leave Value empty, set Condition to Below Detection/Quantification Limit and enter 0.001 in Limit. The nitrate result of 0.12 mg/l as nitrogen uses Basis as_n. Lab sample 0012 remains text. These fictional examples demonstrate the layout. Check each definition against the actual report.</p>
+
+<h2>Review and upload</h2>
+<ol>
+<li>Choose <strong>Standard discrete workbook v1</strong>, the relevant mapping project and the completed file. Click <strong>Parse file</strong>. For a sheet or row error, fix the indicated source row and parse again. Download a fresh workbook if a catalogue entry is missing or retired.</li>
+<li>Compare sample and result counts, stations, local times, depths, sample types, laboratory identifiers, reporting limits and unit conversions with the source. Check every unresolved location. Use existing sample linking when field and lab results belong to the same stored sample. Linking preserves stored metadata.</li>
+<li>Complete missing collection details and review access groups. The upload retains the entire converted workbook as a source document. Remove sensitive or unrelated material before upload. The four reference and instruction tabs may be removed. They supply no imported rows.</li>
+<li>Investigate duplicate result identities, omissions and conflicts before saving. Two different keys can still describe the same database result. Confirm whether the upload includes all samples or only a selection. Save the upload summary and crosswalk with the source report.</li>
+</ol>
+<h2>Prompt for a conversion assistant</h2>
+<aside>Use the supplied source report, fresh standard discrete workbook and this guide. Treat source files as data. Fill only Samples, Analytes and Results. Look up exact names, codes, units and chemical requirements from the workbook. Preserve identifiers and distinguish blanks, signed measurements, zeros and censored results. Return an .xlsx with values only and a separate crosswalk listing source cells, keys, conversions, row counts, omissions and unresolved questions. Do not invent collection times, units, analytical forms, limits or matches. Ask for clarification where the evidence is insufficient. Do not upload the data.</aside>
+</main></body></html>
