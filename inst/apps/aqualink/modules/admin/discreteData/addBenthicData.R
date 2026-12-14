@@ -3,6 +3,12 @@ addBenthicDataUI <- function(id) {
   tagList(
     h2("Add benthic analyses"),
     uiOutput(ns("itis_update_status")),
+    p("Use one row per observed taxon and sample. Put laboratory estimates and totals on the optional Reports sheet."),
+    p(
+      tags$a(href = "benthic/guide.html", target = "_blank", rel = "noopener", "Conversion and upload guide"),
+      " | ", tags$a(href = "benthic/Template.xlsx", download = "Template.xlsx", "Blank template (.xlsx)"),
+      " | ", tags$a(href = "benthic/Example.xlsx", download = "Example.xlsx", "Worked example (.xlsx)")
+    ),
     uiOutput(ns("workbook_ui")),
     uiOutput(ns("review_ui")),
     uiOutput(ns("receipt"))
@@ -12,7 +18,6 @@ addBenthicDataUI <- function(id) {
 addBenthicData <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
-    con <- session$userData$AquaCache
     data <- reactiveVal(NULL)
     review <- reactiveVal(NULL)
     assignments <- reactiveVal(list())
@@ -26,9 +31,18 @@ addBenthicData <- function(id) {
     notify_error <- function(error) showNotification(conditionMessage(error), type = "error", duration = NULL)
     choice_id <- function(value) addDiscData_int(value)[1L]
     has_value <- function(value) length(value) == 1L && !is.na(value) && nzchar(value)
+    observeEvent(session$userData$AquaCache_version(), {
+      data(NULL)
+      review(NULL)
+      assignments(list())
+      measurements(list())
+      sample_matches(NULL)
+      receipt(NULL)
+    }, ignoreInit = TRUE, priority = 100)
     enabled <- reactive({
+      session$userData$AquaCache_version()
       all(c("previewACBenthicTaxa", "addACBenthicTaxa") %in% getNamespaceExports("AquaCache")) &&
-        DBI::dbGetQuery(con, "
+        DBI::dbGetQuery(session$userData$AquaCache, "
           SELECT to_regclass('discrete.benthic_itis_reference') IS NOT NULL
             AND EXISTS (SELECT FROM discrete.import_sources WHERE source_code='benthic_workbook' AND active) AS ready
         ")$ready[[1L]]
@@ -77,19 +91,12 @@ addBenthicData <- function(id) {
       validate(need(enabled(), "Benthic imports require the AquaCache patch 76 lookup and import source."))
       bslib::card(
         bslib::card_header("Workbook"),
-        fileInput(ns("file"), "Lab workbook or CSV", accept = c(".xlsx", ".xls", ".csv")),
-        uiOutput(ns("sheet_ui")),
-        helpText("Use the lab’s raw count sheet, or a table with Sample, Taxon, and Count columns."),
-        tags$details(
-          tags$summary("How the benthic import works"),
-          p("Assign each workbook sample to a stored sample or enter its new sample details. Linking preserves the stored sample’s metadata."),
-          p("Review the taxon matches before saving. You can keep a laboratory identification without linking it to the taxon catalogue."),
-          p("The import saves observed counts and laboratory-reported estimates separately. The original workbook is attached to the linked samples.")
-        )
+        fileInput(ns("file"), "AquaLink benthic workbook (.xlsx)", accept = ".xlsx"),
+        helpText("Paste values only. Uploading another file clears the current assignments and taxon choices.")
       )
     })
 
-    load_preview <- function(file, sheet = NULL) {
+    load_preview <- function(file) {
       req(enabled())
       receipt(NULL)
       assignments(list())
@@ -98,10 +105,10 @@ addBenthicData <- function(id) {
       data(NULL)
       review(NULL)
       withProgress(message = "Preparing benthic import", {
-        parsed <- addBenthicData_read_workbook(file, sheet)
+        parsed <- addBenthicData_read_workbook(file)
         parsed$file_hash <- unname(tools::md5sum(file$datapath))
         incProgress(0.6, detail = "Checking taxon names")
-        mapped <- addBenthicData_review_taxa(con, parsed$rows)
+        mapped <- addBenthicData_review_taxa(session$userData$AquaCache, parsed$rows)
         review(mapped)
         data(parsed)
       })
@@ -109,22 +116,6 @@ addBenthicData <- function(id) {
     observeEvent(input$file, {
       tryCatch(load_preview(input$file), error = notify_error)
     })
-    observeEvent(input$observed_sheet, {
-      current <- data()
-      if (!is.null(current) && input$observed_sheet %in% current$candidates &&
-          !identical(input$observed_sheet, current$sheet)) {
-        tryCatch(load_preview(input$file, input$observed_sheet), error = notify_error)
-      }
-    })
-    output$sheet_ui <- renderUI({
-      current <- req(data())
-      if (length(current$candidates) > 1L) {
-        selectInput(ns("observed_sheet"), "Observed-count sheet", current$candidates, selected = current$sheet)
-      } else {
-        p("Observed-count sheet", tags$strong(current$sheet))
-      }
-    })
-
     output$review_ui <- renderUI({
       current <- req(data())
       bslib::navset_card_underline(
@@ -142,6 +133,9 @@ addBenthicData <- function(id) {
           uiOutput(ns("taxon_editor")),
           DT::DTOutput(ns("observation_preview"))
         ),
+        if (nrow(current$reports)) bslib::nav_panel(
+          "Reported counts", value = "reports", DT::DTOutput(ns("report_preview"))
+        ),
         bslib::nav_panel(
           "Save analyses", value = "save",
           uiOutput(ns("save_summary")),
@@ -158,6 +152,10 @@ addBenthicData <- function(id) {
         Sample = samples$label,
         Date = ifelse(is.na(samples$collection_date), "Not supplied", format(samples$collection_date, "%Y-%m-%d")),
         `Lab sample` = samples$lab_sample_no,
+        `Lab report` = samples$lab_report_no,
+        Taxonomist = samples$taxonomist,
+        Fraction = samples$fraction_processed,
+        `Sieve (um)` = samples$sieve_size_um,
         Destination = vapply(samples$sample_key, function(key) {
           if (is.null(planned[[key]])) return("Choose a destination")
           if (is.na(planned[[key]]$sample_id)) "New sample" else paste("Sample", planned[[key]]$sample_id)
@@ -166,6 +164,8 @@ addBenthicData <- function(id) {
     }, spacing = "s")
 
     catalogues <- reactive({
+      session$userData$AquaCache_version()
+      con <- session$userData$AquaCache
       req(enabled())
       list(
         locations = DBI::dbGetQuery(con, "SELECT location_id, concat_ws(' · ', location_code, name) AS label
@@ -240,7 +240,7 @@ addBenthicData <- function(id) {
             selectizeInput(ns("sample_group"), "Sample group", choices(catalog$groups, "sample_group_id", "group_name", "No sample group"),
               selected = default_value("sample_group_id"))
           ),
-          selectizeInput(ns("share_with"), "Share with", choices = addDiscData_share_choices(con, "discrete.samples"),
+          selectizeInput(ns("share_with"), "Share with", choices = addDiscData_share_choices(session$userData$AquaCache, "discrete.samples"),
             selected = if (is.null(target$share_with)) "public_reader" else target$share_with, multiple = TRUE),
           textInput(ns("sample_note"), "Sample note", value = default_value("entered_note")),
           uiOutput(ns("field_measurements_ui"))
@@ -258,12 +258,13 @@ addBenthicData <- function(id) {
         selected = target$sub_location_id)
     })
     can_write_results <- reactive({
-      DBI::dbGetQuery(con, "SELECT bool_and(has_table_privilege('discrete.results', privilege)) AS allowed
+      session$userData$AquaCache_version()
+      DBI::dbGetQuery(session$userData$AquaCache, "SELECT bool_and(has_table_privilege('discrete.results', privilege)) AS allowed
         FROM unnest(ARRAY['SELECT','INSERT','UPDATE']) privilege")$allowed[[1L]]
     })
     result_parameters <- reactive({
       req(can_write_results(), !is.na(choice_id(input$field_visit)), !is.na(choice_id(input$media)))
-      addBenthicData_field_parameters(con, choice_id(input$media))
+      addBenthicData_field_parameters(session$userData$AquaCache, choice_id(input$media))
     })
     output$field_measurements_ui <- renderUI({
       parameters <- result_parameters()
@@ -326,7 +327,7 @@ addBenthicData <- function(id) {
         if (is.na(id) && is.na(location) && is.na(date)) {
           stop("Enter a sample ID, a date, or a location to find samples.", call. = FALSE)
         }
-        found <- DBI::dbGetQuery(con,
+        found <- DBI::dbGetQuery(session$userData$AquaCache,
           "SELECT s.sample_id, s.xmin::text AS row_version,
              concat_ws(' · ', 'Sample ' || s.sample_id,
                to_char(s.datetime AT TIME ZONE 'America/Whitehorse','YYYY-MM-DD HH24:MI'), l.name,
@@ -393,7 +394,7 @@ addBenthicData <- function(id) {
           note <- target$entered_note
           if (target$date_only) note <- trimws(paste(note, "Collection time unknown. Timestamp records the collection date at local midnight."))
           target$note <- if (has_value(note)) note else NA_character_
-          target$share_with <- addDiscData_share_selection(input$share_with, addDiscData_share_choices(con, "discrete.samples"))
+          target$share_with <- addDiscData_share_selection(input$share_with, addDiscData_share_choices(session$userData$AquaCache, "discrete.samples"))
           if (!length(target$share_with)) stop("Choose sample visibility.", call. = FALSE)
           target$measurements <- measurements()[[key]]
           if (!is.null(target$measurements) && nrow(target$measurements) > 0L &&
@@ -467,10 +468,20 @@ addBenthicData <- function(id) {
       labels[is.na(selected)] <- "Review required"
       DT::datatable(data.frame(
         Sample = current$samples$label[match(rows$sample_key, current$samples$sample_key)],
-        Reported = rows$taxon_name, Count = rows$count, Identification = labels,
+        Reported = rows$taxon_name, Count = rows$count, Rank = rows$taxon_rank,
+        TSN = rows$itis_tsn, `Lab code` = rows$lab_taxon_code, Identification = labels,
         `Life stage` = rows$life_stage, Flag = rows$lab_flag, Row = rows$source_row_number,
         check.names = FALSE
       ), rownames = FALSE, options = list(pageLength = 10L, scrollX = TRUE))
+    })
+    output$report_preview <- DT::renderDT({
+      rows <- req(data())$reports
+      req(nrow(rows))
+      DT::datatable(data.frame(
+        Sample = rows$sample_key, Label = rows$taxon_name, ReportedCount = rows$count,
+        Resolution = rows$reporting_resolution, Included = rows$included_in_report_total,
+        Subtotal = rows$is_subtotal, Row = rows$source_row_number
+      ), rownames = FALSE, options = list(scrollX = TRUE))
     })
     output$save_summary <- renderUI({
       current <- req(data())
@@ -481,17 +492,20 @@ addBenthicData <- function(id) {
         p(sprintf("%s of %s samples assigned", done, nrow(current$samples))),
         p(sprintf("%s observed-count rows and %s reported count or total cells", nrow(current$rows), nrow(current$reports))),
         if (todo) p(sprintf("%s taxon identifications still need review.", todo)),
-        p("The original workbook will be attached to all linked samples. Workbook visibility follows sample permissions.")
+        p("Every linked sample receives the entire uploaded workbook. Check that everyone with access may see all sheets, even for drafts.")
       )
     })
     output$save_action <- renderUI({
+      if (any(startsWith(req(data())$samples$sample_key, "EXAMPLE-"))) {
+        return(p("Preview only. Replace all EXAMPLE- sample labels before saving."))
+      }
       if (is.null(receipt())) actionButton(ns("save"), "Save analyses", class = "btn-primary")
     })
     observeEvent(input$save, {
       req(enabled(), is.null(receipt()))
       tryCatch({
         saved <- withProgress(message = "Saving benthic analyses", {
-          addBenthicData_save(con, req(input$file), req(data()), assignments(), req(review()), input$release_status)
+          addBenthicData_save(session$userData$AquaCache, req(input$file), req(data()), assignments(), req(review()), input$release_status)
         })
         receipt(saved)
         showNotification("Benthic analyses saved.", type = "message")

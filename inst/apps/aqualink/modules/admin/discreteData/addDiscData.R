@@ -2502,6 +2502,18 @@ addDiscData_parse_upload <- function(
     )
   } else {
     prepared <- if (is.null(preprocessed)) adapter$read(path) else preprocessed
+    if (identical(adapter$id, "aquacache_standard")) {
+      # This contract is versioned as a unit. A changed mapping could silently
+      # drop condition-only results or substitute a different sample identity.
+      if (!identical(profile$timezone[[1]], "America/Whitehorse") ||
+          !identical(profile$column_map[[1]][names(adapter$column_map)], adapter$column_map) ||
+          length(setdiff(names(profile$column_map[[1]]), names(adapter$column_map))) ||
+          length(addDiscData_profile_value(profile, "excluded_analytes", character()))) {
+        stop("Restore the original standard v1 profile and remove any analyte exclusions.", call. = FALSE)
+      }
+      negative_values_are_mdl <- FALSE
+      keep_processed_rows <- TRUE
+    }
     required <- unlist(profile$column_map[[1]], use.names = FALSE)
     missing <- setdiff(
       required[addDiscData_present(required)],
@@ -3226,9 +3238,15 @@ addDiscData_mapping_indices <- function(rows, mappings) {
   result
 }
 
-addDiscData_apply_mappings <- function(rows, con, profile_code = NULL) {
+addDiscData_apply_mappings <- function(rows, con, profile_code = NULL, preprocessing = NULL) {
   if (!nrow(rows) || !("source_code" %in% names(rows))) {
     return(rows)
+  }
+  if (identical(preprocessing$id, "aquacache_standard")) {
+    # AnalyteKey is local to this file. Never apply reusable source mappings,
+    # conversions or flag rules to its explicit analytical definitions.
+    adapter <- addDiscData_preprocessor(preprocessing$id)
+    return(adapter$resolve(rows, preprocessing$rows, adapter$catalogue(con)))
   }
   file_rows <- addDiscData_present(rows$source_code) &
     addDiscData_present(rows$source_parameter_code)
@@ -3612,7 +3630,8 @@ addDiscData_run_mapping_save <- function(request) {
         parsed <- addDiscData_apply_mappings(
           parsed,
           con,
-          profile_code = profile$profile_code[[1]]
+          profile_code = profile$profile_code[[1]],
+          preprocessing = exclusion_report$preprocessing
         )
         parsed <- parsed[names(addDiscData_empty_table())]
         attr(parsed, "analyte_exclusions") <- exclusion_report
@@ -6049,6 +6068,11 @@ addDiscDataUI <- function(id) {
                   )
                 ),
                 uiOutput(ns("import_profile_status")),
+                tags$p(
+                  downloadButton(ns("standard_template"), "Download standard workbook"),
+                  " ", tags$a(href = "discrete/guide.html", target = "_blank",
+                    rel = "noopener", "Standard workbook guide and examples")
+                ),
                 uiOutput(ns("import_preprocessor_instructions")),
                 fluidRow(
                   column(
@@ -7334,6 +7358,22 @@ addDiscData <- function(id, language) {
       hit
     })
 
+    observeEvent(selected_profile(), {
+      rules <- addDiscData_profile_value(selected_profile(), "validation_rules", list())
+      standard <- identical(rules$preprocessor_id, "aquacache_standard")
+      if (standard) updateCheckboxInput(session, "negative_values_are_mdl", value = FALSE)
+      shinyjs::toggleState("negative_values_are_mdl", condition = !standard)
+    })
+    output$standard_template <- downloadHandler(
+      filename = function() paste0("AquaCache-standard-v1-", Sys.Date(), ".xlsx"),
+      content = function(file) {
+        adapter <- addDiscData_preprocessor("aquacache_standard")
+        adapter$write(session$userData$AquaCache, file,
+          file.path(addDiscData_preprocessor_directory, "standard-v1.xlsx"))
+      },
+      contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
     output$import_preprocessor_instructions <- renderUI({
       profile <- selected_profile()
       adapter <- addDiscData_preprocessor(
@@ -7578,8 +7618,9 @@ addDiscData <- function(id, language) {
       )
       parsed <- addDiscData_apply_mappings(
         parsed,
-        con,
-        profile_code = profile$profile_code[[1]]
+        session$userData$AquaCache,
+        profile_code = profile$profile_code[[1]],
+        preprocessing = exclusion_report$preprocessing
       )
       parsed <- parsed[names(addDiscData_empty_table())]
       if (
@@ -11587,6 +11628,9 @@ addDiscData <- function(id, language) {
     })
 
     mapping_rows <- reactive({
+      if (identical(data$analyte_exclusions$preprocessing$id, "aquacache_standard")) {
+        return(data.frame())
+      }
       df <- data$df
       if (!nrow(df) || !("source_parameter_code" %in% names(df))) {
         return(data.frame())

@@ -71,7 +71,7 @@ addBenthicData_workbook_document <- function(con, file) {
   }
   document <- AquaCache::insertACDocument(
     path = path, name = file$name, type = type$document_type_en[[1L]],
-    description = "Original benthic laboratory import file.",
+    description = "Standardized benthic import workbook.",
     tags = c("discrete sample", "benthic laboratory upload"),
     share_with = "public_reader", geoms = NULL, con = con
   )
@@ -132,6 +132,9 @@ addBenthicData_write_field_values <- function(con, sample_id, target) {
 }
 
 addBenthicData_save <- function(con, file, data, assignments, review, release_status = "draft") {
+  if (any(startsWith(data$samples$sample_key, "EXAMPLE-"))) {
+    stop("Replace all EXAMPLE- samples before saving.", call. = FALSE)
+  }
   if (any(!data$samples$sample_key %in% names(assignments))) {
     stop("Choose a destination sample for each workbook sample.", call. = FALSE)
   }
@@ -205,7 +208,7 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
       source_document_id = document_id,
       configuration_snapshot = list(observed_sheet = data$sheet,
         reported_sheets = unique(data$reports$source_sheet), original_filename = file$name,
-        workbook_md5 = hash, version = 1L)
+        workbook_md5 = hash, workbook_format = "AquaLink benthic v1", version = 1L)
     )
     saved <- vector("list", nrow(data$samples))
     for (i in seq_len(nrow(data$samples))) {
@@ -251,10 +254,10 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
       )
       analysis_id <- DBI::dbGetQuery(
         con, "INSERT INTO discrete.benthic_analyses (sample_id, lab_sample_no, taxonomist,
-          reported_sample_label, reported_collection_date, import_run_id, source_sample_key, release_status)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING analysis_id",
+          reported_sample_label, reported_collection_date, import_run_id, source_sample_key, release_status, lab_report_no)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING analysis_id",
         params = list(sample_id, sample$lab_sample_no, sample$taxonomist, sample$label,
-          sample$collection_date, run_id, paste(data$sheet, sample$sample_key, sep = ":"), release_status)
+          sample$collection_date, run_id, paste(data$sheet, sample$sample_key, sep = ":"), release_status, sample$lab_report_no)
       )$analysis_id[[1L]]
       if (!is.na(sample$fraction_processed) || !is.na(sample$sieve_size_um)) {
         kind <- if (isTRUE(sample$fraction_processed < 1)) "subsample" else
@@ -277,19 +280,19 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
       con,
       "INSERT INTO discrete.benthic_taxon_counts (analysis_id, taxon_id, reported_taxon_name,
         reported_taxon_code, observed_count, life_stage, lab_flag, source_sheet, source_row_number, source_column_number)
-       SELECT analysis_id, taxon_id, taxon_name, itis_tsn::text, count, life_stage, lab_flag,
+       SELECT analysis_id, taxon_id, taxon_name, coalesce(lab_taxon_code, itis_tsn::text), count, life_stage, lab_flag,
         source_sheet, source_row_number, source_column_number
        FROM jsonb_to_recordset($1::jsonb) AS r(analysis_id integer, taxon_id integer, taxon_name text,
-        itis_tsn integer, count integer, life_stage text, lab_flag text,
+        itis_tsn integer, lab_taxon_code text, count integer, life_stage text, lab_flag text,
         source_sheet text, source_row_number integer, source_column_number integer)",
       params = list(jsonlite::toJSON(rows, na = "null"))
     )
     reports <- data$reports
     if (nrow(reports)) {
       reports$analysis_id <- saved$analysis_id[match(reports$sample_key, saved$sample_key)]
-      reports$taxon_id <- taxon_id[match(addBenthicData_taxon_key(reports), addBenthicData_taxon_key(review$taxa))]
+      reports$taxon_id <- rows$taxon_id[reports$identity_row]
       reports$taxon_id[reports$is_subtotal] <- NA_integer_
-      DBI::dbExecute(
+      inserted <- DBI::dbExecute(
         con,
         "INSERT INTO discrete.benthic_reported_counts (analysis_id, taxon_id, reported_label, reported_count,
           reporting_resolution_id, included_in_report_total, is_subtotal, source_sheet, source_row_number, source_column_number)
@@ -301,6 +304,9 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
          JOIN discrete.benthic_reporting_resolutions USING (reporting_resolution)",
         params = list(jsonlite::toJSON(reports, na = "null", digits = NA))
       )
+      if (inserted != nrow(reports)) {
+        stop("A reporting resolution is missing from AquaCache. Check the patch 76 lookup.", call. = FALSE)
+      }
     }
     YGwater:::sync_sample_document_visibility(con, document_ids = document_id)
     AquaCache::completeImportRun(con, run_id, summary = list(
