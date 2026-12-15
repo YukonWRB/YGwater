@@ -999,6 +999,29 @@ addDiscData_as_date <- function(x) {
   out
 }
 
+# Named parser zones keep their historical and daylight-saving rules. An
+# explicit upload override is a fixed offset for the whole workbook.
+addDiscData_workbook_timezone <- function(profile, choice = NULL) {
+  if (length(choice) && !identical(choice, "parser")) {
+    if (length(choice) != 1L || is.na(choice) ||
+        !grepl("^UTC[+-][0-9]{2}:[0-5][0-9]$", choice) ||
+        as.numeric(sub(":", "", substring(choice, 4L))) < -1200 ||
+        as.numeric(sub(":", "", substring(choice, 4L))) > 1400) {
+      stop("Choose a valid workbook UTC offset.", call. = FALSE)
+    }
+    return(choice)
+  }
+  rules <- addDiscData_profile_value(profile, "validation_rules", list())
+  zone <- addDiscData_first(profile$timezone)
+  # The first development seed used Whitehorse. Keep v1 UTC even before
+  # that seed is refreshed, but respect deliberately configured offsets.
+  if (identical(rules$preprocessor_id, "aquacache_standard") &&
+      identical(profile$profile_code[[1]], "standard_v1") &&
+      (!addDiscData_present(zone) || identical(zone, "America/Whitehorse"))) return("UTC")
+  if (!addDiscData_present(zone)) return("America/Whitehorse")
+  zone
+}
+
 addDiscData_datetime <- function(date, time = NA, tz = "America/Whitehorse") {
   parsed_date <- addDiscData_as_date(date)
   parsed <- as.POSIXct(
@@ -2505,8 +2528,7 @@ addDiscData_parse_upload <- function(
     if (identical(adapter$id, "aquacache_standard")) {
       # This contract is versioned as a unit. A changed mapping could silently
       # drop condition-only results or substitute a different sample identity.
-      if (!identical(profile$timezone[[1]], "America/Whitehorse") ||
-          !identical(profile$column_map[[1]][names(adapter$column_map)], adapter$column_map) ||
+      if (!identical(profile$column_map[[1]][names(adapter$column_map)], adapter$column_map) ||
           length(setdiff(names(profile$column_map[[1]]), names(adapter$column_map))) ||
           length(addDiscData_profile_value(profile, "excluded_analytes", character()))) {
         stop("Restore the original standard v1 profile and remove any analyte exclusions.", call. = FALSE)
@@ -3591,6 +3613,7 @@ addDiscData_run_mapping_save <- function(request) {
         upload_options <- list(
           negative_values_are_mdl = isTRUE(request$negative_values_are_mdl),
           negative_mdl_exclusions = request$negative_mdl_exclusions,
+          workbook_timezone = request$workbook_timezone,
           location_project_id = request$location_project_id
         )
         configuration <- addDiscData_preview_configuration(
@@ -3989,6 +4012,9 @@ addDiscData_preview_configuration <- function(con, profile, options = list()) {
       current_profile[[name]] <- value
     }
   }
+  # Keep the saved profile intact in the snapshot. Only the worker's copy
+  # uses the selected offset, including during mapping-driven reparses.
+  current_profile$timezone <- addDiscData_workbook_timezone(current_profile, options$workbook_timezone)
   list(profile = current_profile, snapshot = snapshot)
 }
 
@@ -6068,6 +6094,8 @@ addDiscDataUI <- function(id) {
                   )
                 ),
                 uiOutput(ns("import_profile_status")),
+                uiOutput(ns("workbook_clock")),
+                uiOutput(ns("workbook_clock_status")),
                 tags$p(
                   downloadButton(ns("standard_template"), "Download standard workbook"),
                   " ", tags$a(href = "discrete/guide.html", target = "_blank",
@@ -7338,7 +7366,7 @@ addDiscData <- function(id, language) {
       if (isTRUE(data$preview_is_stale)) {
         tags$small(
           class = "text-warning",
-          "The workbook or MDL settings changed. Parse the workbook again to update the preview."
+          "The file, format, time zone or MDL settings changed. Parse the workbook again before uploading."
         )
       }
     })
@@ -7356,6 +7384,24 @@ addDiscData <- function(id, language) {
       ]
       validate(need(nrow(hit) == 1L, "Select an import profile."))
       hit
+    })
+
+    output$workbook_clock <- renderUI({
+      zone <- addDiscData_workbook_timezone(selected_profile())
+      selectInput(ns("workbook_timezone"), "Workbook time zone (UTC offset)",
+        choices = c(stats::setNames("parser", paste("Parser default —", zone)), input_timezone_choices()),
+        selected = "parser", selectize = FALSE)
+    })
+    output$workbook_clock_status <- renderUI({
+      profile <- selected_profile()
+      zone <- addDiscData_workbook_timezone(profile, input$workbook_timezone)
+      example <- addDiscData_datetime("2026-09-11", "20:00", tz = zone)
+      tags$div(class = "alert alert-info", role = "status",
+        tags$strong(paste("Reading collection and analysis times in", zone)),
+        tags$p(paste("For example, 2026-09-11 20:00 becomes",
+          format(example, "%Y-%m-%d %H:%M UTC", tz = "UTC"), "in the preview and database.")),
+        "Choose UTC+00:00 for data already in UTC. Fixed offsets apply to every date. Explicit offsets in supported timestamps take precedence.",
+        tags$p("Changing the time zone requires a new parse and clears preview edits."))
     })
 
     observeEvent(selected_profile(), {
@@ -7539,6 +7585,7 @@ addDiscData <- function(id, language) {
       upload_options <- list(
         negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
         negative_mdl_exclusions = data$negative_mdl_exclusions,
+        workbook_timezone = input$workbook_timezone,
         location_project_id = location_project_id()
       )
       if (is.null(parsed)) {
@@ -7703,6 +7750,7 @@ addDiscData <- function(id, language) {
               options = list(
                 negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
                 negative_mdl_exclusions = data$negative_mdl_exclusions,
+                workbook_timezone = input$workbook_timezone,
                 location_project_id = location_project_id()
               )
             ),
@@ -7896,6 +7944,9 @@ addDiscData <- function(id, language) {
           input$file$datapath
         }
         if (!identical(selected_path, data$selected_file_path)) {
+          if (!is.null(data$selected_file_path)) {
+            updateSelectInput(session, "workbook_timezone", selected = "parser")
+          }
           data$negative_mdl_exclusions <- addDiscData_negative_mdl_defaults()
           data$negative_mdl_choices <- data.frame()
           data$negative_mdl_profile_key <- NULL
@@ -7912,7 +7963,7 @@ addDiscData <- function(id, language) {
       ignoreInit = TRUE
     )
     observeEvent(
-      input$negative_values_are_mdl,
+      list(input$negative_values_are_mdl, input$workbook_timezone),
       {
         if (!is.null(data$preview_profile_key)) {
           data$preview_is_stale <- TRUE
@@ -8057,6 +8108,12 @@ addDiscData <- function(id, language) {
             !identical(input$import_profile, data$preview_profile_key)
         ) {
           profile <- tryCatch(selected_profile(), error = function(e) NULL)
+          # The replacement selector has not reached the browser yet.
+          # Do not carry an explicit offset across a format change.
+          if (!is.null(input$workbook_timezone) && input$workbook_timezone != "parser") {
+            data$preview_is_stale <- TRUE
+            return()
+          }
           if (!is.null(profile) && nrow(profile)) {
             tryCatch(
               {
@@ -8093,6 +8150,7 @@ addDiscData <- function(id, language) {
           options = list(
             negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
             negative_mdl_exclusions = data$negative_mdl_exclusions,
+            workbook_timezone = input$workbook_timezone,
             location_project_id = location_project_id()
           )
         ),
@@ -8113,6 +8171,7 @@ addDiscData <- function(id, language) {
         profile$profile_code[[1]]
       )
       same_file <- identical(data$raw_file_path, path) &&
+        identical(data$preview_mapping_snapshot$upload_options$workbook_timezone, input$workbook_timezone) &&
         identical(data$preview_profile_key, profile_key)
       data$raw_file_path <- path
       data$preview_is_stale <- TRUE
@@ -8139,6 +8198,7 @@ addDiscData <- function(id, language) {
         same_file = same_file,
         negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
         negative_mdl_exclusions = data$negative_mdl_exclusions,
+        workbook_timezone = input$workbook_timezone,
         location_project_id = location_project_id()
       ))
     })
@@ -8173,6 +8233,7 @@ addDiscData <- function(id, language) {
       if (
         !identical(current_path, request$path) ||
           !identical(current_profile_key, request$profile_key) ||
+          !identical(input$workbook_timezone, request$workbook_timezone) ||
           !identical(
             isTRUE(input$negative_values_are_mdl),
             isTRUE(request$negative_values_are_mdl)
@@ -8184,7 +8245,7 @@ addDiscData <- function(id, language) {
       ) {
         showNotification(
           paste(
-            "The selected file, format, or MDL options changed while the file was being parsed. ",
+            "The file, format, time zone or MDL options changed while the file was being parsed. ",
             "Click 'Parse file' to parse the current selection again."
           ),
           type = "warning"
@@ -12235,6 +12296,7 @@ addDiscData <- function(id, language) {
       request$path <- if (has_current_preview) path else NULL
       request$negative_values_are_mdl <- isTRUE(input$negative_values_are_mdl)
       request$negative_mdl_exclusions <- data$negative_mdl_exclusions
+      request$workbook_timezone <- input$workbook_timezone
       request$location_project_id <- location_project_id()
       request$locations <- locations()
       request$sample_types <- sample_types
@@ -12509,6 +12571,7 @@ addDiscData <- function(id, language) {
             path = if (has_current_preview) path else NULL,
             negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
             negative_mdl_exclusions = data$negative_mdl_exclusions,
+            workbook_timezone = input$workbook_timezone,
             locations = locations(),
             sample_types = sample_types,
             media = media
@@ -14625,6 +14688,7 @@ addDiscData <- function(id, language) {
           options = list(
             negative_values_are_mdl = isTRUE(input$negative_values_are_mdl),
             negative_mdl_exclusions = data$negative_mdl_exclusions,
+            workbook_timezone = input$workbook_timezone,
             location_project_id = location_project_id()
           )
         )

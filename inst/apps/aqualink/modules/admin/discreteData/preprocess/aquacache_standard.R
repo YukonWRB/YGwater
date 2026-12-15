@@ -140,6 +140,10 @@ read_standard <- function(path) {
       data.table::set(x, j = field, value = number)
     }
     for (field in intersect(headers, c("CollectedAt", "AnalyzedAt"))) {
+      # readxl can return zero columns for an entirely empty optional range.
+      if (all(is.na(x[[field]]))) {
+        next
+      }
       # Read typed dates separately to respect Excel's 1900 and 1904 calendars.
       col <- match(field, headers)
       typed <- readxl::read_xlsx(
@@ -170,7 +174,10 @@ read_standard <- function(path) {
         !is.na(stamp) & !valid,
         sheet,
         index,
-        paste(field, "needs YYYY-MM-DD HH:MM in Whitehorse time.")
+        paste(
+          field,
+          "needs YYYY-MM-DD HH:MM in the selected workbook time zone."
+        )
       )
       data.table::set(x, j = field, value = stamp)
     }
@@ -522,7 +529,7 @@ list(
   version = "1",
   extensions = ".xlsx",
   instructions = c(
-    "Download a fresh standard workbook and complete Samples, Analytes and Results. Use Whitehorse time.",
+    "Complete Samples, Analytes and Results. Standard v1 defaults to UTC. Select the source offset if the workbook uses local time.",
     "Copy exact names and codes from Parameters and Codes. Convert values and limits to the listed matrix unit. Negative measurements remain negative."
   ),
   column_map = list(

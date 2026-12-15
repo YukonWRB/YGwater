@@ -30,13 +30,17 @@ standard_examples <- function() {
   tabs
 }
 
-standard_parse <- function(tabs) {
+standard_parse <- function(
+  tabs,
+  negative_values_are_mdl = TRUE,
+  timezone = "UTC"
+) {
   path <- tempfile(fileext = ".xlsx")
   on.exit(unlink(path))
   openxlsx::write.xlsx(tabs, path)
   profile <- data.frame(
     source_code = "aquacache_standard",
-    timezone = "America/Whitehorse"
+    timezone = timezone
   )
   profile$validation_rules <- list(list(preprocessor_id = standard_adapter$id))
   profile$defaults <- list(list())
@@ -44,9 +48,35 @@ standard_parse <- function(tabs) {
   standard_env$addDiscData_parse_upload(
     path,
     profile,
-    negative_values_are_mdl = TRUE
+    negative_values_are_mdl = negative_values_are_mdl
   )
 }
+
+test_that("standard files allow empty analysis times and preserve signed ORP", {
+  tabs <- standard_examples()
+  tabs$Results$AnalyzedAt <- NA_character_
+  tabs$Analytes$Parameter[1] <- "oxidation reduction potential (ORP)"
+  tabs$Analytes$Unit[1] <- "mV"
+  tabs$Results$Value[1] <- "-125"
+  for (mdl in c(FALSE, TRUE)) {
+    rows <- standard_parse(tabs, negative_values_are_mdl = mdl)
+    expect_true(all(is.na(rows$analysis_datetime)))
+    expect_equal(rows$result[1], -125)
+    expect_true(is.na(rows$result_condition_value[1]))
+  }
+})
+
+test_that("standard UTC and fixed offsets cover collection and analysis across midnight", {
+  tabs <- standard_examples()
+  tabs$Samples$CollectedAt <- "2026-12-31 21:30"
+  tabs$Results$AnalyzedAt[2] <- "2027-01-01 23:50"
+  rows <- standard_parse(tabs, timezone = "UTC-09:00")
+  expect_equal(format(rows$datetime[1], tz = "UTC"), "2027-01-01 06:30:00")
+  expect_equal(
+    format(rows$analysis_datetime[2], tz = "UTC"),
+    "2027-01-02 08:50:00"
+  )
+})
 
 standard_reference <- function() {
   # Deliberately use IDs unrelated to their positions in the catalogue.
@@ -119,7 +149,7 @@ test_that("the shipped template resolves explicit chemistry without contractor m
   tabs$Codes <- data.frame(Field = "Speciation", Value = "bogus")
   rows <- standard_parse(tabs)
   expect_identical(rows$source_row_number, 2:4)
-  expect_equal(format(rows$datetime[1], tz = "UTC"), "2026-09-11 16:30:00")
+  expect_equal(format(rows$datetime[1], tz = "UTC"), "2026-09-11 09:30:00")
   prep <- attr(rows, "analyte_exclusions")$preprocessing
   test_adapter <- standard_adapter
   test_adapter$catalogue <- function(con) standard_reference()
