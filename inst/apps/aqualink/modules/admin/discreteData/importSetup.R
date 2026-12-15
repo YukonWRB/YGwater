@@ -2537,6 +2537,10 @@ importSetup <- function(id, language) {
       }
       timezone_choices <- input_timezone_choices()
       profile_timezone <- addDiscData_profile_value(profile, "timezone")
+      if (identical(addDiscData_profile_value(profile, "profile_code"), "standard_v1")) {
+        profile_timezone <- addDiscData_workbook_timezone(profile)
+      }
+      if (identical(profile_timezone, "UTC")) profile_timezone <- "UTC+00:00"
       if (
         is.null(profile_timezone) ||
           !length(profile_timezone) ||

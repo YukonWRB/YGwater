@@ -51,7 +51,7 @@ B       Baetidae  0</pre>
 <table>
 <thead><tr><th>Header</th><th>What to enter</th></tr></thead>
 <tbody>
-<tr><th>CollectionDate</th><td>Real Excel date without time or text YYYY-MM-DD, for example 2026-09-11. This is the reported collection date. Confirm the stored sample separately.</td></tr>
+<tr><th>CollectionDate</th><td>Real Excel date without time or text YYYY-MM-DD, for example 2026-09-11. Keep the date as reported even when the UTC timestamp falls on another day. Confirm the stored sample separately.</td></tr>
 <tr><th>LabSampleNo</th><td>Laboratory sample identifier such as 0017.</td></tr>
 <tr><th>LabReportNo</th><td>Laboratory report identifier such as LAB-26-09.</td></tr>
 <tr><th>Taxonomist</th><td>Name of the person who identified the organisms.</td></tr>
@@ -75,6 +75,7 @@ B       Baetidae  0</pre>
 <ol>
 <li>Compare the number of samples, observation rows, explicit zeros and observed sums per sample with the source. Check reported subtotals separately by resolution and inclusion. Resolve missing units and suspicious duplicates. Keep a record of conversions.</li>
 <li>Open Add benthic analyses and select the workbook. Correct any indicated sheet, row or header in Excel and upload again. A new upload clears assignments and review choices. The example should show two samples, five observations and four report rows. It cannot be saved with the example labels.</li>
+<li><strong>Check Workbook time zone.</strong> Both benthic workbooks default to UTC. Select the source offset before entering new collection times. For example, 2026-09-11 20:00 at UTC−09:00 becomes 2026-09-12 05:00 UTC. Unknown times use midnight in the chosen zone. Changing the offset updates all new samples using the workbook setting and their readings. To use another zone for one sample, choose it in the sample editor. Check each UTC destination before saving. Existing samples retain their stored timestamps.</li>
 <li>In Sample assignments, select each label. Find an existing sample by ID, date or location and verify it, or create a new sample with collection date, time and zone, medium, method, type, owner and visibility. Specify a location or visit and any required sample group. For unknown time use the checkbox. Optional field readings require a visit and known time. Click Set destination sample for each label. Linking preserves stored sample metadata.</li>
 <li>In Taxon review, check automatic matches, rank, parent and TSN. Select the right candidate and click Set identification. If uncertain, keep the laboratory name without a catalogue link. Unlinked names remain recorded but do not contribute to taxonomic rollups. Review the Reported counts tab when present.</li>
 <li>In Save analyses, confirm row counts and sharing, leave Draft until approved or select Released when authorized, then save once. Record the import run, document, sample and analysis IDs. Check previous imports before retrying a changed workbook. A resaved file may bypass identical-file detection.</li>

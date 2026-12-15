@@ -15,6 +15,28 @@ addBenthicDataUI <- function(id) {
   )
 }
 
+# Rebuild from the original clock each time. Never shift a UTC instant twice
+# or change the reported collection date or an existing sample.
+addBenthicData_apply_clock <- function(target, workbook_zone) {
+  if (!is.na(target$sample_id)) return(target)
+  zone <- if (identical(target$timezone, "workbook")) workbook_zone else target$timezone
+  if (length(zone) != 1L || !zone %in% c(input_timezone_choices(), OlsonNames())) {
+    stop("Choose a valid source time zone.", call. = FALSE)
+  }
+  time <- if (target$date_only) "00:00" else target$time
+  target$datetime <- addDiscData_datetime(target$date, time, tz = zone)
+  if (length(target$datetime) != 1L || is.na(target$datetime)) {
+    stop("Choose a valid collection date and time zone.", call. = FALSE)
+  }
+  target$source_zone <- zone
+  note <- target$entered_note
+  if (target$date_only) {
+    note <- trimws(paste(note, "Collection time unknown. Timestamp records midnight in", zone))
+  }
+  target$note <- if (length(note) && !is.na(note) && nzchar(trimws(note))) note else NA_character_
+  target
+}
+
 addBenthicData <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -92,12 +114,16 @@ addBenthicData <- function(id) {
       bslib::card(
         bslib::card_header("Workbook"),
         fileInput(ns("file"), "AquaLink benthic workbook (.xlsx)", accept = ".xlsx"),
+        selectInput(ns("workbook_timezone"), "Workbook time zone (UTC offset)",
+          choices = input_timezone_choices(), selected = "UTC+00:00", selectize = FALSE),
+        uiOutput(ns("workbook_clock_status")),
         helpText("Paste values only. Uploading another file clears the current assignments and taxon choices.")
       )
     })
 
     load_preview <- function(file) {
       req(enabled())
+      if (!is.null(data())) updateSelectInput(session, "workbook_timezone", selected = "UTC+00:00")
       receipt(NULL)
       assignments(list())
       measurements(list())
@@ -145,9 +171,19 @@ addBenthicData <- function(id) {
       )
     })
 
+    output$workbook_clock_status <- renderUI({
+      tags$div(class = "alert alert-info", role = "status",
+        tags$strong(paste("New sample times use", req(input$workbook_timezone), "and are stored in UTC.")),
+        tags$p("Changing this offset updates all new samples using the workbook setting, including their field readings. Check the UTC times before saving."),
+        "Unknown times use midnight in the selected zone. Reported dates and existing samples stay unchanged.")
+    })
+    timed_assignments <- reactive({
+      zone <- req(input$workbook_timezone)
+      lapply(assignments(), addBenthicData_apply_clock, workbook_zone = zone)
+    })
     output$sample_summary <- renderTable({
       samples <- req(data())$samples
-      planned <- assignments()
+      planned <- timed_assignments()
       data.frame(
         Sample = samples$label,
         Date = ifelse(is.na(samples$collection_date), "Not supplied", format(samples$collection_date, "%Y-%m-%d")),
@@ -158,7 +194,10 @@ addBenthicData <- function(id) {
         `Sieve (um)` = samples$sieve_size_um,
         Destination = vapply(samples$sample_key, function(key) {
           if (is.null(planned[[key]])) return("Choose a destination")
-          if (is.na(planned[[key]]$sample_id)) "New sample" else paste("Sample", planned[[key]]$sample_id)
+          if (is.na(planned[[key]]$sample_id)) {
+            paste("New sample", planned[[key]]$source_zone, "→",
+              format(planned[[key]]$datetime, "%Y-%m-%d %H:%M UTC", tz = "UTC"))
+          } else paste("Sample", planned[[key]]$sample_id)
         }, character(1L)), check.names = FALSE
       )
     }, spacing = "s")
@@ -181,7 +220,7 @@ addBenthicData <- function(id) {
         groups = DBI::dbGetQuery(con, "SELECT sample_group_id, group_name FROM discrete.sample_groups
           WHERE active ORDER BY group_name"),
         visits = DBI::dbGetQuery(con, "SELECT v.field_visit_id, v.location_id, v.sub_location_id,
-            concat_ws(' · ', to_char(v.start_datetime AT TIME ZONE 'America/Whitehorse','YYYY-MM-DD'),
+            concat_ws(' · ', to_char(v.start_datetime AT TIME ZONE 'UTC','YYYY-MM-DD') || ' UTC',
                       l.name, v.purpose, 'visit ' || v.field_visit_id) AS label
           FROM field.field_visits v JOIN public.locations l USING (location_id)
           ORDER BY v.start_datetime DESC, v.field_visit_id DESC")
@@ -205,7 +244,7 @@ addBenthicData <- function(id) {
         conditionalPanel(
           "input.sample_mode === 'existing'", ns = ns,
           bslib::layout_columns(
-            dateInput(ns("search_date"), "Collection date ±1 day", value = sample$collection_date),
+            dateInput(ns("search_date"), "Collection date (UTC ±1 day)", value = sample$collection_date),
             selectizeInput(ns("search_location"), "Location filter", choices(catalog$locations, "location_id", "label", "Any location")),
             numericInput(ns("search_sample_id"), "Sample ID", value = NA_integer_, min = 1L)
           ),
@@ -217,7 +256,9 @@ addBenthicData <- function(id) {
           bslib::layout_columns(
             dateInput(ns("sample_date"), "Collection date", value = default_value("date", sample$collection_date)),
             textInput(ns("sample_time"), "Collection time (HH:MM)", value = default_value("time")),
-            selectizeInput(ns("time_zone"), "Time zone", OlsonNames(), selected = default_value("timezone", "America/Whitehorse"))
+            selectizeInput(ns("time_zone"), "Time zone for this sample",
+              c("Use workbook offset" = "workbook", input_timezone_choices(),
+                stats::setNames(OlsonNames(), OlsonNames())), selected = default_value("timezone", "workbook"))
           ),
           checkboxInput(ns("date_only"), "Collection time unknown", value = isTRUE(target$date_only)),
           bslib::layout_columns(
@@ -330,15 +371,15 @@ addBenthicData <- function(id) {
         found <- DBI::dbGetQuery(session$userData$AquaCache,
           "SELECT s.sample_id, s.xmin::text AS row_version,
              concat_ws(' · ', 'Sample ' || s.sample_id,
-               to_char(s.datetime AT TIME ZONE 'America/Whitehorse','YYYY-MM-DD HH24:MI'), l.name,
+               to_char(s.datetime AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC', l.name,
                st.sample_type) AS label
            FROM discrete.samples s
            LEFT JOIN public.locations l ON l.location_id = s.location_id
            LEFT JOIN discrete.sample_types st USING (sample_type_id)
            WHERE CASE WHEN $1::integer IS NOT NULL THEN s.sample_id = $1
                  ELSE ($2::integer IS NULL OR s.location_id = $2)
-                  AND ($3::date IS NULL OR s.datetime >= (($3::date - 1)::timestamp AT TIME ZONE 'America/Whitehorse')
-                    AND s.datetime < (($3::date + 2)::timestamp AT TIME ZONE 'America/Whitehorse')) END
+                  AND ($3::date IS NULL OR s.datetime >= (($3::date - 1)::timestamp AT TIME ZONE 'UTC')
+                    AND s.datetime < (($3::date + 2)::timestamp AT TIME ZONE 'UTC')) END
            ORDER BY s.datetime DESC, s.sample_id DESC LIMIT 200",
           params = list(id, location, date)
         )
@@ -386,14 +427,7 @@ addBenthicData <- function(id) {
               !grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]$", target$time))) {
             stop("Enter the collection time in HH:MM format or indicate that it is unknown.", call. = FALSE)
           }
-          time <- if (target$date_only) "00:00" else target$time
-          target$datetime <- addDiscData_datetime(target$date, time, tz = target$timezone)
-          if (length(target$datetime) != 1L || is.na(target$datetime)) {
-            stop("Choose a valid collection date and time zone.", call. = FALSE)
-          }
-          note <- target$entered_note
-          if (target$date_only) note <- trimws(paste(note, "Collection time unknown. Timestamp records the collection date at local midnight."))
-          target$note <- if (has_value(note)) note else NA_character_
+          target <- addBenthicData_apply_clock(target, req(input$workbook_timezone))
           target$share_with <- addDiscData_share_selection(input$share_with, addDiscData_share_choices(session$userData$AquaCache, "discrete.samples"))
           if (!length(target$share_with)) stop("Choose sample visibility.", call. = FALSE)
           target$measurements <- measurements()[[key]]
@@ -505,7 +539,7 @@ addBenthicData <- function(id) {
       req(enabled(), is.null(receipt()))
       tryCatch({
         saved <- withProgress(message = "Saving benthic analyses", {
-          addBenthicData_save(session$userData$AquaCache, req(input$file), req(data()), assignments(), req(review()), input$release_status)
+          addBenthicData_save(session$userData$AquaCache, req(input$file), req(data()), timed_assignments(), req(review()), input$release_status)
         })
         receipt(saved)
         showNotification("Benthic analyses saved.", type = "message")

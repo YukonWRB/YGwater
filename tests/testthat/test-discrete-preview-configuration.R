@@ -41,6 +41,7 @@ discrete_preview_fixture <- function() {
     upload_options = list(
       negative_values_are_mdl = FALSE,
       negative_mdl_exclusions = env$addDiscData_negative_mdl_defaults(),
+      workbook_timezone = "parser",
       location_project_id = NULL
     )
   )
@@ -87,6 +88,7 @@ discrete_preview_server_state <- function(env, path) {
   state$data$preview_mapping_snapshot <- "earlier preview"
   state$input <- list(
     file = list(datapath = path),
+    workbook_timezone = "parser",
     negative_values_are_mdl = FALSE
   )
   state$req <- shiny::req
@@ -153,6 +155,31 @@ test_that("preview configurations reconstruct the current parser and preserve JS
       configuration$snapshot$profile[[field]]
     )
   }
+})
+
+test_that("a fixed upload offset overrides only the working profile", {
+  fixture <- discrete_preview_fixture()
+  env <- fixture$env
+  profile <- discrete_preview_profile(env)
+  options <- list(workbook_timezone = "UTC-09:00")
+  config <- env$addDiscData_preview_configuration(NULL, profile, options)
+  expect_identical(config$profile$timezone, "UTC-09:00")
+  expect_identical(config$snapshot$profile$timezone, "America/Whitehorse")
+  expect_identical(config$snapshot$upload_options, options)
+  expect_error(
+    env$addDiscData_workbook_timezone(profile, "UTC+99:00"),
+    "offset"
+  )
+  expect_equal(
+    format(
+      env$addDiscData_datetime(
+        "2026-12-31T21:00:00Z",
+        tz = config$profile$timezone
+      ),
+      tz = "UTC"
+    ),
+    "2026-12-31 21:00:00"
+  )
 })
 
 test_that("preview refresh uses the current session connection after replacement", {
@@ -309,6 +336,7 @@ test_that("the normal parse task carries its captured configuration through the 
   state <- discrete_preview_server_state(env, path)
   cached <- discrete_preview_profile(env)
   state$selected_profile <- function() cached
+  state$data$preview_mapping_snapshot <- fixture$database$snapshot
   request <- NULL
   worker_result <- NULL
   state$preview_parse_task <- list(
@@ -352,6 +380,11 @@ test_that("the normal parse task carries its captured configuration through the 
     request$mapping_snapshot
   )
   expect_false(state$data$preview_is_stale)
+  state$input$workbook_timezone <- "UTC-09:00"
+  eval(receive, state)
+  expect_identical(state$notification$type, "warning")
+  expect_match(state$notification$text, "time zone")
+  state$input$workbook_timezone <- "parser"
   # A later result from the same file and profile key must not acquire a
   # replacement snapshot if the parser changed while its worker was running.
   before <- state$data$df
@@ -480,6 +513,7 @@ test_that("mapping-save refreshes carry the snapshot used by the worker", {
     sub_location_id = NA_integer_,
     refresh_preview = TRUE,
     path = "fixture",
+    workbook_timezone = "parser",
     negative_values_are_mdl = FALSE,
     negative_mdl_exclusions = env$addDiscData_negative_mdl_defaults(),
     locations = data.frame(),
