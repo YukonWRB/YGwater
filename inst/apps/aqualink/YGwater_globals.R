@@ -654,7 +654,7 @@ YGwater_globals <- function(
       # offsets from here: https://en.wikipedia.org/wiki/List_of_UTC_time_offsets
       offsets <- c(
         -12:-10,
-        9.5,
+        -9.5,
         -9:-4,
         -3.5,
         -3:3,
