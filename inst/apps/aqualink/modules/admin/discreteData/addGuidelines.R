@@ -618,7 +618,7 @@ Shiny.addCustomMessageHandler('openGuidelineHelp', function(url) {
                     ns("formula_sql"),
                     NULL,
                     width = "100%",
-                    height = "350px",
+                    height = "500px",
                     language = "sql",
                     line_numbers = TRUE,
                     word_wrap = TRUE
@@ -4047,98 +4047,133 @@ addGuidelines <- function(id, language) {
       ignoreInit = TRUE
     )
 
-    observeEvent(input$paste_lookup_table, {
-      choices <- declared_sql_input_choices()
-      if (!length(choices)) {
-        showNotification("Add the Rule inputs for the lookup first.", type = "warning")
-        return()
-      }
-      units <- selected_parameter_unit_status()
-      showModal(modalDialog(
-        title = "Paste lookup table",
-        size = "l",
-        selectInput(
-          ns("lookup_layout"),
-          "Table layout",
-          choices = c(
-            "One-input bands" = "bands",
-            "Two-input grid" = "grid",
-            "One row per input combination" = "rows"
-          ),
-          selected = if (length(choices) == 1L) {
-            "bands"
-          } else if (length(choices) == 2L) {
-            "grid"
-          } else {
-            "rows"
-          }
-        ),
-        uiOutput(ns("lookup_layout_help")),
-        fileInput(
-          ns("lookup_csv"), "Drop a CSV on the file control or browse",
-          accept = ".csv", width = "100%"
-        ),
-        textAreaInput(ns("lookup_paste"), "Tab-separated table", rows = 5, width = "100%"),
-        uiOutput(ns("lookup_axes")),
-        textInput(ns("lookup_factor"), "Threshold multiplier", value = "1"),
-        tags$p(
-          class = "text-muted",
-          if (isTRUE(units$has_unit)) {
-            paste0("Converts the pasted thresholds to ", units$unit_name, ". ")
-          },
-          "Use 1 when the table already uses the guideline result units."
-        ),
-        tags$div(
-          style = "max-height: 12rem; overflow: auto;",
-          tableOutput(ns("lookup_preview"))
-        ),
-        footer = tagList(
-          tags$a(
-            "Lookup table help",
-            href = "html/guideline_lookup_help.html",
-            target = "_blank",
-            rel = "noopener",
-            class = "btn btn-link"
-          ),
-          modalButton("Cancel"),
-          actionButton(
-            ns("generate_lookup_sql"),
-            "Generate SQL",
-            class = "btn-primary"
+    observeEvent(
+      input$paste_lookup_table,
+      {
+        choices <- declared_sql_input_choices()
+        if (!length(choices)) {
+          showNotification(
+            "Add the Rule inputs for the lookup first.",
+            type = "warning"
           )
-        )
-      ))
-    }, ignoreInit = TRUE)
-
-    observeEvent(input$lookup_csv, {
-      upload <- input$lookup_csv
-      pasted <- tryCatch({
-        if (nrow(upload) != 1L || !grepl("\\.csv$", upload$name, ignore.case = TRUE)) {
-          stop("Upload one .csv file.", call. = FALSE)
+          return()
         }
-        read_guideline_lookup_csv(upload$datapath)
-      }, error = function(e) {
-        showNotification(conditionMessage(e), type = "error", duration = 10)
-        NULL
-      })
-      if (!is.null(pasted)) {
-        updateTextAreaInput(session, "lookup_paste", value = pasted)
-      }
-    }, ignoreInit = TRUE)
+        units <- selected_parameter_unit_status()
+        showModal(modalDialog(
+          title = "Paste lookup table",
+          size = "l",
+          selectInput(
+            ns("lookup_layout"),
+            "Table layout",
+            choices = c(
+              "One-input bands" = "bands",
+              "Two-input grid" = "grid",
+              "One row per input combination" = "rows"
+            ),
+            selected = if (length(choices) == 1L) {
+              "bands"
+            } else if (length(choices) == 2L) {
+              "grid"
+            } else {
+              "rows"
+            }
+          ),
+          uiOutput(ns("lookup_layout_help")),
+          fileInput(
+            ns("lookup_csv"),
+            "Drop a CSV on the file control or browse",
+            accept = ".csv",
+            width = "100%"
+          ),
+          textAreaInput(
+            ns("lookup_paste"),
+            "Tab-separated table",
+            rows = 5,
+            width = "100%"
+          ),
+          uiOutput(ns("lookup_axes")),
+          textInput(ns("lookup_factor"), "Threshold multiplier", value = "1"),
+          tags$p(
+            class = "text-muted",
+            if (isTRUE(units$has_unit)) {
+              paste0(
+                "Converts the pasted thresholds to ",
+                units$unit_name,
+                ". "
+              )
+            },
+            "Use 1 when the table already uses the guideline result units."
+          ),
+          tags$div(
+            style = "max-height: 12rem; overflow: auto;",
+            tableOutput(ns("lookup_preview"))
+          ),
+          footer = tagList(
+            tags$a(
+              "Lookup table help",
+              href = "html/guideline_lookup_help.html",
+              target = "_blank",
+              rel = "noopener",
+              class = "btn btn-link"
+            ),
+            modalButton("Cancel"),
+            actionButton(
+              ns("generate_lookup_sql"),
+              "Generate SQL",
+              class = "btn-primary"
+            )
+          )
+        ))
+      },
+      ignoreInit = TRUE
+    )
+
+    observeEvent(
+      input$lookup_csv,
+      {
+        upload <- input$lookup_csv
+        pasted <- tryCatch(
+          {
+            if (
+              nrow(upload) != 1L ||
+                !grepl("\\.csv$", upload$name, ignore.case = TRUE)
+            ) {
+              stop("Upload one .csv file.", call. = FALSE)
+            }
+            read_guideline_lookup_csv(upload$datapath)
+          },
+          error = function(e) {
+            showNotification(conditionMessage(e), type = "error", duration = 10)
+            NULL
+          }
+        )
+        if (!is.null(pasted)) {
+          updateTextAreaInput(session, "lookup_paste", value = pasted)
+        }
+      },
+      ignoreInit = TRUE
+    )
 
     output$lookup_layout_help <- renderUI({
-      tags$p(class = "text-muted", switch(
-        req(input$lookup_layout),
-        bands = "Paste a header row, then one lookup key and one threshold per row.",
-        grid = "Paste column keys across the top and row keys down the first column. The top-left cell can be blank.",
-        rows = "Paste a header followed by one column per Rule input and a final threshold column."
-      ))
+      tags$p(
+        class = "text-muted",
+        switch(
+          req(input$lookup_layout),
+          bands = "Paste a header row, then one lookup key and one threshold per row.",
+          grid = "Paste column keys across the top and row keys down the first column. The top-left cell can be blank.",
+          rows = "Paste a header followed by one column per Rule input and a final threshold column."
+        )
+      )
     })
 
     output$lookup_axes <- renderUI({
       choices <- declared_sql_input_choices()
-      count <- switch(req(input$lookup_layout),
-                      bands = 1L, grid = 2L, rows = length(choices))
+      count <- switch(
+        req(input$lookup_layout),
+        bands = 1L,
+        grid = 2L,
+        rows = length(choices)
+      )
       validate(need(
         length(choices) == count && count > 0L,
         paste("This layout needs exactly", count, "declared Rule inputs.")
@@ -4160,25 +4195,50 @@ addGuidelines <- function(id, language) {
           tags$fieldset(
             tags$legend(class = "fs-6 mb-2", axis_label),
             fluidRow(
-              column(6, selectInput(
-                ns(paste0("lookup_input_", i)), "Rule input", choices,
-                selected = as.character(i)
-              )),
-              column(6, selectInput(
-                ns(paste0("lookup_method_", i)), "Lookup method",
-                choices = c(
-                  "Explicit ranges" = "range",
-                  "Lower breakpoints" = "floor",
-                  "Exact keys" = "exact",
-                  "Lower threshold of adjacent keys" = "adjacent_min"
-                ),
-                selected = if (input$lookup_layout == "bands") "range" else "exact"
-              ))
+              column(
+                6,
+                selectInput(
+                  ns(paste0("lookup_input_", i)),
+                  "Rule input",
+                  choices,
+                  selected = as.character(i)
+                )
+              ),
+              column(
+                6,
+                selectInput(
+                  ns(paste0("lookup_method_", i)),
+                  "Lookup method",
+                  choices = c(
+                    "Explicit ranges" = "range",
+                    "Lower breakpoints" = "floor",
+                    "Exact keys" = "exact",
+                    "Lower threshold of adjacent keys" = "adjacent_min"
+                  ),
+                  selected = if (input$lookup_layout == "bands") {
+                    "range"
+                  } else {
+                    "exact"
+                  }
+                )
+              )
             ),
             fluidRow(
-              column(4, textInput(ns(paste0("lookup_min_", i)), "Minimum (optional)")),
-              column(4, textInput(ns(paste0("lookup_max_", i)), "Maximum (optional)")),
-              column(4, textInput(ns(paste0("lookup_default_", i)), "Default (optional)"))
+              column(
+                4,
+                textInput(ns(paste0("lookup_min_", i)), "Minimum (optional)")
+              ),
+              column(
+                4,
+                textInput(ns(paste0("lookup_max_", i)), "Maximum (optional)")
+              ),
+              column(
+                4,
+                textInput(
+                  ns(paste0("lookup_default_", i)),
+                  "Default (optional)"
+                )
+              )
             )
           )
         })
@@ -4193,56 +4253,93 @@ addGuidelines <- function(id, language) {
       )
     })
 
-    output$lookup_preview <- renderTable({
-      pasted <- pasted_lookup()
-      validate(need(!inherits(pasted, "error"), if (inherits(pasted, "error")) {
-        conditionMessage(pasted)
-      }))
-      preview <- as.data.frame(pasted$table, stringsAsFactors = FALSE)
-      names(preview) <- pasted$header
-      preview
-    }, bordered = TRUE, spacing = "xs", sanitize.text.function = htmltools::htmlEscape)
-
-    observeEvent(input$generate_lookup_sql, {
-      sql <- tryCatch({
+    output$lookup_preview <- renderTable(
+      {
         pasted <- pasted_lookup()
-        if (inherits(pasted, "error")) {
-          stop(pasted)
+        validate(need(
+          !inherits(pasted, "error"),
+          if (inherits(pasted, "error")) {
+            conditionMessage(pasted)
+          }
+        ))
+        preview <- as.data.frame(pasted$table, stringsAsFactors = FALSE)
+        names(preview) <- pasted$header
+        preview
+      },
+      bordered = TRUE,
+      spacing = "xs",
+      sanitize.text.function = htmltools::htmlEscape
+    )
+
+    observeEvent(
+      input$generate_lookup_sql,
+      {
+        sql <- tryCatch(
+          {
+            pasted <- pasted_lookup()
+            if (inherits(pasted, "error")) {
+              stop(pasted)
+            }
+            declared <- normalize_declared_rule_inputs(collect_rule_input_rows())
+            count <- ncol(pasted$cells) - 1L
+            rows <- vapply(
+              seq_len(count),
+              function(i) {
+                integer_or_na(input[[paste0("lookup_input_", i)]])
+              },
+              integer(1)
+            )
+            if (
+              !identical(sort(rows, na.last = TRUE), seq_len(nrow(declared)))
+            ) {
+              stop(
+                "Map each axis to a different Rule input and use all declared inputs.",
+                call. = FALSE
+              )
+            }
+            axes <- lapply(seq_len(count), function(i) {
+              list(
+                method = text_value(input[[paste0("lookup_method_", i)]]),
+                minimum = text_value(input[[paste0("lookup_min_", i)]]),
+                maximum = text_value(input[[paste0("lookup_max_", i)]]),
+                default = text_value(input[[paste0("lookup_default_", i)]])
+              )
+            })
+            expressions <- vapply(
+              seq_len(count),
+              function(i) {
+                sql_input_expression(
+                  declared[rows[i], , drop = FALSE],
+                  paste0("axis_", i)
+                )
+              },
+              character(1)
+            )
+            sql <- guideline_lookup_sql(
+              pasted$cells,
+              axes,
+              expressions,
+              input$lookup_factor
+            )
+            YGwater:::validate_guideline_sql_scalar(sql)
+            validate_sql_scalar_inputs(sql, declared)
+            sql
+          },
+          shiny.silent.error = function(e) {
+            stop(e)
+          },
+          error = function(e) {
+            showNotification(conditionMessage(e), type = "error", duration = 10)
+            NULL
+          }
+        )
+        if (!is.null(sql)) {
+          update_formula_sql(sql)
+          removeModal()
         }
-        declared <- normalize_declared_rule_inputs(collect_rule_input_rows())
-        count <- ncol(pasted$cells) - 1L
-        rows <- vapply(seq_len(count), function(i) {
-          integer_or_na(input[[paste0("lookup_input_", i)]])
-        }, integer(1))
-        if (!identical(sort(rows, na.last = TRUE), seq_len(nrow(declared)))) {
-          stop("Map each axis to a different Rule input and use all declared inputs.", call. = FALSE)
-        }
-        axes <- lapply(seq_len(count), function(i) {
-          list(
-            method = text_value(input[[paste0("lookup_method_", i)]]),
-            minimum = text_value(input[[paste0("lookup_min_", i)]]),
-            maximum = text_value(input[[paste0("lookup_max_", i)]]),
-            default = text_value(input[[paste0("lookup_default_", i)]])
-          )
-        })
-        expressions <- vapply(seq_len(count), function(i) {
-          sql_input_expression(declared[rows[i], , drop = FALSE], paste0("axis_", i))
-        }, character(1))
-        sql <- guideline_lookup_sql(pasted$cells, axes, expressions, input$lookup_factor)
-        YGwater:::validate_guideline_sql_scalar(sql)
-        validate_sql_scalar_inputs(sql, declared)
-        sql
-      }, shiny.silent.error = function(e) {
-        stop(e)
-      }, error = function(e) {
-        showNotification(conditionMessage(e), type = "error", duration = 10)
-        NULL
-      })
-      if (!is.null(sql)) {
-        update_formula_sql(sql)
-        removeModal()
-      }
-    }, ignoreInit = TRUE)
+      },
+      ignoreInit = TRUE
+    )
 
     observeEvent(
       input$open_guideline_sql_help,
@@ -5232,84 +5329,85 @@ FROM vals",
     }
     save_worker <- YGwater:::mirai_worker_environment("numeric_parameter_text")
     save_guideline_task <- ExtendedTask$new(function(req) {
-      mirai::mirai({
-        con <- NULL
-        tryCatch(
-          {
-            con <- DBI::dbConnect(
-              RPostgres::Postgres(),
-              dbname = req$config$dbName,
-              host = req$config$dbHost,
-              port = req$config$dbPort,
-              user = req$config$dbUser,
-              password = req$config$dbPass
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
+      mirai::mirai(
+        {
+          con <- NULL
+          tryCatch(
+            {
+              con <- DBI::dbConnect(
+                RPostgres::Postgres(),
+                dbname = req$config$dbName,
+                host = req$config$dbHost,
+                port = req$config$dbPort,
+                user = req$config$dbUser,
+                password = req$config$dbPass
+              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            is_empty <- function(x) {
-              is.null(x) ||
-                !length(x) ||
-                all(is.na(x)) ||
-                !nzchar(trimws(as.character(x[[1]])))
-            }
-            int_or_na <- function(x) {
-              if (is_empty(x)) {
-                return(NA_integer_)
+              is_empty <- function(x) {
+                is.null(x) ||
+                  !length(x) ||
+                  all(is.na(x)) ||
+                  !nzchar(trimws(as.character(x[[1]])))
               }
-              out <- suppressWarnings(as.integer(as.character(x[[1]])))
-              if (is.na(out)) NA_integer_ else out
-            }
-            num_or_na <- function(x) {
-              if (is_empty(x)) {
-                return(NA_real_)
+              int_or_na <- function(x) {
+                if (is_empty(x)) {
+                  return(NA_integer_)
+                }
+                out <- suppressWarnings(as.integer(as.character(x[[1]])))
+                if (is.na(out)) NA_integer_ else out
               }
-              out <- suppressWarnings(as.numeric(as.character(x[[1]])))
-              if (is.na(out)) NA_real_ else out
-            }
-            txt_or_na <- function(x) {
-              if (is_empty(x)) {
-                NA_character_
-              } else {
-                trimws(as.character(x[[1]]))
+              num_or_na <- function(x) {
+                if (is_empty(x)) {
+                  return(NA_real_)
+                }
+                out <- suppressWarnings(as.numeric(as.character(x[[1]])))
+                if (is.na(out)) NA_real_ else out
               }
-            }
-            txt_value <- function(x) {
-              out <- txt_or_na(x)
-              if (is.na(out)) "" else out
-            }
-            bool_value_worker <- function(x, default = FALSE) {
-              if (is_empty(x)) {
-                return(default)
+              txt_or_na <- function(x) {
+                if (is_empty(x)) {
+                  NA_character_
+                } else {
+                  trimws(as.character(x[[1]]))
+                }
               }
-              value <- tolower(trimws(as.character(x[[1]])))
-              if (value %in% c("true", "t", "1", "yes", "y")) {
-                return(TRUE)
+              txt_value <- function(x) {
+                out <- txt_or_na(x)
+                if (is.na(out)) "" else out
               }
-              if (value %in% c("false", "f", "0", "no", "n")) {
-                return(FALSE)
+              bool_value_worker <- function(x, default = FALSE) {
+                if (is_empty(x)) {
+                  return(default)
+                }
+                value <- tolower(trimws(as.character(x[[1]])))
+                if (value %in% c("true", "t", "1", "yes", "y")) {
+                  return(TRUE)
+                }
+                if (value %in% c("false", "f", "0", "no", "n")) {
+                  return(FALSE)
+                }
+                default
               }
-              default
-            }
-            resolve_lookup <- function(
-              value,
-              table_name,
-              id_col,
-              text_col,
-              code_col,
-              code_prefix
-            ) {
-              id <- int_or_na(value)
-              if (!is.na(id)) {
-                return(id)
-              }
-              label <- txt_or_na(value)
-              if (is.na(label)) {
-                return(NA_integer_)
-              }
-              resolved <- DBI::dbGetQuery(
-                con,
-                sprintf(
-                  "WITH existing AS (
+              resolve_lookup <- function(
+                value,
+                table_name,
+                id_col,
+                text_col,
+                code_col,
+                code_prefix
+              ) {
+                id <- int_or_na(value)
+                if (!is.na(id)) {
+                  return(id)
+                }
+                label <- txt_or_na(value)
+                if (is.na(label)) {
+                  return(NA_integer_)
+                }
+                resolved <- DBI::dbGetQuery(
+                  con,
+                  sprintf(
+                    "WITH existing AS (
                      SELECT %1$s
                      FROM %2$s
                      WHERE lower(btrim(%3$s)) = lower(btrim($1))
@@ -5326,30 +5424,30 @@ FROM vals",
                    UNION ALL
                    SELECT %1$s FROM existing
                    LIMIT 1",
-                  id_col,
-                  table_name,
-                  text_col,
-                  code_col
-                ),
-                params = list(label, code_prefix)
-              )
-              if (nrow(resolved)) {
-                return(as.integer(resolved[[id_col]][[1]]))
+                    id_col,
+                    table_name,
+                    text_col,
+                    code_col
+                  ),
+                  params = list(label, code_prefix)
+                )
+                if (nrow(resolved)) {
+                  return(as.integer(resolved[[id_col]][[1]]))
+                }
+                stop("Could not resolve reference value '", label, "'.")
               }
-              stop("Could not resolve reference value '", label, "'.")
-            }
-            resolve_publisher <- function(value) {
-              id <- int_or_na(value)
-              if (!is.na(id)) {
-                return(id)
-              }
-              label <- txt_or_na(value)
-              if (is.na(label)) {
-                stop("Publisher is required.")
-              }
-              resolved <- DBI::dbGetQuery(
-                con,
-                "WITH existing AS (
+              resolve_publisher <- function(value) {
+                id <- int_or_na(value)
+                if (!is.na(id)) {
+                  return(id)
+                }
+                label <- txt_or_na(value)
+                if (is.na(label)) {
+                  stop("Publisher is required.")
+                }
+                resolved <- DBI::dbGetQuery(
+                  con,
+                  "WITH existing AS (
                    SELECT publisher_id
                    FROM criteria.guideline_publishers
                    WHERE lower(btrim(publisher_name)) = lower(btrim($1))
@@ -5368,22 +5466,22 @@ FROM vals",
                  UNION ALL
                  SELECT publisher_id FROM existing
                  LIMIT 1",
-                params = list(label)
-              )
-              resolved$publisher_id[[1]]
-            }
-            resolve_series <- function(value, publisher_id) {
-              id <- int_or_na(value)
-              if (!is.na(id)) {
-                return(id)
+                  params = list(label)
+                )
+                resolved$publisher_id[[1]]
               }
-              label <- txt_or_na(value)
-              if (is.na(label)) {
-                return(NA_integer_)
-              }
-              resolved <- DBI::dbGetQuery(
-                con,
-                "WITH existing AS (
+              resolve_series <- function(value, publisher_id) {
+                id <- int_or_na(value)
+                if (!is.na(id)) {
+                  return(id)
+                }
+                label <- txt_or_na(value)
+                if (is.na(label)) {
+                  return(NA_integer_)
+                }
+                resolved <- DBI::dbGetQuery(
+                  con,
+                  "WITH existing AS (
                    SELECT series_id
                    FROM criteria.guideline_series
                    WHERE lower(btrim(series_name)) = lower(btrim($1))
@@ -5403,21 +5501,21 @@ FROM vals",
                  UNION ALL
                  SELECT series_id FROM existing
                  LIMIT 1",
-                params = list(label, publisher_id)
-              )
-              if (nrow(resolved)) resolved$series_id[[1]] else NA_integer_
-            }
-            insert_rule <- function(
-              guideline_id,
-              bound_code,
-              algorithm_code,
-              fixed_value = NA_real_,
-              formula_sql = NA_character_,
-              priority = 100L
-            ) {
-              DBI::dbGetQuery(
-                con,
-                "INSERT INTO criteria.guideline_value_rules (
+                  params = list(label, publisher_id)
+                )
+                if (nrow(resolved)) resolved$series_id[[1]] else NA_integer_
+              }
+              insert_rule <- function(
+                guideline_id,
+                bound_code,
+                algorithm_code,
+                fixed_value = NA_real_,
+                formula_sql = NA_character_,
+                priority = 100L
+              ) {
+                DBI::dbGetQuery(
+                  con,
+                  "INSERT INTO criteria.guideline_value_rules (
                    guideline_id, bound_code, algorithm_code, fixed_value,
                    formula_sql, min_output_value, max_output_value,
                    rounding_digits, rounding_method, missing_input_policy,
@@ -5428,32 +5526,32 @@ FROM vals",
                    $8, $9, $10, $11, $12, $13
                  )
                  RETURNING rule_id",
-                params = list(
-                  guideline_id,
-                  txt_or_na(bound_code),
-                  algorithm_code,
-                  numeric_parameter_text(fixed_value),
-                  txt_or_na(formula_sql),
-                  numeric_parameter_text(req$min_output_value),
-                  numeric_parameter_text(req$max_output_value),
-                  req$rounding_digits,
-                  req$rounding_method,
-                  req$missing_input_policy,
-                  if (is.na(priority)) 100L else priority,
-                  req$precision_note,
-                  req$rule_note
-                )
-              )$rule_id[[1]]
-            }
-            save_inputs <- function(rule_id) {
-              df <- req$rule_inputs
-              if (is.null(df) || !nrow(df)) {
-                return(invisible(NULL))
+                  params = list(
+                    guideline_id,
+                    txt_or_na(bound_code),
+                    algorithm_code,
+                    numeric_parameter_text(fixed_value),
+                    txt_or_na(formula_sql),
+                    numeric_parameter_text(req$min_output_value),
+                    numeric_parameter_text(req$max_output_value),
+                    req$rounding_digits,
+                    req$rounding_method,
+                    req$missing_input_policy,
+                    if (is.na(priority)) 100L else priority,
+                    req$precision_note,
+                    req$rule_note
+                  )
+                )$rule_id[[1]]
               }
-              for (i in seq_len(nrow(df))) {
-                DBI::dbExecute(
-                  con,
-                  "INSERT INTO criteria.guideline_rule_inputs (
+              save_inputs <- function(rule_id) {
+                df <- req$rule_inputs
+                if (is.null(df) || !nrow(df)) {
+                  return(invisible(NULL))
+                }
+                for (i in seq_len(nrow(df))) {
+                  DBI::dbExecute(
+                    con,
+                    "INSERT INTO criteria.guideline_rule_inputs (
                      rule_id, input_code, input_name, input_source,
                      parameter_id, matrix_state_id, sample_fraction_id,
                      reporting_basis_id, result_type,
@@ -5470,90 +5568,90 @@ FROM vals",
                      END,
                      $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb
                    )",
-                  params = list(
-                    rule_id,
-                    txt_value(df$input_code[i]),
-                    txt_or_na(df$input_name[i]),
-                    if (is_empty(df$input_source[i])) {
-                      "sample_result"
-                    } else {
-                      txt_value(df$input_source[i])
-                    },
-                    int_or_na(df$parameter_id[i]),
-                    int_or_na(df$matrix_state_id[i]),
-                    int_or_na(df$sample_fraction_id[i]),
-                    int_or_na(df$reporting_basis_id[i]),
-                    int_or_na(df$result_type_id[i]),
-                    txt_value(df$result_type_preference[i]),
-                    if (is_empty(df$aggregate_method[i])) {
-                      "single"
-                    } else {
-                      txt_value(df$aggregate_method[i])
-                    },
-                    bool_value_worker(df$required[i], TRUE),
-                    bool_value_worker(df$allow_condition_value[i], FALSE),
-                    num_or_na(df$lower_calibrated_bound[i]),
-                    num_or_na(df$upper_calibrated_bound[i]),
-                    if (is_empty(df$bounds_action[i])) {
-                      "flag"
-                    } else {
-                      txt_value(df$bounds_action[i])
-                    },
-                    txt_or_na(df$note[i]),
-                    int_or_na(df$result_speciation_id[i]),
-                    int_or_na(df$result_target_id[i]),
-                    txt_or_na(df$endpoint_mode[i]),
-                    num_or_na(df$endpoint_ph[i]),
-                    AquaCache::normalizeAnalysisConditions(df$analysis_conditions[
-                      i
-                    ])
+                    params = list(
+                      rule_id,
+                      txt_value(df$input_code[i]),
+                      txt_or_na(df$input_name[i]),
+                      if (is_empty(df$input_source[i])) {
+                        "sample_result"
+                      } else {
+                        txt_value(df$input_source[i])
+                      },
+                      int_or_na(df$parameter_id[i]),
+                      int_or_na(df$matrix_state_id[i]),
+                      int_or_na(df$sample_fraction_id[i]),
+                      int_or_na(df$reporting_basis_id[i]),
+                      int_or_na(df$result_type_id[i]),
+                      txt_value(df$result_type_preference[i]),
+                      if (is_empty(df$aggregate_method[i])) {
+                        "single"
+                      } else {
+                        txt_value(df$aggregate_method[i])
+                      },
+                      bool_value_worker(df$required[i], TRUE),
+                      bool_value_worker(df$allow_condition_value[i], FALSE),
+                      num_or_na(df$lower_calibrated_bound[i]),
+                      num_or_na(df$upper_calibrated_bound[i]),
+                      if (is_empty(df$bounds_action[i])) {
+                        "flag"
+                      } else {
+                        txt_value(df$bounds_action[i])
+                      },
+                      txt_or_na(df$note[i]),
+                      int_or_na(df$result_speciation_id[i]),
+                      int_or_na(df$result_target_id[i]),
+                      txt_or_na(df$endpoint_mode[i]),
+                      num_or_na(df$endpoint_ph[i]),
+                      AquaCache::normalizeAnalysisConditions(df$analysis_conditions[
+                        i
+                      ])
+                    )
                   )
-                )
-              }
-            }
-            save_coefficients <- function(rule_id) {
-              df <- req$coefficients
-              if (is.null(df) || !nrow(df)) {
-                return(invisible(NULL))
-              }
-              for (i in seq_len(nrow(df))) {
-                if (!nzchar(txt_value(df$coefficient_name[i]))) {
-                  next
                 }
-                DBI::dbExecute(
-                  con,
-                  "INSERT INTO criteria.guideline_rule_coefficients (
+              }
+              save_coefficients <- function(rule_id) {
+                df <- req$coefficients
+                if (is.null(df) || !nrow(df)) {
+                  return(invisible(NULL))
+                }
+                for (i in seq_len(nrow(df))) {
+                  if (!nzchar(txt_value(df$coefficient_name[i]))) {
+                    next
+                  }
+                  DBI::dbExecute(
+                    con,
+                    "INSERT INTO criteria.guideline_rule_coefficients (
                      rule_id, coefficient_name, coefficient_value, note
                    )
                    VALUES ($1, $2, $3, $4)",
-                  params = list(
-                    rule_id,
-                    txt_value(df$coefficient_name[i]),
-                    num_or_na(df$coefficient_value[i]),
-                    txt_or_na(df$note[i])
-                  )
-                )
-              }
-            }
-            save_narrative <- function(guideline_id) {
-              df <- req$narrative_values
-              if (is.null(df) || !nrow(df)) {
-                return(invisible(NULL))
-              }
-              for (i in seq_len(nrow(df))) {
-                value_code <- txt_value(df$value_code[i])
-                condition_label <- txt_value(df$condition_label[i])
-                if (!nzchar(value_code) && !nzchar(condition_label)) {
-                  next
-                }
-                if (!nzchar(value_code) || !nzchar(condition_label)) {
-                  stop(
-                    "Narrative value rows require both value_code and condition_label."
+                    params = list(
+                      rule_id,
+                      txt_value(df$coefficient_name[i]),
+                      num_or_na(df$coefficient_value[i]),
+                      txt_or_na(df$note[i])
+                    )
                   )
                 }
-                DBI::dbExecute(
-                  con,
-                  "INSERT INTO criteria.guideline_narrative_values (
+              }
+              save_narrative <- function(guideline_id) {
+                df <- req$narrative_values
+                if (is.null(df) || !nrow(df)) {
+                  return(invisible(NULL))
+                }
+                for (i in seq_len(nrow(df))) {
+                  value_code <- txt_value(df$value_code[i])
+                  condition_label <- txt_value(df$condition_label[i])
+                  if (!nzchar(value_code) && !nzchar(condition_label)) {
+                    next
+                  }
+                  if (!nzchar(value_code) || !nzchar(condition_label)) {
+                    stop(
+                      "Narrative value rows require both value_code and condition_label."
+                    )
+                  }
+                  DBI::dbExecute(
+                    con,
+                    "INSERT INTO criteria.guideline_narrative_values (
                      guideline_id, value_code, condition_label,
                      max_change_value, max_change_percent, change_unit,
                      background_lower_bound, background_upper_bound,
@@ -5563,104 +5661,104 @@ FROM vals",
                    VALUES (
                      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
                    )",
-                  params = list(
-                    guideline_id,
-                    value_code,
-                    condition_label,
-                    num_or_na(df$max_change_value[i]),
-                    num_or_na(df$max_change_percent[i]),
-                    txt_or_na(df$change_unit[i]),
-                    num_or_na(df$background_lower_bound[i]),
-                    num_or_na(df$background_upper_bound[i]),
-                    txt_or_na(df$background_unit[i]),
-                    txt_or_na(df$duration_label[i]),
-                    txt_or_na(df$flow_condition[i]),
-                    int_or_na(df$sort_order[i]),
-                    txt_or_na(df$note[i])
+                    params = list(
+                      guideline_id,
+                      value_code,
+                      condition_label,
+                      num_or_na(df$max_change_value[i]),
+                      num_or_na(df$max_change_percent[i]),
+                      txt_or_na(df$change_unit[i]),
+                      num_or_na(df$background_lower_bound[i]),
+                      num_or_na(df$background_upper_bound[i]),
+                      txt_or_na(df$background_unit[i]),
+                      txt_or_na(df$duration_label[i]),
+                      txt_or_na(df$flow_condition[i]),
+                      int_or_na(df$sort_order[i]),
+                      txt_or_na(df$note[i])
+                    )
                   )
-                )
-              }
-            }
-
-            DBI::dbBegin(con)
-            committed <- FALSE
-            on.exit(
-              {
-                if (!committed && !is.null(con)) {
-                  try(DBI::dbRollback(con), silent = TRUE)
                 }
-              },
-              add = TRUE
-            )
+              }
 
-            publisher_id <- resolve_publisher(req$publisher)
-            series_id <- resolve_series(req$series, publisher_id)
-            jurisdiction_id <- resolve_lookup(
-              req$jurisdiction,
-              "criteria.guideline_jurisdictions",
-              "jurisdiction_id",
-              "jurisdiction_name",
-              "jurisdiction_code",
-              "JUR"
-            )
-            protection_goal_id <- resolve_lookup(
-              req$protection_goal,
-              "criteria.guideline_protection_goals",
-              "protection_goal_id",
-              "protection_goal_name",
-              "protection_goal_code",
-              "GOAL"
-            )
-            exposure_duration_id <- resolve_lookup(
-              req$exposure_duration,
-              "criteria.guideline_exposure_durations",
-              "exposure_duration_id",
-              "exposure_duration_name",
-              "exposure_duration_code",
-              "EXPOSURE"
-            )
-            averaging_period_id <- resolve_lookup(
-              req$averaging_period,
-              "criteria.guideline_averaging_periods",
-              "averaging_period_id",
-              "averaging_period_name",
-              "averaging_period_code",
-              "AVG"
-            )
+              DBI::dbBegin(con)
+              committed <- FALSE
+              on.exit(
+                {
+                  if (!committed && !is.null(con)) {
+                    try(DBI::dbRollback(con), silent = TRUE)
+                  }
+                },
+                add = TRUE
+              )
 
-            guideline_id <- int_or_na(req$guideline_id)
-            guideline_params <- list(
-              req$guideline_code,
-              req$guideline_name,
-              publisher_id,
-              series_id,
-              req$reference,
-              req$general_notes,
-              req$applicability_notes,
-              req$parameter_id,
-              req$matrix_state_id,
-              req$reporting_basis_id,
-              req$comparison_operator_code,
-              jurisdiction_id,
-              protection_goal_id,
-              exposure_duration_id,
-              averaging_period_id,
-              req$source_document_title,
-              req$source_url,
-              req$source_page,
-              req$source_table,
-              req$source_section,
-              req$source_effective_date,
-              req$source_retrieved_date,
-              req$valid_from,
-              req$valid_to,
-              req$review_status,
-              req$active
-            )
-            if (is.na(guideline_id)) {
-              guideline_id <- DBI::dbGetQuery(
-                con,
-                "INSERT INTO criteria.guidelines (
+              publisher_id <- resolve_publisher(req$publisher)
+              series_id <- resolve_series(req$series, publisher_id)
+              jurisdiction_id <- resolve_lookup(
+                req$jurisdiction,
+                "criteria.guideline_jurisdictions",
+                "jurisdiction_id",
+                "jurisdiction_name",
+                "jurisdiction_code",
+                "JUR"
+              )
+              protection_goal_id <- resolve_lookup(
+                req$protection_goal,
+                "criteria.guideline_protection_goals",
+                "protection_goal_id",
+                "protection_goal_name",
+                "protection_goal_code",
+                "GOAL"
+              )
+              exposure_duration_id <- resolve_lookup(
+                req$exposure_duration,
+                "criteria.guideline_exposure_durations",
+                "exposure_duration_id",
+                "exposure_duration_name",
+                "exposure_duration_code",
+                "EXPOSURE"
+              )
+              averaging_period_id <- resolve_lookup(
+                req$averaging_period,
+                "criteria.guideline_averaging_periods",
+                "averaging_period_id",
+                "averaging_period_name",
+                "averaging_period_code",
+                "AVG"
+              )
+
+              guideline_id <- int_or_na(req$guideline_id)
+              guideline_params <- list(
+                req$guideline_code,
+                req$guideline_name,
+                publisher_id,
+                series_id,
+                req$reference,
+                req$general_notes,
+                req$applicability_notes,
+                req$parameter_id,
+                req$matrix_state_id,
+                req$reporting_basis_id,
+                req$comparison_operator_code,
+                jurisdiction_id,
+                protection_goal_id,
+                exposure_duration_id,
+                averaging_period_id,
+                req$source_document_title,
+                req$source_url,
+                req$source_page,
+                req$source_table,
+                req$source_section,
+                req$source_effective_date,
+                req$source_retrieved_date,
+                req$valid_from,
+                req$valid_to,
+                req$review_status,
+                req$active
+              )
+              if (is.na(guideline_id)) {
+                guideline_id <- DBI::dbGetQuery(
+                  con,
+                  "INSERT INTO criteria.guidelines (
                    guideline_code, guideline_name, publisher_id, series_id,
                    reference, general_notes, applicability_notes,
                    parameter_id, matrix_state_id, reporting_basis_id,
@@ -5677,12 +5775,12 @@ FROM vals",
                    $23, $24, $25, $26
                  )
                  RETURNING guideline_id",
-                params = guideline_params
-              )$guideline_id[[1]]
-            } else {
-              DBI::dbExecute(
-                con,
-                "UPDATE criteria.guidelines
+                  params = guideline_params
+                )$guideline_id[[1]]
+              } else {
+                DBI::dbExecute(
+                  con,
+                  "UPDATE criteria.guidelines
                  SET guideline_code = $1, guideline_name = $2,
                      publisher_id = $3, series_id = $4, reference = $5,
                      general_notes = $6, applicability_notes = $7,
@@ -5697,166 +5795,166 @@ FROM vals",
                      source_retrieved_date = $22, valid_from = $23,
                      valid_to = $24, review_status = $25, active = $26
                  WHERE guideline_id = $27",
-                params = c(guideline_params, list(guideline_id))
-              )
-            }
+                  params = c(guideline_params, list(guideline_id))
+                )
+              }
 
-            DBI::dbExecute(
-              con,
-              "UPDATE criteria.guidelines SET result_speciation_id = $1, result_target_id = $2,
-                endpoint_mode = $3, endpoint_ph = $4, analysis_conditions = $5::jsonb WHERE guideline_id = $6",
-              params = c(unname(req$chemistry), list(guideline_id))
-            )
-
-            DBI::dbExecute(
-              con,
-              "DELETE FROM criteria.guidelines_fractions WHERE guideline_id = $1",
-              params = list(guideline_id)
-            )
-            for (fraction_id in req$fraction_ids) {
               DBI::dbExecute(
                 con,
-                "INSERT INTO criteria.guidelines_fractions (
+                "UPDATE criteria.guidelines SET result_speciation_id = $1, result_target_id = $2,
+                endpoint_mode = $3, endpoint_ph = $4, analysis_conditions = $5::jsonb WHERE guideline_id = $6",
+                params = c(unname(req$chemistry), list(guideline_id))
+              )
+
+              DBI::dbExecute(
+                con,
+                "DELETE FROM criteria.guidelines_fractions WHERE guideline_id = $1",
+                params = list(guideline_id)
+              )
+              for (fraction_id in req$fraction_ids) {
+                DBI::dbExecute(
+                  con,
+                  "INSERT INTO criteria.guidelines_fractions (
                    guideline_id, fraction_id
                  )
                  VALUES ($1, $2)",
-                params = list(guideline_id, fraction_id)
-              )
-            }
-            DBI::dbExecute(
-              con,
-              "DELETE FROM criteria.guidelines_media_types WHERE guideline_id = $1",
-              params = list(guideline_id)
-            )
-            for (media_id in req$media_type_ids) {
+                  params = list(guideline_id, fraction_id)
+                )
+              }
               DBI::dbExecute(
                 con,
-                "INSERT INTO criteria.guidelines_media_types (
+                "DELETE FROM criteria.guidelines_media_types WHERE guideline_id = $1",
+                params = list(guideline_id)
+              )
+              for (media_id in req$media_type_ids) {
+                DBI::dbExecute(
+                  con,
+                  "INSERT INTO criteria.guidelines_media_types (
                    guideline_id, media_id
                  )
                  VALUES ($1, $2)",
-                params = list(guideline_id, media_id)
-              )
-            }
-            DBI::dbExecute(
-              con,
-              "DELETE FROM criteria.guideline_locations WHERE guideline_id = $1",
-              params = list(guideline_id)
-            )
-            for (location_id in req$location_ids) {
+                  params = list(guideline_id, media_id)
+                )
+              }
               DBI::dbExecute(
                 con,
-                "INSERT INTO criteria.guideline_locations (
+                "DELETE FROM criteria.guideline_locations WHERE guideline_id = $1",
+                params = list(guideline_id)
+              )
+              for (location_id in req$location_ids) {
+                DBI::dbExecute(
+                  con,
+                  "INSERT INTO criteria.guideline_locations (
                    guideline_id, location_id
                  )
                  VALUES ($1, $2)",
-                params = list(guideline_id, location_id)
-              )
-            }
+                  params = list(guideline_id, location_id)
+                )
+              }
 
-            DBI::dbExecute(
-              con,
-              "DELETE FROM criteria.guideline_value_rules WHERE guideline_id = $1",
-              params = list(guideline_id)
-            )
-            DBI::dbExecute(
-              con,
-              "DELETE FROM criteria.guideline_narrative_values WHERE guideline_id = $1",
-              params = list(guideline_id)
-            )
+              DBI::dbExecute(
+                con,
+                "DELETE FROM criteria.guideline_value_rules WHERE guideline_id = $1",
+                params = list(guideline_id)
+              )
+              DBI::dbExecute(
+                con,
+                "DELETE FROM criteria.guideline_narrative_values WHERE guideline_id = $1",
+                params = list(guideline_id)
+              )
 
-            type <- req$guideline_type
-            if (identical(type, "constant_upper")) {
-              if (is.na(req$fixed_value)) {
-                stop("Fixed value is required.")
-              }
-              insert_rule(guideline_id, "upper", "constant", req$fixed_value)
-            } else if (identical(type, "constant_lower")) {
-              if (is.na(req$fixed_value)) {
-                stop("Fixed value is required.")
-              }
-              insert_rule(guideline_id, "lower", "constant", req$fixed_value)
-            } else if (identical(type, "constant_range")) {
-              if (is.na(req$lower_value) || is.na(req$upper_value)) {
-                stop("Lower and upper values are required.")
-              }
-              insert_rule(
-                guideline_id,
-                "lower",
-                "constant",
-                req$lower_value,
-                priority = 10L
-              )
-              insert_rule(
-                guideline_id,
-                "upper",
-                "constant",
-                req$upper_value,
-                priority = 20L
-              )
-            } else if (identical(type, "narrative")) {
-              insert_rule(guideline_id, NA_character_, "narrative")
-              save_narrative(guideline_id)
-            } else if (identical(type, "sql_scalar")) {
-              if (!nzchar(req$formula_sql)) {
-                stop("SQL scalar text is required.")
-              }
-              if (identical(req$comparison_operator_code, "eq")) {
-                lower_id <- insert_rule(
+              type <- req$guideline_type
+              if (identical(type, "constant_upper")) {
+                if (is.na(req$fixed_value)) {
+                  stop("Fixed value is required.")
+                }
+                insert_rule(guideline_id, "upper", "constant", req$fixed_value)
+              } else if (identical(type, "constant_lower")) {
+                if (is.na(req$fixed_value)) {
+                  stop("Fixed value is required.")
+                }
+                insert_rule(guideline_id, "lower", "constant", req$fixed_value)
+              } else if (identical(type, "constant_range")) {
+                if (is.na(req$lower_value) || is.na(req$upper_value)) {
+                  stop("Lower and upper values are required.")
+                }
+                insert_rule(
                   guideline_id,
                   "lower",
-                  "sql_scalar",
-                  formula_sql = req$formula_sql,
+                  "constant",
+                  req$lower_value,
                   priority = 10L
                 )
-                upper_id <- insert_rule(
+                insert_rule(
                   guideline_id,
                   "upper",
-                  "sql_scalar",
-                  formula_sql = req$formula_sql,
+                  "constant",
+                  req$upper_value,
                   priority = 20L
                 )
-                save_inputs(lower_id)
-                save_inputs(upper_id)
-              } else {
+              } else if (identical(type, "narrative")) {
+                insert_rule(guideline_id, NA_character_, "narrative")
+                save_narrative(guideline_id)
+              } else if (identical(type, "sql_scalar")) {
+                if (!nzchar(req$formula_sql)) {
+                  stop("SQL scalar text is required.")
+                }
+                if (identical(req$comparison_operator_code, "eq")) {
+                  lower_id <- insert_rule(
+                    guideline_id,
+                    "lower",
+                    "sql_scalar",
+                    formula_sql = req$formula_sql,
+                    priority = 10L
+                  )
+                  upper_id <- insert_rule(
+                    guideline_id,
+                    "upper",
+                    "sql_scalar",
+                    formula_sql = req$formula_sql,
+                    priority = 20L
+                  )
+                  save_inputs(lower_id)
+                  save_inputs(upper_id)
+                } else {
+                  rule_id <- insert_rule(
+                    guideline_id,
+                    req$rule_bound,
+                    "sql_scalar",
+                    formula_sql = req$formula_sql
+                  )
+                  save_inputs(rule_id)
+                }
+              } else if (identical(type, "single_input_formula")) {
                 rule_id <- insert_rule(
                   guideline_id,
                   req$rule_bound,
-                  "sql_scalar",
-                  formula_sql = req$formula_sql
+                  req$formula_algorithm
                 )
+                if (is.null(req$rule_inputs) || !nrow(req$rule_inputs)) {
+                  stop("At least one rule input is required.")
+                }
+                if (is.null(req$coefficients) || !nrow(req$coefficients)) {
+                  stop("This rule requires coefficients.")
+                }
                 save_inputs(rule_id)
+                save_coefficients(rule_id)
+              } else {
+                stop("Unsupported guideline type: ", type)
               }
-            } else if (identical(type, "single_input_formula")) {
-              rule_id <- insert_rule(
-                guideline_id,
-                req$rule_bound,
-                req$formula_algorithm
-              )
-              if (is.null(req$rule_inputs) || !nrow(req$rule_inputs)) {
-                stop("At least one rule input is required.")
-              }
-              if (is.null(req$coefficients) || !nrow(req$coefficients)) {
-                stop("This rule requires coefficients.")
-              }
-              save_inputs(rule_id)
-              save_coefficients(rule_id)
-            } else {
-              stop("Unsupported guideline type: ", type)
-            }
 
-            DBI::dbCommit(con)
-            committed <- TRUE
-            list(ok = TRUE, guideline_id = guideline_id)
-          },
-          error = function(e) {
-            if (!is.null(con)) {
-              try(DBI::dbRollback(con), silent = TRUE)
+              DBI::dbCommit(con)
+              committed <- TRUE
+              list(ok = TRUE, guideline_id = guideline_id)
+            },
+            error = function(e) {
+              if (!is.null(con)) {
+                try(DBI::dbRollback(con), silent = TRUE)
+              }
+              list(ok = FALSE, error = conditionMessage(e))
             }
-            list(ok = FALSE, error = conditionMessage(e))
-          }
-        )
-      },
+          )
+        },
         req = req,
         numeric_parameter_text = save_worker$numeric_parameter_text,
         .compute = "YGwater_aqualink"
@@ -6000,72 +6098,73 @@ FROM vals",
       )
     })
     load_existing_samples_task <- ExtendedTask$new(function(req) {
-      mirai::mirai({
-        tryCatch(
-          {
-            con <- DBI::dbConnect(
-              RPostgres::Postgres(),
-              dbname = req$config$dbName,
-              host = req$config$dbHost,
-              port = req$config$dbPort,
-              user = req$config$dbUser,
-              password = req$config$dbPass
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
+      mirai::mirai(
+        {
+          tryCatch(
+            {
+              con <- DBI::dbConnect(
+                RPostgres::Postgres(),
+                dbname = req$config$dbName,
+                host = req$config$dbHost,
+                port = req$config$dbPort,
+                user = req$config$dbUser,
+                password = req$config$dbPass
+              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            guideline_row <- req$guideline_row
-            params <- list(
-              as.integer(guideline_row$parameter_id[[1]]),
-              as.integer(guideline_row$matrix_state_id[[1]]),
-              as.integer(guideline_row$guideline_id[[1]])
-            )
-            target_conditions <- c(
-              "r.parameter_id = $1",
-              "r.matrix_state_id = $2",
-              "discrete.result_matches_chemistry(r.result_id, (SELECT to_jsonb(g) FROM criteria.guidelines g WHERE g.guideline_id = $3))"
-            )
-            reporting_basis_id <- suppressWarnings(as.integer(
-              guideline_row$reporting_basis_id[[1]]
-            ))
-            if (!is.na(reporting_basis_id)) {
-              params <- c(params, list(reporting_basis_id))
-              target_conditions <- c(
-                target_conditions,
-                paste0(
-                  "r.reporting_basis_id IS NOT DISTINCT FROM $",
-                  length(params)
-                )
+              guideline_row <- req$guideline_row
+              params <- list(
+                as.integer(guideline_row$parameter_id[[1]]),
+                as.integer(guideline_row$matrix_state_id[[1]]),
+                as.integer(guideline_row$guideline_id[[1]])
               )
-            }
-            fraction_ids <- suppressWarnings(as.integer(strsplit(
-              as.character(guideline_row$fraction_ids[[1]] %||% ""),
-              ",",
-              fixed = TRUE
-            )[[1]]))
-            fraction_ids <- fraction_ids[!is.na(fraction_ids)]
-            if (length(fraction_ids)) {
               target_conditions <- c(
-                target_conditions,
-                paste0(
-                  "r.sample_fraction_id IN (",
-                  paste(fraction_ids, collapse = ","),
-                  ")"
-                )
+                "r.parameter_id = $1",
+                "r.matrix_state_id = $2",
+                "discrete.result_matches_chemistry(r.result_id, (SELECT to_jsonb(g) FROM criteria.guidelines g WHERE g.guideline_id = $3))"
               )
-            }
-            choices <- DBI::dbGetQuery(
-              con,
-              paste0(
-                "WITH target_candidates AS (
+              reporting_basis_id <- suppressWarnings(as.integer(
+                guideline_row$reporting_basis_id[[1]]
+              ))
+              if (!is.na(reporting_basis_id)) {
+                params <- c(params, list(reporting_basis_id))
+                target_conditions <- c(
+                  target_conditions,
+                  paste0(
+                    "r.reporting_basis_id IS NOT DISTINCT FROM $",
+                    length(params)
+                  )
+                )
+              }
+              fraction_ids <- suppressWarnings(as.integer(strsplit(
+                as.character(guideline_row$fraction_ids[[1]] %||% ""),
+                ",",
+                fixed = TRUE
+              )[[1]]))
+              fraction_ids <- fraction_ids[!is.na(fraction_ids)]
+              if (length(fraction_ids)) {
+                target_conditions <- c(
+                  target_conditions,
+                  paste0(
+                    "r.sample_fraction_id IN (",
+                    paste(fraction_ids, collapse = ","),
+                    ")"
+                  )
+                )
+              }
+              choices <- DBI::dbGetQuery(
+                con,
+                paste0(
+                  "WITH target_candidates AS (
                    SELECT s.sample_id, s.datetime, s.location_id, s.media_id
                    FROM discrete.samples s
                    JOIN discrete.results r ON r.sample_id = s.sample_id
                    WHERE ",
-                paste(
-                  target_conditions,
-                  collapse = "\n                     AND "
-                ),
-                "
+                  paste(
+                    target_conditions,
+                    collapse = "\n                     AND "
+                  ),
+                  "
                    GROUP BY s.sample_id, s.datetime, s.location_id, s.media_id
                    ORDER BY s.datetime DESC NULLS LAST, s.sample_id DESC
                    LIMIT 50
@@ -6084,62 +6183,70 @@ FROM vals",
                  LEFT JOIN public.media_types mt ON mt.media_id = s.media_id
                  ORDER BY s.datetime DESC NULLS LAST, s.sample_id DESC
                  LIMIT 10"
-              ),
-              params = params
-            )
-            out <- if (nrow(choices)) {
-              stats::setNames(
-                as.character(choices$sample_id),
-                choices$sample_label
+                ),
+                params = params
               )
-            } else {
-              character(0)
+              out <- if (nrow(choices)) {
+                stats::setNames(
+                  as.character(choices$sample_id),
+                  choices$sample_label
+                )
+              } else {
+                character(0)
+              }
+              list(ok = TRUE, choices = out)
+            },
+            error = function(e) {
+              list(ok = FALSE, error = conditionMessage(e))
             }
-            list(ok = TRUE, choices = out)
-          },
-          error = function(e) {
-            list(ok = FALSE, error = conditionMessage(e))
-          }
-        )
-      }, req = req, .compute = "YGwater_aqualink")
+          )
+        },
+        req = req,
+        .compute = "YGwater_aqualink"
+      )
     })
     run_guideline_test_task <- ExtendedTask$new(function(req) {
-      mirai::mirai({
-        tryCatch(
-          {
-            con <- DBI::dbConnect(
-              RPostgres::Postgres(),
-              dbname = req$config$dbName,
-              host = req$config$dbHost,
-              port = req$config$dbPort,
-              user = req$config$dbUser,
-              password = req$config$dbPass
-            )
-            on.exit(DBI::dbDisconnect(con), add = TRUE)
+      mirai::mirai(
+        {
+          tryCatch(
+            {
+              con <- DBI::dbConnect(
+                RPostgres::Postgres(),
+                dbname = req$config$dbName,
+                host = req$config$dbHost,
+                port = req$config$dbPort,
+                user = req$config$dbUser,
+                password = req$config$dbPass
+              )
+              on.exit(DBI::dbDisconnect(con), add = TRUE)
 
-            int_or_na <- function(x) {
-              if (is.null(x) || !length(x) || is.na(x[[1]])) {
-                return(NA_integer_)
+              int_or_na <- function(x) {
+                if (is.null(x) || !length(x) || is.na(x[[1]])) {
+                  return(NA_integer_)
+                }
+                out <- suppressWarnings(as.integer(as.character(x[[1]])))
+                if (is.na(out)) NA_integer_ else out
               }
-              out <- suppressWarnings(as.integer(as.character(x[[1]])))
-              if (is.na(out)) NA_integer_ else out
-            }
-            parse_ids <- function(x) {
-              if (is.null(x) || !length(x) || all(is.na(x))) {
-                return(integer(0))
+              parse_ids <- function(x) {
+                if (is.null(x) || !length(x) || all(is.na(x))) {
+                  return(integer(0))
+                }
+                vals <- unlist(strsplit(
+                  as.character(x[[1]]),
+                  ",",
+                  fixed = TRUE
+                ))
+                vals <- suppressWarnings(as.integer(trimws(vals)))
+                vals[!is.na(vals)]
               }
-              vals <- unlist(strsplit(as.character(x[[1]]), ",", fixed = TRUE))
-              vals <- suppressWarnings(as.integer(trimws(vals)))
-              vals[!is.na(vals)]
-            }
-            first_id <- function(x) {
-              vals <- parse_ids(x)
-              if (length(vals)) vals[[1]] else NA_integer_
-            }
-            default_result_type_id <- function() {
-              out <- DBI::dbGetQuery(
-                con,
-                "SELECT result_type_id
+              first_id <- function(x) {
+                vals <- parse_ids(x)
+                if (length(vals)) vals[[1]] else NA_integer_
+              }
+              default_result_type_id <- function() {
+                out <- DBI::dbGetQuery(
+                  con,
+                  "SELECT result_type_id
                  FROM discrete.result_types
                  ORDER BY
                    CASE
@@ -6149,24 +6256,24 @@ FROM vals",
                    END,
                    result_type
                  LIMIT 1"
-              )
-              if (nrow(out)) out$result_type_id[[1]] else NA_integer_
-            }
-            actual_value_type_id <- function() {
-              out <- DBI::dbGetQuery(
-                con,
-                "SELECT result_value_type_id
+                )
+                if (nrow(out)) out$result_type_id[[1]] else NA_integer_
+              }
+              actual_value_type_id <- function() {
+                out <- DBI::dbGetQuery(
+                  con,
+                  "SELECT result_value_type_id
                  FROM discrete.result_value_types
                  WHERE lower(result_value_type) = 'actual'
                  ORDER BY result_value_type_id
                  LIMIT 1"
-              )
-              if (nrow(out)) out$result_value_type_id[[1]] else NA_integer_
-            }
-            guideline_application <- function(result_id) {
-              DBI::dbGetQuery(
-                con,
-                "SELECT guideline_code, guideline_name, result_value,
+                )
+                if (nrow(out)) out$result_value_type_id[[1]] else NA_integer_
+              }
+              guideline_application <- function(result_id) {
+                DBI::dbGetQuery(
+                  con,
+                  "SELECT guideline_code, guideline_name, result_value,
                         lower_guideline_value, upper_guideline_value,
                         output_status, comparison_status,
                         derivation_inputs, message
@@ -6174,23 +6281,23 @@ FROM vals",
                    $1, CURRENT_DATE, TRUE, TRUE
                  )
                  WHERE guideline_id = $2",
-                params = list(result_id, req$guideline_id)
-              )
-            }
-            guideline_calculation <- function(sample_id) {
-              DBI::dbGetQuery(
-                con,
-                "SELECT rule_id, bound_code, guideline_value,
+                  params = list(result_id, req$guideline_id)
+                )
+              }
+              guideline_calculation <- function(sample_id) {
+                DBI::dbGetQuery(
+                  con,
+                  "SELECT rule_id, bound_code, guideline_value,
                         output_status, derivation_inputs, message
                  FROM criteria.evaluate_guideline($1, $2)
                  ORDER BY rule_id, bound_code",
-                params = list(req$guideline_id, sample_id)
-              )
-            }
-            input_values <- function(sample_id) {
-              DBI::dbGetQuery(
-                con,
-                "SELECT gvr.bound_code, gri.input_code, gri.input_name,
+                  params = list(req$guideline_id, sample_id)
+                )
+              }
+              input_values <- function(sample_id) {
+                DBI::dbGetQuery(
+                  con,
+                  "SELECT gvr.bound_code, gri.input_code, gri.input_name,
                         v.input_value, v.source_result_id,
                         v.status, v.message
                  FROM criteria.guideline_value_rules gvr
@@ -6201,118 +6308,118 @@ FROM vals",
                  ) v
                  WHERE gvr.guideline_id = $2
                  ORDER BY gvr.rule_priority, gri.input_code",
-                params = list(sample_id, req$guideline_id)
-              )
-            }
-            input_summary <- function(values) {
-              if (is.null(values) || !nrow(values)) {
-                return("")
-              }
-              paste(
-                vapply(
-                  seq_len(nrow(values)),
-                  function(i) {
-                    label <- values$input_name[[i]]
-                    if (is.na(label) || !nzchar(label)) {
-                      label <- values$input_code[[i]]
-                    }
-                    if (
-                      !is.na(values$bound_code[[i]]) &&
-                        nzchar(values$bound_code[[i]])
-                    ) {
-                      label <- paste(values$bound_code[[i]], label)
-                    }
-                    if (identical(values$status[[i]], "value")) {
-                      paste0(label, " = ", values$input_value[[i]])
-                    } else {
-                      paste0(label, " = ", values$status[[i]])
-                    }
-                  },
-                  character(1)
-                ),
-                collapse = "; "
-              )
-            }
-            target_result_for_sample <- function(sample_id) {
-              guideline_row <- req$guideline_row
-              params <- list(
-                int_or_na(sample_id),
-                as.integer(guideline_row$parameter_id[[1]]),
-                as.integer(guideline_row$matrix_state_id[[1]]),
-                as.integer(guideline_row$guideline_id[[1]])
-              )
-              conditions <- c(
-                "r.sample_id = $1",
-                "r.parameter_id = $2",
-                "r.matrix_state_id = $3",
-                "discrete.result_matches_chemistry(r.result_id, (SELECT to_jsonb(g) FROM criteria.guidelines g WHERE g.guideline_id = $4))"
-              )
-              reporting_basis_id <- int_or_na(
-                guideline_row$reporting_basis_id[[1]]
-              )
-              if (!is.na(reporting_basis_id)) {
-                params <- c(params, list(reporting_basis_id))
-                conditions <- c(
-                  conditions,
-                  paste0(
-                    "r.reporting_basis_id IS NOT DISTINCT FROM $",
-                    length(params)
-                  )
+                  params = list(sample_id, req$guideline_id)
                 )
               }
-              fraction_ids <- parse_ids(guideline_row$fraction_ids[[1]])
-              if (length(fraction_ids)) {
-                conditions <- c(
-                  conditions,
-                  paste0(
-                    "r.sample_fraction_id IN (",
-                    paste(fraction_ids, collapse = ","),
-                    ")"
-                  )
+              input_summary <- function(values) {
+                if (is.null(values) || !nrow(values)) {
+                  return("")
+                }
+                paste(
+                  vapply(
+                    seq_len(nrow(values)),
+                    function(i) {
+                      label <- values$input_name[[i]]
+                      if (is.na(label) || !nzchar(label)) {
+                        label <- values$input_code[[i]]
+                      }
+                      if (
+                        !is.na(values$bound_code[[i]]) &&
+                          nzchar(values$bound_code[[i]])
+                      ) {
+                        label <- paste(values$bound_code[[i]], label)
+                      }
+                      if (identical(values$status[[i]], "value")) {
+                        paste0(label, " = ", values$input_value[[i]])
+                      } else {
+                        paste0(label, " = ", values$status[[i]])
+                      }
+                    },
+                    character(1)
+                  ),
+                  collapse = "; "
                 )
               }
-              DBI::dbGetQuery(
-                con,
-                paste0(
-                  "SELECT r.result_id,
+              target_result_for_sample <- function(sample_id) {
+                guideline_row <- req$guideline_row
+                params <- list(
+                  int_or_na(sample_id),
+                  as.integer(guideline_row$parameter_id[[1]]),
+                  as.integer(guideline_row$matrix_state_id[[1]]),
+                  as.integer(guideline_row$guideline_id[[1]])
+                )
+                conditions <- c(
+                  "r.sample_id = $1",
+                  "r.parameter_id = $2",
+                  "r.matrix_state_id = $3",
+                  "discrete.result_matches_chemistry(r.result_id, (SELECT to_jsonb(g) FROM criteria.guidelines g WHERE g.guideline_id = $4))"
+                )
+                reporting_basis_id <- int_or_na(
+                  guideline_row$reporting_basis_id[[1]]
+                )
+                if (!is.na(reporting_basis_id)) {
+                  params <- c(params, list(reporting_basis_id))
+                  conditions <- c(
+                    conditions,
+                    paste0(
+                      "r.reporting_basis_id IS NOT DISTINCT FROM $",
+                      length(params)
+                    )
+                  )
+                }
+                fraction_ids <- parse_ids(guideline_row$fraction_ids[[1]])
+                if (length(fraction_ids)) {
+                  conditions <- c(
+                    conditions,
+                    paste0(
+                      "r.sample_fraction_id IN (",
+                      paste(fraction_ids, collapse = ","),
+                      ")"
+                    )
+                  )
+                }
+                DBI::dbGetQuery(
+                  con,
+                  paste0(
+                    "SELECT r.result_id,
                           r.result AS guideline_parameter_result
                    FROM discrete.results r
                    WHERE ",
-                  paste(conditions, collapse = "\n                     AND "),
-                  "
+                    paste(conditions, collapse = "\n                     AND "),
+                    "
                    ORDER BY r.analysis_datetime DESC NULLS LAST, r.result_id DESC
                    LIMIT 1"
-                ),
-                params = params
-              )
-            }
-            insert_temp_result <- function(
-              sample_id,
-              parameter_id,
-              matrix_state_id,
-              sample_fraction_id,
-              reporting_basis_id,
-              value,
-              result_type_id,
-              analysis_datetime,
-              chemistry = list()
-            ) {
-              result_type_id <- if (is.na(int_or_na(result_type_id))) {
-                default_result_type_id()
-              } else {
-                int_or_na(result_type_id)
+                  ),
+                  params = params
+                )
               }
-              defaults <- list(
-                result_speciation_id = NA_integer_,
-                result_target_id = NA_integer_,
-                endpoint_mode = NA_character_,
-                endpoint_ph = NA_real_,
-                analysis_conditions = "{}"
-              )
-              chemistry <- utils::modifyList(defaults, chemistry)
-              query <- DBI::sqlInterpolate(
-                con,
-                "INSERT INTO discrete.results (
+              insert_temp_result <- function(
+                sample_id,
+                parameter_id,
+                matrix_state_id,
+                sample_fraction_id,
+                reporting_basis_id,
+                value,
+                result_type_id,
+                analysis_datetime,
+                chemistry = list()
+              ) {
+                result_type_id <- if (is.na(int_or_na(result_type_id))) {
+                  default_result_type_id()
+                } else {
+                  int_or_na(result_type_id)
+                }
+                defaults <- list(
+                  result_speciation_id = NA_integer_,
+                  result_target_id = NA_integer_,
+                  endpoint_mode = NA_character_,
+                  endpoint_ph = NA_real_,
+                  analysis_conditions = "{}"
+                )
+                chemistry <- utils::modifyList(defaults, chemistry)
+                query <- DBI::sqlInterpolate(
+                  con,
+                  "INSERT INTO discrete.results (
                    sample_id, result_type_id, parameter_id, sample_fraction_id,
                    result, result_condition_id, result_condition_value,
                    result_value_type_id, reporting_basis_id,
@@ -6328,135 +6435,135 @@ FROM vals",
                    ?result_speciation_id, ?result_target_id, ?endpoint_mode, ?endpoint_ph, CAST(?analysis_conditions AS jsonb)
                  )
                  RETURNING result_id",
-                sample_id = sample_id,
-                result_type_id = result_type_id,
-                parameter_id = parameter_id,
-                sample_fraction_id = sample_fraction_id,
-                value = value,
-                result_value_type_id = actual_value_type_id(),
-                reporting_basis_id = reporting_basis_id,
-                analysis_datetime = analysis_datetime,
-                matrix_state_id = matrix_state_id,
-                result_speciation_id = chemistry$result_speciation_id,
-                result_target_id = chemistry$result_target_id,
-                endpoint_mode = chemistry$endpoint_mode,
-                endpoint_ph = chemistry$endpoint_ph,
-                analysis_conditions = AquaCache::normalizeAnalysisConditions(
-                  chemistry$analysis_conditions
+                  sample_id = sample_id,
+                  result_type_id = result_type_id,
+                  parameter_id = parameter_id,
+                  sample_fraction_id = sample_fraction_id,
+                  value = value,
+                  result_value_type_id = actual_value_type_id(),
+                  reporting_basis_id = reporting_basis_id,
+                  analysis_datetime = analysis_datetime,
+                  matrix_state_id = matrix_state_id,
+                  result_speciation_id = chemistry$result_speciation_id,
+                  result_target_id = chemistry$result_target_id,
+                  endpoint_mode = chemistry$endpoint_mode,
+                  endpoint_ph = chemistry$endpoint_ph,
+                  analysis_conditions = AquaCache::normalizeAnalysisConditions(
+                    chemistry$analysis_conditions
+                  )
                 )
-              )
-              DBI::dbGetQuery(con, query)$result_id[[1]]
-            }
+                DBI::dbGetQuery(con, query)$result_id[[1]]
+              }
 
-            make_test_result <- function(
-              sample_id,
-              target,
-              temporary = FALSE,
-              temporary_input_count = 0L
-            ) {
-              calculation <- guideline_calculation(sample_id)
-              if (!nrow(calculation)) {
-                calculation <- data.frame(
-                  rule_id = NA_integer_,
-                  bound_code = NA_character_,
-                  guideline_value = NA_real_,
-                  output_status = "no_rule_result",
-                  derivation_inputs = NA_character_,
-                  message = "The saved guideline returned no rule values.",
-                  stringsAsFactors = FALSE
-                )
-              }
-              has_target <- !is.null(target) && nrow(target) > 0L
-              application <- if (has_target) {
-                guideline_application(target$result_id[[1]])
-              } else {
-                data.frame()
-              }
-              values <- input_values(sample_id)
-              calculation$guideline_code <- req$guideline_row$guideline_code[[
-                1
-              ]]
-              calculation$guideline_name <- req$guideline_row$guideline_name[[
-                1
-              ]]
-              calculation$lower_guideline_value <- ifelse(
-                calculation$bound_code == "lower",
-                calculation$guideline_value,
-                NA_real_
-              )
-              calculation$upper_guideline_value <- ifelse(
-                calculation$bound_code == "upper",
-                calculation$guideline_value,
-                NA_real_
-              )
-              calculation$result_value <- if (has_target) {
-                target$guideline_parameter_result[[1]]
-              } else {
-                NA_real_
-              }
-              calculation$guideline_parameter_result <- calculation$result_value
-              calculation$comparison_status <- if (nrow(application)) {
-                application$comparison_status[[1]]
-              } else {
-                NA_character_
-              }
-              calculation$applicability_status <- if (nrow(application)) {
-                "applicable"
-              } else if (has_target) {
-                "not_applicable"
-              } else {
-                "no_target_result"
-              }
-              calculation$applicability_message <- if (nrow(application)) {
-                application$message[[1]] %||% ""
-              } else if (has_target) {
-                paste(
-                  "No applicable guideline result was returned for this sample;",
-                  "the saved rule values above were calculated separately."
-                )
-              } else {
-                "No matching result for the guideline parameter was found on the selected sample."
-              }
-              calculation$selected_sample_id <- sample_id
-              calculation$selected_result_id <- if (has_target) {
-                target$result_id[[1]]
-              } else {
-                NA_integer_
-              }
-              calculation$input_values <- input_summary(values)
-              if (isTRUE(temporary)) {
-                calculation$temporary_sample_id <- sample_id
-                calculation$temporary_result_id <- target$result_id[[1]]
-                calculation$temporary_input_results <- temporary_input_count
-              }
-              calculation
-            }
-
-            if (identical(req$mode, "existing")) {
-              target <- target_result_for_sample(req$sample_id)
-              return(list(
-                ok = TRUE,
-                result = make_test_result(req$sample_id, target)
-              ))
-            }
-
-            guideline_row <- req$guideline_row
-            sample_datetime <- Sys.time()
-            DBI::dbBegin(con)
-            active <- TRUE
-            on.exit(
-              {
-                if (isTRUE(active)) {
-                  try(DBI::dbRollback(con), silent = TRUE)
+              make_test_result <- function(
+                sample_id,
+                target,
+                temporary = FALSE,
+                temporary_input_count = 0L
+              ) {
+                calculation <- guideline_calculation(sample_id)
+                if (!nrow(calculation)) {
+                  calculation <- data.frame(
+                    rule_id = NA_integer_,
+                    bound_code = NA_character_,
+                    guideline_value = NA_real_,
+                    output_status = "no_rule_result",
+                    derivation_inputs = NA_character_,
+                    message = "The saved guideline returned no rule values.",
+                    stringsAsFactors = FALSE
+                  )
                 }
-              },
-              add = TRUE
-            )
-            # Reuse sample metadata when the configured medium has no
-            # samples yet, while keeping the temporary sample on that medium.
-            template <- DBI::dbGetQuery(
-              con,
-              "SELECT COALESCE($1::integer, s.media_id) AS media_id,
+                has_target <- !is.null(target) && nrow(target) > 0L
+                application <- if (has_target) {
+                  guideline_application(target$result_id[[1]])
+                } else {
+                  data.frame()
+                }
+                values <- input_values(sample_id)
+                calculation$guideline_code <- req$guideline_row$guideline_code[[
+                  1
+                ]]
+                calculation$guideline_name <- req$guideline_row$guideline_name[[
+                  1
+                ]]
+                calculation$lower_guideline_value <- ifelse(
+                  calculation$bound_code == "lower",
+                  calculation$guideline_value,
+                  NA_real_
+                )
+                calculation$upper_guideline_value <- ifelse(
+                  calculation$bound_code == "upper",
+                  calculation$guideline_value,
+                  NA_real_
+                )
+                calculation$result_value <- if (has_target) {
+                  target$guideline_parameter_result[[1]]
+                } else {
+                  NA_real_
+                }
+                calculation$guideline_parameter_result <- calculation$result_value
+                calculation$comparison_status <- if (nrow(application)) {
+                  application$comparison_status[[1]]
+                } else {
+                  NA_character_
+                }
+                calculation$applicability_status <- if (nrow(application)) {
+                  "applicable"
+                } else if (has_target) {
+                  "not_applicable"
+                } else {
+                  "no_target_result"
+                }
+                calculation$applicability_message <- if (nrow(application)) {
+                  application$message[[1]] %||% ""
+                } else if (has_target) {
+                  paste(
+                    "No applicable guideline result was returned for this sample;",
+                    "the saved rule values above were calculated separately."
+                  )
+                } else {
+                  "No matching result for the guideline parameter was found on the selected sample."
+                }
+                calculation$selected_sample_id <- sample_id
+                calculation$selected_result_id <- if (has_target) {
+                  target$result_id[[1]]
+                } else {
+                  NA_integer_
+                }
+                calculation$input_values <- input_summary(values)
+                if (isTRUE(temporary)) {
+                  calculation$temporary_sample_id <- sample_id
+                  calculation$temporary_result_id <- target$result_id[[1]]
+                  calculation$temporary_input_results <- temporary_input_count
+                }
+                calculation
+              }
+
+              if (identical(req$mode, "existing")) {
+                target <- target_result_for_sample(req$sample_id)
+                return(list(
+                  ok = TRUE,
+                  result = make_test_result(req$sample_id, target)
+                ))
+              }
+
+              guideline_row <- req$guideline_row
+              sample_datetime <- Sys.time()
+              DBI::dbBegin(con)
+              active <- TRUE
+              on.exit(
+                {
+                  if (isTRUE(active)) {
+                    try(DBI::dbRollback(con), silent = TRUE)
+                  }
+                },
+                add = TRUE
+              )
+              # Reuse sample metadata when the configured medium has no
+              # samples yet, while keeping the temporary sample on that medium.
+              template <- DBI::dbGetQuery(
+                con,
+                "SELECT COALESCE($1::integer, s.media_id) AS media_id,
                       COALESCE($2::integer, s.location_id) AS location_id,
                       CASE
                         WHEN $2::integer IS NULL
@@ -6481,26 +6588,26 @@ FROM vals",
                  END,
                  s.sample_id
                LIMIT 1",
-              params = list(
-                first_id(guideline_row$media_ids[[1]]),
-                first_id(guideline_row$location_ids[[1]])
+                params = list(
+                  first_id(guideline_row$media_ids[[1]]),
+                  first_id(guideline_row$location_ids[[1]])
+                )
               )
-            )
-            if (!nrow(template)) {
-              stop(
-                "No existing sample metadata is available to create a temporary test sample.",
-                call. = FALSE
+              if (!nrow(template)) {
+                stop(
+                  "No existing sample metadata is available to create a temporary test sample.",
+                  call. = FALSE
+                )
+              }
+              source_id <- paste0(
+                "guideline_test_",
+                format(Sys.time(), "%Y%m%d%H%M%S"),
+                "_",
+                sample.int(999999L, 1L)
               )
-            }
-            source_id <- paste0(
-              "guideline_test_",
-              format(Sys.time(), "%Y%m%d%H%M%S"),
-              "_",
-              sample.int(999999L, 1L)
-            )
-            sample_id <- DBI::dbGetQuery(
-              con,
-              "INSERT INTO discrete.samples (
+              sample_id <- DBI::dbGetQuery(
+                con,
+                "INSERT INTO discrete.samples (
                  location_id, sub_location_id, media_id, depth_height_m, datetime,
                  target_datetime, collection_method_id, sample_type_id,
                  sample_volume_ml, grade_type_id, approval_type_id,
@@ -6517,104 +6624,109 @@ FROM vals",
                  $12
                )
                RETURNING sample_id",
-              params = list(
-                template$location_id[[1]],
-                template$sub_location_id[[1]],
-                template$media_id[[1]],
-                sample_datetime,
-                template$collection_method_id[[1]],
-                template$sample_type_id[[1]],
-                template$grade_type_id[[1]],
-                template$approval_type_id[[1]],
-                template$owner[[1]],
-                template$contributor[[1]],
-                template$sampling_org_id[[1]],
-                source_id
-              )
-            )$sample_id[[1]]
-            target_result_id <- insert_temp_result(
-              sample_id = sample_id,
-              parameter_id = as.integer(guideline_row$parameter_id[[1]]),
-              matrix_state_id = as.integer(guideline_row$matrix_state_id[[1]]),
-              sample_fraction_id = first_id(guideline_row$fraction_ids[[1]]),
-              reporting_basis_id = int_or_na(
-                guideline_row$reporting_basis_id[[1]]
-              ),
-              value = req$target_value,
-              result_type_id = NA_integer_,
-              analysis_datetime = sample_datetime,
-              chemistry = as.list(guideline_row[
-                1,
-                c(
-                  "result_speciation_id",
-                  "result_target_id",
-                  "endpoint_mode",
-                  "endpoint_ph",
-                  "analysis_conditions"
-                ),
-                drop = FALSE
-              ])
-            )
-            inserted_input_count <- 0L
-            input_results <- req$input_results
-            if (!is.null(input_results) && nrow(input_results)) {
-              input_results <- input_results[
-                !is.na(input_results$value),
-                ,
-                drop = FALSE
-              ]
-              for (i in seq_len(nrow(input_results))) {
-                insert_temp_result(
-                  sample_id = sample_id,
-                  parameter_id = input_results$parameter_id[[i]],
-                  matrix_state_id = input_results$matrix_state_id[[i]],
-                  sample_fraction_id = input_results$sample_fraction_id[[i]],
-                  reporting_basis_id = input_results$reporting_basis_id[[
-                    i
-                  ]],
-                  value = input_results$value[[i]],
-                  result_type_id = input_results$result_type_id[[i]],
-                  analysis_datetime = sample_datetime,
-                  chemistry = as.list(input_results[
-                    i,
-                    c(
-                      "result_speciation_id",
-                      "result_target_id",
-                      "endpoint_mode",
-                      "endpoint_ph",
-                      "analysis_conditions"
-                    ),
-                    drop = FALSE
-                  ])
+                params = list(
+                  template$location_id[[1]],
+                  template$sub_location_id[[1]],
+                  template$media_id[[1]],
+                  sample_datetime,
+                  template$collection_method_id[[1]],
+                  template$sample_type_id[[1]],
+                  template$grade_type_id[[1]],
+                  template$approval_type_id[[1]],
+                  template$owner[[1]],
+                  template$contributor[[1]],
+                  template$sampling_org_id[[1]],
+                  source_id
                 )
-                inserted_input_count <- inserted_input_count + 1L
-              }
-            }
-            target <- data.frame(
-              result_id = target_result_id,
-              guideline_parameter_result = req$target_value
-            )
-            result <- make_test_result(
-              sample_id,
-              target,
-              temporary = TRUE,
-              temporary_input_count = inserted_input_count
-            )
-            DBI::dbRollback(con)
-            active <- FALSE
-            list(ok = TRUE, result = result)
-          },
-          error = function(e) {
-            list(
-              ok = FALSE,
-              result = data.frame(
-                error = conditionMessage(e),
-                stringsAsFactors = FALSE
+              )$sample_id[[1]]
+              target_result_id <- insert_temp_result(
+                sample_id = sample_id,
+                parameter_id = as.integer(guideline_row$parameter_id[[1]]),
+                matrix_state_id = as.integer(guideline_row$matrix_state_id[[
+                  1
+                ]]),
+                sample_fraction_id = first_id(guideline_row$fraction_ids[[1]]),
+                reporting_basis_id = int_or_na(
+                  guideline_row$reporting_basis_id[[1]]
+                ),
+                value = req$target_value,
+                result_type_id = NA_integer_,
+                analysis_datetime = sample_datetime,
+                chemistry = as.list(guideline_row[
+                  1,
+                  c(
+                    "result_speciation_id",
+                    "result_target_id",
+                    "endpoint_mode",
+                    "endpoint_ph",
+                    "analysis_conditions"
+                  ),
+                  drop = FALSE
+                ])
               )
-            )
-          }
-        )
-      }, req = req, .compute = "YGwater_aqualink")
+              inserted_input_count <- 0L
+              input_results <- req$input_results
+              if (!is.null(input_results) && nrow(input_results)) {
+                input_results <- input_results[
+                  !is.na(input_results$value),
+                  ,
+                  drop = FALSE
+                ]
+                for (i in seq_len(nrow(input_results))) {
+                  insert_temp_result(
+                    sample_id = sample_id,
+                    parameter_id = input_results$parameter_id[[i]],
+                    matrix_state_id = input_results$matrix_state_id[[i]],
+                    sample_fraction_id = input_results$sample_fraction_id[[i]],
+                    reporting_basis_id = input_results$reporting_basis_id[[
+                      i
+                    ]],
+                    value = input_results$value[[i]],
+                    result_type_id = input_results$result_type_id[[i]],
+                    analysis_datetime = sample_datetime,
+                    chemistry = as.list(input_results[
+                      i,
+                      c(
+                        "result_speciation_id",
+                        "result_target_id",
+                        "endpoint_mode",
+                        "endpoint_ph",
+                        "analysis_conditions"
+                      ),
+                      drop = FALSE
+                    ])
+                  )
+                  inserted_input_count <- inserted_input_count + 1L
+                }
+              }
+              target <- data.frame(
+                result_id = target_result_id,
+                guideline_parameter_result = req$target_value
+              )
+              result <- make_test_result(
+                sample_id,
+                target,
+                temporary = TRUE,
+                temporary_input_count = inserted_input_count
+              )
+              DBI::dbRollback(con)
+              active <- FALSE
+              list(ok = TRUE, result = result)
+            },
+            error = function(e) {
+              list(
+                ok = FALSE,
+                result = data.frame(
+                  error = conditionMessage(e),
+                  stringsAsFactors = FALSE
+                )
+              )
+            }
+          )
+        },
+        req = req,
+        .compute = "YGwater_aqualink"
+      )
     }) |>
       bslib::bind_task_button("run_guideline_test")
     observeEvent(input$test_guideline, {

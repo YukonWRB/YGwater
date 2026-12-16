@@ -228,6 +228,151 @@ test_that("formula cells, duplicate headers and unmarked report totals are rejec
   )
 })
 
+test_that("benthic evidence files keep the workbook first and reject duplicates", {
+  file <- benthic_file("Template.xlsx")
+  manifest <- benthic_module$addBenthicData_documents
+  expect_identical(manifest(file)$name, file$name)
+  report <- tempfile(fileext = ".pdf")
+  on.exit(unlink(report))
+  writeLines("Test report", report)
+  support <- data.frame(name = c("Lab.xlsx", "QC.pdf"),
+    datapath = c(benthic_file("Example.xlsx")$datapath, report))
+  docs <- manifest(file, support)
+  expect_identical(docs$name, c(file$name, support$name))
+  expect_identical(docs$md5, unname(tools::md5sum(docs$datapath)))
+  expect_error(manifest(file, transform(support, name = c("Lab.xlsx", "LAB.xlsx"))), "distinct")
+  expect_error(manifest(file, transform(support, datapath = file$datapath)), "once")
+  expect_error(manifest(file, transform(support, name = c("Lab.exe", "QC.pdf"))), "PDF")
+  expect_error(manifest(file, transform(support, datapath = tempfile())), "missing")
+})
+
+test_that("Find samples passes the collection date and supports searches without a date", {
+  skip_if_not_installed("shiny")
+  server <- benthic_module$addBenthicData
+  scope <- new.env(parent = asNamespace("shiny"))
+  sys.source(file.path(benthic_app, "modules/admin/discreteData/addDiscData.R"), scope)
+  environment(server) <- scope
+  mock <- shiny::MockShinySession$new()
+  mock$userData$AquaCache_version <- shiny::reactiveVal(1)
+  searches <- list()
+  local_mocked_bindings(dbGetQuery = function(conn, statement, params = NULL, ...) {
+    if (grepl("FROM discrete.samples s", statement, fixed = TRUE)) {
+      searches[[length(searches) + 1L]] <<- params
+      return(data.frame(sample_id = 42L, row_version = "1", label = "Sample 42"))
+    }
+    data.frame(ready = FALSE)
+  }, .package = "DBI")
+  shiny::testServer(server, session = mock, {
+    session$setInputs(search_date = as.Date("2026-09-11"), find_samples = 1L)
+    expect_identical(sample_matches()$sample_id, 42L)
+    session$setInputs(search_date = NULL, search_sample_id = 42, find_samples = 2L)
+    session$setInputs(search_sample_id = NA_real_, search_location = "7",
+      search_date = as.Date(NA), find_samples = 3L)
+  })
+  expect_identical(searches, list(
+    list(NA_integer_, NA_integer_, as.Date("2026-09-11")),
+    list(42L, NA_integer_, as.Date(NA)),
+    list(NA_integer_, 7L, as.Date(NA))
+  ))
+})
+
+test_that("benthic attachments clear with the picker or workbook and review uses original IDs", {
+  skip_if_not_installed("shiny")
+  local_mocked_bindings(dbGetQuery = function(...) data.frame(ready = TRUE), .package = "DBI")
+  server <- benthic_module$addBenthicData
+  scope <- new.env(parent = asNamespace("shiny"))
+  for (name in ls(benthic_module)) scope[[name]] <- benthic_module[[name]]
+  scope$input_timezone_choices <- function() "UTC+00:00"
+  scope$addBenthicData_review_taxa <- function(con, rows) {
+    list(taxa = rows[1:2, ], choices = c("reported", NA_character_))
+  }
+  environment(server) <- scope
+  mock <- shiny::MockShinySession$new()
+  mock$userData$AquaCache_version <- shiny::reactiveVal(1)
+  example <- benthic_file("Example.xlsx")
+  attachments <- data.frame(name = c("source.xlsx", "methods.pdf"), datapath = c("first", "second"))
+  shiny::testServer(server, session = mock, {
+    session$setInputs(file = example)
+    expect_match(output$document_picker$html, "multiple")
+    expect_match(output$taxon_editor$html, 'value="2"[^>]*>Review .*Chironomidae')
+    session$setInputs(supporting_1 = attachments)
+    expect_match(output$save_summary$html, "source.xlsx")
+    expect_match(output$save_summary$html, "methods.pdf")
+    session$setInputs(clear_documents = 1L)
+    expect_null(supporting_files())
+    session$setInputs(supporting_2 = attachments)
+    expect_equal(nrow(supporting_files()), 2L)
+    session$setInputs(file = example)
+    expect_null(supporting_files())
+  })
+})
+
+test_that("reviewers can link an informal group to its genus without changing the lab record", {
+  skip_if_not_installed("shiny")
+  local_mocked_bindings(dbGetQuery = function(conn, statement, ...) {
+    if (grepl("AS ready", statement)) data.frame(ready = TRUE) else data.frame()
+  }, .package = "DBI")
+  local_mocked_bindings(previewACBenthicTaxa = function(con, taxa) {
+    name <- if (is.null(taxa$taxon_name)) "Baetis" else taxa$taxon_name
+    ref <- data.frame(
+      taxon_name = c("Baetis", "Baetis rhodani", "Other"),
+      taxon_rank = c("genus", "species", "genus"),
+      itis_tsn = c(100800L, 42L, 43L),
+      taxon_id = c(7L, 8L, 9L)
+    )
+    hit <- ref[match(name, ref$taxon_name), ]
+    data.frame(input_row = seq_along(name), submitted_itis_tsn = NA_integer_,
+      itis_tsn = hit$itis_tsn, taxon_name = hit$taxon_name, taxon_rank = hit$taxon_rank,
+      parent_name = "Baetidae", status = ifelse(is.na(hit$itis_tsn), "unmatched_name", "matched"),
+      taxon_id = hit$taxon_id)
+  }, .package = "AquaCache")
+  path <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(path))
+  counts <- data.frame(Sample = c("A", "B"), Taxon = c("Baetis rhodani group", "Baetis"),
+    LabTaxonCode = c("100800B", NA), Count = c(3L, 6L))
+  openxlsx::write.xlsx(list(Counts = counts), path)
+  server <- benthic_module$addBenthicData
+  scope <- new.env(parent = asNamespace("shiny"))
+  for (name in ls(benthic_module)) scope[[name]] <- benthic_module[[name]]
+  sys.source(file.path(benthic_app, "modules/admin/discreteData/addDiscData.R"), scope)
+  scope$input_timezone_choices <- function() "UTC+00:00"
+  environment(server) <- scope
+  mock <- shiny::MockShinySession$new()
+  mock$userData$AquaCache_version <- shiny::reactiveVal(1)
+  shiny::testServer(server, session = mock, {
+    session$setInputs(file = list(name = basename(path), datapath = path))
+    session$setInputs(taxon_key = "1")
+    expect_identical(review()$choices, c(NA_character_, "local:7"))
+    expect_match(output$taxon_options$html, "Broader genus.*Baetis.*TSN 100800")
+    session$setInputs(keep_taxon = 1L)
+    expect_identical(review()$choices[1], "reported")
+    session$setInputs(taxon_query = "Baetis rhodani", search_taxon = 1L)
+    expect_false(lookup()$hits$eligible)
+    session$setInputs(taxon_choice = "local:8", set_taxon = 1L)
+    expect_identical(review()$choices[1], "reported")
+    session$setInputs(taxon_query = "Other", search_taxon = 2L)
+    expect_false(lookup()$hits$eligible)
+    session$setInputs(taxon_query = "100800", search_taxon = 3L)
+    expect_true(lookup()$hits$eligible)
+    session$setInputs(taxon_choice = "local:7", set_taxon = 2L)
+    expect_identical(review()$choices, rep("local:7", 2L))
+    preview <- observation_rows()
+    expect_match(preview$Identification[1], "Broader genus.*Baetis")
+    expect_identical(preview$Identification[2], "Baetis")
+    expect_identical(preview[["Linked TSN"]], rep(100800L, 2L))
+    expect_identical(preview$Reported, counts$Taxon)
+    expect_identical(preview[["Lab code"]], counts$LabTaxonCode)
+    expect_identical(preview$Count, counts$Count)
+    expect_error(benthic_module$addBenthicData_lookup(NULL, "100800B", review()$taxa[1, ], 1L), "numeric TSN")
+    session$setInputs(taxon_key = "2", taxon_query = "Other", search_taxon = 4L)
+    expect_identical(taxon_options()$candidates$choice, c("local:7", "local:9"))
+    session$setInputs(taxon_query = "changed")
+    expect_identical(taxon_options()$candidates$choice, "local:7")
+    session$setInputs(taxon_key = "1")
+    expect_null(lookup())
+  })
+})
+
 test_that("module and standalone guide point to the packaged templates", {
   ui <- benthic_module$addBenthicDataUI
   environment(ui) <- asNamespace("shiny")

@@ -1110,6 +1110,7 @@ editSamples <- function(id, language) {
         "
         SELECT
           r.result_id,
+        to_jsonb(r)->>'derived_from' AS source_ids,
           r.sample_id,
           r.result_type_id,
           rt.result_type AS result_type_name,
@@ -1318,6 +1319,10 @@ editSamples <- function(id, language) {
       }
 
       row <- if (identical(mode, "edit")) selected_result_row() else NULL
+      if (identical(row$result_type_name, "aquacache")) {
+        showNotification("AquaCache calculates this result. Edit the contributing measurements instead.", type = "warning")
+        return()
+      }
       if (identical(mode, "edit") && is.null(row)) {
         showNotification("Select one result to edit.", type = "error")
         return()
@@ -2094,9 +2099,10 @@ editSamples <- function(id, language) {
         ORDER BY p.param_name ASC;
         "
       )
+      moduleData$parameters <- entry_parameters(con, moduleData$parameters)
       moduleData$result_types <- DBI::dbGetQuery(
         con,
-        "SELECT result_type_id, result_type FROM discrete.result_types ORDER BY result_type ASC"
+        "SELECT result_type_id, result_type FROM discrete.result_types WHERE result_type <> 'aquacache' ORDER BY result_type ASC"
       )
       moduleData$sample_fractions <- DBI::dbGetQuery(
         con,
@@ -3071,6 +3077,7 @@ editSamples <- function(id, language) {
         )
         results <- data.frame(
           `Result ID` = results$result_id,
+          `Calculated from result IDs` = results$source_ids,
           Parameter = results$parameter,
           Units = results$units,
           Result = results$result,
@@ -3377,6 +3384,7 @@ editSamples <- function(id, language) {
 
       if (identical(result_edit_mode(), "edit")) {
         selected <- selected_result_row()
+        req(!identical(selected$result_type_name, "aquacache"))
         if (
           !is.null(selected) &&
             !is.na(selected$aggregation_type) &&

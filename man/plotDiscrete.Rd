@@ -51,7 +51,8 @@ plotDiscrete(
   result_targets = NULL,
   endpoint_modes = NULL,
   endpoint_ph = NULL,
-  analysis_conditions = NULL
+  analysis_conditions = NULL,
+  result_origin = "both"
 )
 }
 \arguments{
@@ -150,6 +151,8 @@ handled. One of \code{"show"}, \code{"hide"}, or \code{"average"}. Averaging use
 \item{endpoint_ph}{Optional finite endpoint pH values to include.}
 
 \item{analysis_conditions}{Optional JSON object or named list of exact analysis conditions.}
+
+\item{result_origin}{Choose "both", "prefer_aquacache", "prefer_reported", "aquacache" or "reported" within each visible sample and chemical scope.}
 }
 \value{
 An interactive HTML plot. When \code{data = TRUE}, a list containing the

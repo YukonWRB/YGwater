@@ -204,6 +204,7 @@ disc_data_run <- function(request) {
           rs.reporting_basis, spec.result_speciation, target.result_target,
           r.endpoint_mode, r.endpoint_ph, r.analysis_conditions,
           rt.result_type,
+          CASE WHEN rt.result_type='aquacache' THEN to_jsonb(r)->>'derived_from' END AS derived_from,
           sf.sample_fraction,
           rc.result_condition,
           r.result_condition_value,

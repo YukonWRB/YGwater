@@ -42,10 +42,15 @@ addBenthicData <- function(id) {
     ns <- session$ns
     data <- reactiveVal(NULL)
     review <- reactiveVal(NULL)
+    lookup <- reactiveVal(NULL)
     assignments <- reactiveVal(list())
     measurements <- reactiveVal(list())
     sample_matches <- reactiveVal(NULL)
     receipt <- reactiveVal(NULL)
+    # A fresh input ID prevents the browser's previous file selection from
+    # being submitted with a replacement workbook or after Clear.
+    document_batch <- reactiveVal(0L)
+    supporting_files <- reactive(input[[paste0("supporting_", document_batch())]])
 
     choices <- function(rows, id, label, prompt = "Choose a value") {
       c(stats::setNames("", prompt), stats::setNames(as.character(rows[[id]]), rows[[label]]))
@@ -54,6 +59,7 @@ addBenthicData <- function(id) {
     choice_id <- function(value) addDiscData_int(value)[1L]
     has_value <- function(value) length(value) == 1L && !is.na(value) && nzchar(value)
     observeEvent(session$userData$AquaCache_version(), {
+      lookup(NULL)
       data(NULL)
       review(NULL)
       assignments(list())
@@ -123,6 +129,8 @@ addBenthicData <- function(id) {
 
     load_preview <- function(file) {
       req(enabled())
+      lookup(NULL)
+      document_batch(document_batch() + 1L)
       if (!is.null(data())) updateSelectInput(session, "workbook_timezone", selected = "UTC+00:00")
       receipt(NULL)
       assignments(list())
@@ -164,6 +172,7 @@ addBenthicData <- function(id) {
         ),
         bslib::nav_panel(
           "Save analyses", value = "save",
+          uiOutput(ns("document_picker")),
           uiOutput(ns("save_summary")),
           selectInput(ns("release_status"), "Analysis status", c("Draft" = "draft", "Released" = "released")),
           uiOutput(ns("save_action"))
@@ -363,7 +372,7 @@ addBenthicData <- function(id) {
       tryCatch({
         id <- choice_id(input$search_sample_id)
         location <- choice_id(input$search_location)
-        date <- addBenthicData_collection_date(input$search_date)
+        date <- addDiscData_as_date(input$search_date)
         if (length(date) != 1L) date <- as.Date(NA)
         if (is.na(id) && is.na(location) && is.na(date)) {
           stop("Enter a sample ID, a date, or a location to find samples.", call. = FALSE)
@@ -448,43 +457,143 @@ addBenthicData <- function(id) {
     output$taxon_editor <- renderUI({
       mapped <- req(review())
       if (!nrow(mapped$taxa)) return(p("This import has no observed taxa."))
+      # Keep the original row IDs when moving outstanding choices to the top.
+      pending <- is.na(mapped$choices)
+      index <- order(!pending, mapped$taxa$taxon_name)
+      labels <- paste0(ifelse(pending, "Review · ", ""), mapped$taxa$taxon_name,
+        ifelse(is.na(mapped$taxa$taxon_rank), "", paste0(" · ", mapped$taxa$taxon_rank)))
       tagList(
-        p(paste(sum(is.na(mapped$choices)), "identifications still need review.")),
+        p(paste(sum(pending), "identifications still need review.")),
+        helpText("Review means you need to choose a link or keep the name as reported. An ITIS Taxonomic Serial Number (TSN) is optional. Check the name, rank and parent before linking."),
         selectizeInput(ns("taxon_key"), "Reported identification",
-          stats::setNames(seq_len(nrow(mapped$taxa)), paste0(mapped$taxa$taxon_name,
-            ifelse(is.na(mapped$taxa$taxon_rank), "", paste0(" · ", mapped$taxa$taxon_rank)))),
-          selected = isolate(input$taxon_key)),
+          stats::setNames(index, labels[index]),
+          selected = isolate(input$taxon_key), width = "100%"),
         uiOutput(ns("taxon_matches")),
-        actionButton(ns("set_taxon"), "Set identification"),
+        tags$hr(),
         actionButton(ns("keep_unmatched"), "Keep remaining identifications as reported")
       )
     })
+    observeEvent(input$taxon_key, lookup(NULL), priority = 100)
+    selected_taxon <- reactive({
+      key <- choice_id(input$taxon_key)
+      req(!is.na(key), key > 0L, key <= nrow(req(review())$taxa))
+      key
+    })
     output$taxon_matches <- renderUI({
       mapped <- req(review())
-      key <- choice_id(input$taxon_key)
-      req(!is.na(key), key <= nrow(mapped$taxa))
-      candidates <- mapped$candidates[mapped$candidates$input_row == key, ]
-      display <- paste(
+      key <- selected_taxon()
+      taxon <- mapped$taxa[key, ]
+      rows <- req(data())$rows
+      affected <- rows[addBenthicData_taxon_key(rows) == addBenthicData_taxon_key(taxon), ]
+      codes <- unique(stats::na.omit(affected$lab_taxon_code))
+      informal <- grepl("\\b(group|complex)\\b|/", taxon$taxon_name, ignore.case = TRUE)
+      selected <- mapped$choices[key]
+      tagList(
+        tags$p(tags$strong(taxon$taxon_name),
+          if (length(codes)) paste(" · Lab code", paste(codes, collapse = ", ")),
+          if (!is.na(taxon$itis_tsn)) paste(" · Submitted TSN", taxon$itis_tsn),
+          paste(" · Applies to", nrow(affected), "rows across", length(unique(affected$sample_key)), "samples")),
+        if (informal) tags$div(class = "alert alert-info",
+          "Do not choose one species for a group, complex or alternative names. If all members belong to the suggested genus, choose Broader genus and click Set identification. Counts will roll up to that genus and its ancestors. The original lab name and code stay on the record."),
+        if (identical(mapped$status[key], "name_or_rank_conflict")) tags$p(class = "text-danger",
+          "The submitted TSN conflicts with the reported name or rank. Check the lab report before linking."),
+        if (identical(selected, "reported")) tags$strong("Kept as reported. You can still choose a link below.")
+        else actionButton(ns("keep_taxon"), "Keep this name as reported"),
+        helpText("If uncertain, keep the name as reported. This preserves counts without including them in taxonomic rollups. Never infer a TSN from a lab code."),
+        textInput(ns("taxon_query"), "Search AquaCache’s ITIS reference by exact scientific name or TSN",
+          value = taxon$taxon_name, width = "100%"),
+        actionButton(ns("search_taxon"), "Search ITIS reference"),
+        uiOutput(ns("taxon_options"))
+      )
+    })
+    observeEvent(input$search_taxon, {
+      lookup(NULL)
+      key <- selected_taxon()
+      term <- req(input$taxon_query)
+      tryCatch({
+        hits <- addBenthicData_lookup(session$userData$AquaCache, term, review()$taxa[key, ], key)
+        lookup(list(key = key, term = term, hits = hits))
+      }, error = notify_error)
+    })
+    taxon_options <- reactive({
+      mapped <- req(review())
+      key <- selected_taxon()
+      candidates <- mapped$candidates[mapped$candidates$input_row == key, , drop = FALSE]
+      result <- lookup()
+      if (!identical(result$key, key) || !identical(result$term, input$taxon_query)) result <- NULL
+      if (NROW(result$hits)) {
+        hits <- result$hits
+        extra <- hits$eligible & !hits$choice %in% candidates$choice
+        candidates <- rbind(candidates, hits[extra, names(candidates), drop = FALSE])
+      }
+      list(candidates = candidates, result = result)
+    })
+    output$taxon_options <- renderUI({
+      mapped <- req(review())
+      key <- selected_taxon()
+      options <- taxon_options()
+      candidates <- options$candidates
+      hits <- options$result$hits
+      if (is.null(options$result) && any(candidates$status == "broader_genus")) {
+        hits <- candidates[candidates$status == "broader_genus", , drop = FALSE]
+        hits$eligible <- TRUE
+      }
+      status <- if (NROW(hits)) {
+        tags$ul(lapply(seq_len(nrow(hits)), function(i) {
+          tags$li(tags$a(paste(hits$taxon_name[i], "· TSN", hits$itis_tsn[i]),
+            href = paste0("https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=", hits$itis_tsn[i]),
+            target = "_blank", rel = "noopener"),
+            paste("·", hits$taxon_rank[i], "· parent", hits$parent_name[i]),
+            if (hits$status[i] == "broader_genus") " · Broader genus"
+            else if (!hits$eligible[i]) " · Reference only. The rank or grouping differs.")
+        }))
+      } else if (!is.null(options$result)) {
+        p("No accepted invertebrate match. Check spelling or try a scientific name or numeric TSN.")
+      }
+      verify <- identical(mapped$status[key], "requires_live_verification")
+      if (!nrow(candidates) && !verify) return(tagList(status,
+        p("No matching candidate. If the identification is uncertain, choose Keep this name as reported.")))
+      display <- if (nrow(candidates)) paste(
         candidates$taxon_name, candidates$taxon_rank,
         ifelse(is.na(candidates$parent_name), "", candidates$parent_name),
         ifelse(is.na(candidates$itis_tsn), paste("local", candidates$taxon_id), paste("TSN", candidates$itis_tsn)),
         sep = " · "
-      )
+      ) else character()
+      broader <- candidates$status == "broader_genus"
+      display[broader] <- paste("Broader genus", display[broader], sep = " · ")
       supplied <- mapped$taxa$itis_tsn[key]
-      options <- c("Choose a candidate" = "", stats::setNames(candidates$choice, display),
-        "Keep laboratory name without a taxon link" = "reported")
-      submitted <- paste0("verify:", supplied)
-      if (!is.na(supplied) && !nrow(candidates)) {
-        options <- c(options, stats::setNames(submitted, paste("Verify submitted TSN on save", supplied)))
+      choices <- c("Choose a candidate" = "", stats::setNames(candidates$choice, display))
+      if (verify) {
+        choices <- c(choices, stats::setNames(paste0("verify:", supplied), paste("Verify submitted TSN on save", supplied)))
       }
-      selectInput(ns("taxon_choice"), "Identification to store", options, selected = mapped$choices[key])
+      current <- mapped$choices[key]
+      tagList(status,
+        selectInput(ns("taxon_choice"), "Verified identification to link", choices,
+          selected = if (current %in% choices) current else "", width = "100%", selectize = FALSE),
+        actionButton(ns("set_taxon"), "Set identification"))
+    })
+    observeEvent(input$keep_taxon, {
+      mapped <- req(review())
+      mapped$choices[selected_taxon()] <- "reported"
+      lookup(NULL)
+      review(mapped)
     })
     observeEvent(input$set_taxon, {
-      req(has_value(input$taxon_choice))
       mapped <- req(review())
-      key <- choice_id(input$taxon_key)
-      req(!is.na(key), key <= nrow(mapped$taxa))
-      mapped$choices[key] <- input$taxon_choice
+      key <- selected_taxon()
+      choice <- input$taxon_choice
+      candidates <- taxon_options()$candidates
+      verify <- identical(mapped$status[key], "requires_live_verification") &&
+        identical(choice, paste0("verify:", mapped$taxa$itis_tsn[key]))
+      if (!has_value(choice) || (!verify && !choice %in% candidates$choice)) {
+        showNotification("Select a verified candidate first.", type = "warning")
+        return()
+      }
+      if (!verify && !any(mapped$candidates$input_row == key & mapped$candidates$choice == choice)) {
+        mapped$candidates <- rbind(mapped$candidates, candidates[candidates$choice == choice, ])
+      }
+      mapped$choices[key] <- choice
+      lookup(NULL)
       review(mapped)
     })
     observeEvent(input$keep_unmatched, {
@@ -492,21 +601,31 @@ addBenthicData <- function(id) {
       mapped$choices[is.na(mapped$choices)] <- "reported"
       review(mapped)
     })
-    output$observation_preview <- DT::renderDT({
+    observation_rows <- reactive({
       current <- req(data())
       mapped <- req(review())
       rows <- current$rows
-      selected <- mapped$choices[match(addBenthicData_taxon_key(rows), addBenthicData_taxon_key(mapped$taxa))]
-      labels <- mapped$candidates$taxon_name[match(selected, mapped$candidates$choice)]
+      key <- match(addBenthicData_taxon_key(rows), addBenthicData_taxon_key(mapped$taxa))
+      selected <- mapped$choices[key]
+      candidates <- mapped$candidates
+      index <- match(paste(key, selected), paste(candidates$input_row, candidates$choice))
+      labels <- candidates$taxon_name[index]
+      broader <- which(candidates$status[index] == "broader_genus")
+      labels[broader] <- paste("Broader genus", labels[broader], sep = " · ")
+      labels[which(startsWith(selected, "verify:"))] <- "Verify on save"
       labels[which(selected == "reported")] <- "Kept as reported"
       labels[is.na(selected)] <- "Review required"
-      DT::datatable(data.frame(
+      data.frame(
         Sample = current$samples$label[match(rows$sample_key, current$samples$sample_key)],
         Reported = rows$taxon_name, Count = rows$count, Rank = rows$taxon_rank,
-        TSN = rows$itis_tsn, `Lab code` = rows$lab_taxon_code, Identification = labels,
+        `Submitted TSN` = rows$itis_tsn, `Lab code` = rows$lab_taxon_code,
+        Identification = labels, `Linked TSN` = candidates$itis_tsn[index],
         `Life stage` = rows$life_stage, Flag = rows$lab_flag, Row = rows$source_row_number,
         check.names = FALSE
-      ), rownames = FALSE, options = list(pageLength = 10L, scrollX = TRUE))
+      )
+    })
+    output$observation_preview <- DT::renderDT({
+      DT::datatable(observation_rows(), rownames = FALSE, options = list(pageLength = 10L, scrollX = TRUE))
     })
     output$report_preview <- DT::renderDT({
       rows <- req(data())$reports
@@ -517,6 +636,19 @@ addBenthicData <- function(id) {
         Subtotal = rows$is_subtotal, Row = rows$source_row_number
       ), rownames = FALSE, options = list(scrollX = TRUE))
     })
+    output$document_picker <- renderUI({
+      if (!is.null(receipt())) return(NULL)
+      tagList(
+        fileInput(ns(paste0("supporting_", document_batch())),
+          "Supporting documents (optional)", multiple = TRUE,
+          accept = c(".pdf", ".xlsx", ".xls", ".docx", ".doc", ".csv", ".txt")),
+        helpText("Select the original contractor workbook, methods and QC reports together. Each selection replaces the list. Only the standard workbook is parsed."),
+        actionButton(ns("clear_documents"), "Clear supporting documents")
+      )
+    })
+    observeEvent(input$clear_documents, {
+      document_batch(document_batch() + 1L)
+    }, ignoreInit = TRUE)
     output$save_summary <- renderUI({
       current <- req(data())
       mapped <- req(review())
@@ -526,7 +658,11 @@ addBenthicData <- function(id) {
         p(sprintf("%s of %s samples assigned", done, nrow(current$samples))),
         p(sprintf("%s observed-count rows and %s reported count or total cells", nrow(current$rows), nrow(current$reports))),
         if (todo) p(sprintf("%s taxon identifications still need review.", todo)),
-        p("Every linked sample receives the entire uploaded workbook. Check that everyone with access may see all sheets, even for drafts.")
+        tags$strong("Documents shared with every linked sample"),
+        tags$ul(tags$li(paste("Standard workbook ·", req(input$file)$name)),
+          lapply(supporting_files()$name, function(name) tags$li(paste("Supporting ·", name)))),
+        tags$div(class = "alert alert-warning",
+          "Everyone with access to any linked sample may see all files and sheets, even for draft analyses. Check document permissions before saving.")
       )
     })
     output$save_action <- renderUI({
@@ -539,7 +675,8 @@ addBenthicData <- function(id) {
       req(enabled(), is.null(receipt()))
       tryCatch({
         saved <- withProgress(message = "Saving benthic analyses", {
-          addBenthicData_save(session$userData$AquaCache, req(input$file), req(data()), timed_assignments(), req(review()), input$release_status)
+          addBenthicData_save(session$userData$AquaCache, req(input$file), req(data()),
+            timed_assignments(), req(review()), input$release_status, supporting = supporting_files())
         })
         receipt(saved)
         showNotification("Benthic analyses saved.", type = "message")
@@ -550,6 +687,10 @@ addBenthicData <- function(id) {
       bslib::card(
         bslib::card_header("Saved benthic analyses"),
         p(paste("Import run", saved$import_run_id, "· Workbook document", saved$document_id)),
+        tags$ul(lapply(seq_len(nrow(saved$supporting_documents)), function(i) {
+          doc <- saved$supporting_documents[i, ]
+          tags$li(paste("Supporting document", doc$document_id, "·", doc$name))
+        })),
         tags$ul(lapply(seq_len(nrow(saved$samples)), function(i) {
           row <- saved$samples[i, ]
           tags$li(paste("Analysis", row$analysis_id, "linked to sample", row$sample_id))

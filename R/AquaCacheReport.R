@@ -42,6 +42,7 @@
 #'   when a location has no eligible sample on that date. Supply one value to
 #'   use it for all dates, or one value per `date`. The closest sample date is
 #'   selected for each location and target date; ties prefer the later date.
+#' @param result_origin Choose "both", "prefer_aquacache", "prefer_reported", "aquacache" or "reported" within each visible sample and chemical scope.
 #' @param date_range Optional inclusive pair of start and end dates. When
 #'   supplied, every eligible sample collected in the interval is included;
 #'   `date_approx` is not used. Range reports identify columns by sample.
@@ -111,7 +112,8 @@ AquaCacheReport <- function(
   format = c("by_date", "by_location", "by_parameter"),
   matrix_state_ids = NULL,
   sample_fraction_ids = NULL,
-  date_range = NULL
+  date_range = NULL,
+  result_origin = "both"
 ) {
   lang <- match.arg(lang)
   report_format <- match.arg(format)
@@ -491,6 +493,7 @@ AquaCacheReport <- function(
     "  r.result_speciation_id, spec.result_speciation, r.result_target_id, target.result_target,\n",
     "  r.endpoint_mode, r.endpoint_ph, r.analysis_conditions, r.analysis_conditions_key,\n",
     "  r.result_type_id, rt.result_type,\n",
+    "  CASE WHEN rt.result_type='aquacache' THEN to_jsonb(r)->>'derived_from' END AS derived_from,\n",
     "  r.result_value_type_id, rvt.result_value_type,\n",
     "  r.protocol_method_id, pm.protocol_name AS analytical_method,\n",
     "  r.result, r.result_condition_id AS result_condition, rc.result_condition AS result_condition_label,\n",
@@ -540,6 +543,7 @@ AquaCacheReport <- function(
       sample_fraction_json
     )
   )
+  results <- select_result_origin(results, result_origin)
   if (nrow(results) == 0L) {
     stop(
       if (sample_range_mode) {
@@ -1409,6 +1413,7 @@ AquaCacheReport <- function(
     `Sample type` = results$sample_type,
     `Collection method` = results$collection_method,
     `Result type` = results$result_type,
+    `Source result IDs` = if (is.null(results$derived_from)) NA_character_ else results$derived_from,
     `Result value type` = results$result_value_type,
     `Result grade` = results$result_grade,
     `Result approval` = results$result_approval,

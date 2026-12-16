@@ -593,6 +593,11 @@ app_ui <- function(request) {
               uiOutput("editSamples_ui")
             ),
             nav_panel(
+              title = "Calculated parameters",
+              value = "derivedParameters",
+              uiOutput("derivedParameters_ui")
+            ),
+            nav_panel(
               title = "Add / modify guidelines",
               value = "addGuidelines",
               uiOutput("addGuidelines_ui")

@@ -292,6 +292,12 @@ standard_catalogue <- function(con) {
     LEFT JOIN public.units n ON n.unit_id = p.not_applicable_unit_id
     ORDER BY p.param_name"
   )
+  # Adapter code is sourced independently by import workers.
+  if (DBI::dbGetQuery(con, "SELECT to_regclass('discrete.derived_parameters') IS NOT NULL AS ok")$ok) {
+    reserved <- DBI::dbGetQuery(con,
+      "SELECT parameter_id FROM discrete.derived_parameters WHERE NOT allow_reported")$parameter_id
+    parameters <- parameters[!parameters$parameter_id %in% reserved, , drop=FALSE]
+  }
   codes <- DBI::dbGetQuery(
     con,
     "
@@ -303,7 +309,7 @@ standard_catalogue <- function(con) {
       FROM discrete.result_targets WHERE active
     UNION ALL SELECT 'Matrix', matrix_state_id, matrix_state_code, matrix_state_name FROM public.matrix_states
     UNION ALL SELECT 'Fraction', sample_fraction_id, sample_fraction, NULL FROM discrete.sample_fractions
-    UNION ALL SELECT 'ResultType', result_type_id, result_type, NULL FROM discrete.result_types
+    UNION ALL SELECT 'ResultType', result_type_id, result_type, NULL FROM discrete.result_types WHERE result_type <> 'aquacache'
     UNION ALL SELECT 'ValueType', result_value_type_id, result_value_type, NULL FROM discrete.result_value_types
     UNION ALL SELECT 'Condition', result_condition_id, result_condition,
       CASE WHEN result_condition_id IN (1,2) THEN 'Limit required' ELSE 'Leave Limit blank' END

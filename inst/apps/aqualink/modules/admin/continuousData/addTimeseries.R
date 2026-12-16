@@ -1225,6 +1225,11 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
       media_id = nullable_integer(input$media),
       current_matrix_state_id = nullable_integer(input$matrix_state)
     ) {
+      # A location can suggest a matrix before a parameter narrows the choices.
+      if (is.na(parameter_id)) {
+        if (!is.na(current_matrix_state_id)) return(current_matrix_state_id)
+        return(medium_matrix(moduleData$media, media_id))
+      }
       supported_states <- supported_matrix_state_ids(parameter_id)
       if (!length(supported_states)) {
         return(NA_integer_)
@@ -2016,7 +2021,7 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
       }
       moduleData$locations <- DBI::dbGetQuery(
         session$userData$AquaCache,
-        "SELECT l.location_id, l.name, lt.type, l.latitude, l.longitude FROM public.locations l INNER JOIN public.location_types lt ON l.location_type = lt.type_id ORDER BY l.name ASC"
+        "SELECT l.location_id, l.name, lt.type, (to_jsonb(lt)->>'default_media_id')::integer AS default_media_id, l.latitude, l.longitude FROM public.locations l INNER JOIN public.location_types lt ON l.location_type = lt.type_id ORDER BY l.name ASC"
       )
       moduleData$sub_locations <- DBI::dbGetQuery(
         session$userData$AquaCache,
@@ -2054,7 +2059,7 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
           "LEFT JOIN public.units una ON p.not_applicable_unit_id = una.unit_id",
           "ORDER BY p.param_name ASC"
         )
-      )
+      ) |> entry_parameters(con = session$userData$AquaCache)
       moduleData$media <- DBI::dbGetQuery(
         session$userData$AquaCache,
         paste(
@@ -3930,7 +3935,10 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
             options = list(maxItems = 1, placeholder = 'Select media type'),
             width = "100%"
           ),
-          selectizeInput(
+          conditionalPanel(
+            condition = "input.mode === 'modify' || (input.location && input.location.length > 0)",
+            ns = ns,
+            selectizeInput(
             ns("matrix_state"),
             tagList(
               "Matrix state ",
@@ -3961,6 +3969,7 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
             multiple = TRUE,
             options = list(maxItems = 1, placeholder = 'Select matrix state'),
             width = "100%"
+            )
           )
         ),
         splitLayout(
@@ -5656,6 +5665,21 @@ addTimeseries <- function(id, language, discovery_prefill = NULL) {
       ignoreInit = TRUE
     )
 
+    observeEvent(list(input$location, input$mode), {
+      req(identical(input$mode, "add"), moduleData$locations)
+      suggested <- location_medium(moduleData$locations, input$location)
+      updateSelectizeInput(session, "media",
+        selected = if (is.na(suggested)) character() else as.character(suggested))
+    })
+    observeEvent(input$media, {
+      req(identical(input$mode, "add"), moduleData$media)
+      state <- medium_matrix(moduleData$media, input$media)
+      if (!is.na(state)) {
+        update_matrix_state_selectize(selected = resolve_matrix_state_selection(
+          current_matrix_state_id = state
+        ))
+      }
+    }, priority = -1)
     observe({
       req(
         moduleData$parameters,

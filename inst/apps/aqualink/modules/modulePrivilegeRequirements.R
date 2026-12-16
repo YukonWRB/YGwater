@@ -334,6 +334,11 @@ ygwater_module_privilege_requirements <- function() {
         c("SELECT", "INSERT"), c("SELECT", "UPDATE"), "INSERT", "INSERT",
         c("SELECT", "INSERT", "UPDATE"), "SELECT")
     ),
+    derivedParameters = req(
+      c("discrete.derived_parameters", "discrete.derived_parameter_inputs",
+        "discrete.derived_parameter_matrices"),
+      list(c("SELECT", "INSERT", "UPDATE", "DELETE"))
+    ),
     editSamples = req(
       c(
         "discrete.samples",

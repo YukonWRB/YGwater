@@ -2852,13 +2852,13 @@ contData <- function(id, language, inputs) {
             )
           ),
           timeseries_metadata = table_data()[input$tbl_rows_selected, ],
-          timeseries_aggregation_methods = as.data.frame(
+          ts_aggregation_methods = as.data.frame(
             aggregation_metadata$methods
           ),
-          timeseries_aggregation_method_steps = as.data.frame(
+          ts_agg_method_steps = as.data.frame(
             aggregation_metadata$steps
           ),
-          timeseries_aggregation_method_step_inputs = as.data.frame(
+          ts_agg_method_step_inputs = as.data.frame(
             aggregation_metadata$inputs
           ),
           daily_means_stats = dbGetQueryDT(
