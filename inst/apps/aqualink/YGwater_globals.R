@@ -210,6 +210,14 @@ YGwater_globals <- function(
       package = "YGwater"
     ))
     source(system.file(
+      "apps/aqualink/modules/admin/discreteData/derivedParameters.R",
+      package = "YGwater"
+    ))
+    source(system.file(
+      "apps/aqualink/modules/admin/resultCatalogue.R",
+      package = "YGwater"
+    ))
+    source(system.file(
       "apps/aqualink/modules/admin/metadata/manageReferenceTables.R",
       package = "YGwater"
     ))

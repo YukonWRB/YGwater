@@ -194,9 +194,12 @@ disc_result_metadata <- function(
   disc_plot_tabularize(DBI::dbGetQuery(
     con,
     paste0(
-      "SELECT * FROM discrete.results_metadata_",
+      "SELECT md.*, CASE WHEN md.result_type_id = (SELECT result_type_id
+        FROM discrete.result_types WHERE result_type='aquacache') THEN
+        (SELECT to_jsonb(r)->>'derived_from' FROM discrete.results r
+         WHERE r.result_id = md.result_id) END AS derived_from FROM discrete.results_metadata_",
       suffix,
-      " WHERE sample_id IN (",
+      " md WHERE sample_id IN (",
       paste(sample_ids, collapse = ","),
       ")",
       parameter_clause,
@@ -498,6 +501,7 @@ disc_plot_download_tables <- function(
   if (identical(header_style, "human")) {
     column_labels <- c(
       result_id = "Result ID",
+      derived_from = "Source result IDs",
       sample_id = "Sample ID",
       parameter_id = "Parameter ID",
       reporting_basis = "Reporting basis",
@@ -516,6 +520,7 @@ disc_plot_download_tables <- function(
     )
     column_labels_fr <- c(
       result_id = "ID du résultat",
+      derived_from = "ID des résultats sources",
       sample_id = "ID de l'échantillon",
       parameter_id = "ID du paramètre",
       result = "Résultat",
@@ -1942,6 +1947,14 @@ discPlot <- function(id, mdb_files, language, windowDims, inputs) {
         tags$hr(),
         tags$h6(tr("disc_sample_result_filters", language$language)),
         tagList(primary_inputs),
+        selectInput(ns("result_origin"),
+                    tooltip(
+                      trigger = list(tr("disc_origin", language$language),
+                                     bsicons::bs_icon("info-circle-fill")),
+                      tr("disc_origin_help", language$language)
+                    ),
+                    result_origin_choices(language$language),
+                    selected = if (is.null(input$result_origin)) "prefer_aquacache" else input$result_origin),
         if (blank_available) {
           checkboxInput(
             ns("include_blanks"),
@@ -3005,7 +3018,8 @@ discPlot <- function(id, mdb_files, language, windowDims, inputs) {
         result_targets = NULL,
         endpoint_modes = NULL,
         endpoint_ph = NULL,
-        analysis_conditions = NULL
+        analysis_conditions = NULL,
+        result_origin = "prefer_aquacache"
       ) {
         mirai::mirai(
           {
@@ -3065,6 +3079,7 @@ discPlot <- function(id, mdb_files, language, windowDims, inputs) {
                   analysis_conditions = analysis_conditions,
                   include_blanks = include_blanks,
                   duplicate_action = duplicate_action,
+                  result_origin = result_origin,
                   sample_ids = sample_ids,
                   season_ranges = season_ranges,
                   season_highlight_ranges = season_highlight_ranges,
@@ -3114,6 +3129,7 @@ discPlot <- function(id, mdb_files, language, windowDims, inputs) {
           reporting_bases = reporting_bases,
           include_blanks = include_blanks,
           duplicate_action = duplicate_action,
+          result_origin = result_origin,
           sample_ids = sample_ids,
           season_ranges = season_ranges,
           season_highlight_ranges = season_highlight_ranges,
@@ -3643,6 +3659,9 @@ discPlot <- function(id, mdb_files, language, windowDims, inputs) {
             } else {
               input$duplicate_action
             },
+            result_origin = if (use_guided_filters && length(input$result_origin)) {
+              input$result_origin
+            } else "prefer_aquacache",
             sample_ids = browse_sample_ids,
             season_ranges = season_ranges,
             season_highlight_ranges = season_highlight_ranges,

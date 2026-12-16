@@ -2818,6 +2818,12 @@ addDiscData_apply_workbook_sample_metadata <- function(
     media_index <- match(unname(by_suffix[suffix]), media$media_type)
     rows$media_id[missing] <- media$media_id[media_index]
   }
+  if (length(locations$default_media_id)) {
+    missing <- which(is.na(rows$media_id) & !is.na(rows$location_id))
+    rows$media_id[missing] <- locations$default_media_id[match(
+      rows$location_id[missing], locations$location_id
+    )]
+  }
   rows
 }
 
@@ -5895,6 +5901,16 @@ addDiscData_scroll_preview_table <- function(new_results_only = FALSE) {
   # Scroll the table itself so its headings and cells share a column layout.
   htmlwidgets::JS(
     '$(table.table().node()).wrap(\'<div class="addDiscData-preview-scroll" tabindex="0"></div>\');',
+    # Both previews use client-side DT. Clear only on an ordinary click before
+    # DT reads the selected classes, preserving Ctrl/Cmd toggles and Shift ranges.
+    "table.table().node().addEventListener('mousedown', function(e) {
+       const row = e.target.closest('tbody tr');
+       if (!row || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+       const selected = table.$('tr.selected');
+       if (selected.length > 1 || !row.classList.contains('selected')) {
+         selected.removeClass('selected');
+       }
+     }, true);",
     if (new_results_only) {
       "table.table().node().addEventListener('dblclick', function(event) {
          const cell = event.target.closest('tbody td');
@@ -6232,7 +6248,7 @@ addDiscDataUI <- function(id) {
           uiOutput(ns("analyte_exclusions")),
           tags$h4("Samples"),
           helpText(
-            "Select a sample to review it. Remove sample excludes the selected sample and all its results from this upload."
+            "Click one sample to edit it. Ctrl-click (Cmd-click on Mac) or Shift-click to select multiple samples. Removing samples excludes their results from this upload."
           ),
           tags$p(
             class = "small text-muted",
@@ -6249,7 +6265,7 @@ addDiscDataUI <- function(id) {
             ),
             actionButton(
               ns("remove_sample"),
-              "Remove sample",
+              "Remove selected samples",
               class = "btn-danger"
             ),
             actionButton(
@@ -6299,12 +6315,15 @@ addDiscDataUI <- function(id) {
               ),
               uiOutput(ns("sample_editor"))
             )
+          ) |> conditionalPanel(
+            condition = "(input.sample_location_summary_rows_selected || []).length <= 1",
+            ns = ns
           ),
           tags$hr(),
           uiOutput(ns("selected_sample_results_heading")),
           uiOutput(ns("stored_results_toggle")),
           helpText(
-            "Select a result to edit its details or remove it. Changes to existing results are saved when their sample is included in the upload."
+            "Click one result to edit it. Ctrl-click (Cmd-click on Mac) or Shift-click to select multiple results. Changes to existing results are saved when their sample is included in the upload."
           ),
           tags$div(
             class = "addDiscData-results-preview",
@@ -6328,7 +6347,7 @@ addDiscDataUI <- function(id) {
             ),
             actionButton(
               ns("remove_result"),
-              "Remove result",
+              "Remove selected results",
               class = "btn-danger"
             ),
             uiOutput(ns("undo_stored_result"), inline = TRUE)
@@ -6343,6 +6362,9 @@ addDiscDataUI <- function(id) {
               title = "Edit result details",
               uiOutput(ns("result_editor"))
             )
+          ) |> conditionalPanel(
+            condition = "(input.sample_location_summary_rows_selected || []).length <= 1 && (input.data_table_rows_selected || []).length <= 1",
+            ns = ns
           ),
           checkboxInput(
             ns("upload_selected_sample_only"),
@@ -6689,16 +6711,15 @@ addDiscData <- function(id, language) {
       )
     }
     refreshed_parameters <- reactiveVal(NULL)
-    params <- reactive({
+    display_parameters <- reactive({
       catalogue <- refreshed_parameters()
       if (is.null(catalogue)) read_parameters() else catalogue
     })
-    result_types <- DBI::dbGetQuery(
-      con,
-      "SELECT result_type_id, result_type
-         FROM discrete.result_types
-        ORDER BY result_type"
+    params <- reactive(entry_parameters(con, display_parameters()))
+    display_result_types <- DBI::dbGetQuery(
+      con, "SELECT result_type_id, result_type FROM discrete.result_types ORDER BY result_type"
     )
+    result_types <- display_result_types[display_result_types$result_type != "aquacache", , drop = FALSE]
     field_result_type_ids <- result_types$result_type_id[
       tolower(trimws(result_types$result_type)) == "field"
     ]
@@ -6805,7 +6826,7 @@ addDiscData <- function(id, language) {
       out <- DBI::dbGetQuery(
         con,
         "SELECT l.location_id, l.location_code, l.name, l.alias, l.latitude, l.longitude,
-                lt.type_suffix,
+                lt.type_suffix, (to_jsonb(lt)->>'default_media_id')::integer AS default_media_id,
                 array_to_json(ARRAY(SELECT lp.project_id FROM public.locations_projects lp
                   WHERE lp.location_id=l.location_id))::text AS project_ids
            FROM public.locations l
@@ -6869,7 +6890,7 @@ addDiscData <- function(id, language) {
     )
     media <- DBI::dbGetQuery(
       con,
-      "SELECT media_id, media_type FROM public.media_types ORDER BY media_type"
+      "SELECT media_id, media_type, default_matrix_state_id FROM public.media_types ORDER BY media_type"
     )
     collection_methods <- DBI::dbGetQuery(
       con,
@@ -7206,6 +7227,17 @@ addDiscData <- function(id, language) {
       },
       ignoreInit = FALSE
     )
+    sample_matrix_defaults <- reactiveVal(list())
+    suggested_medium <- reactiveVal(NA_integer_)
+    observeEvent(input$edit_sample_media, {
+      if (isTRUE(input$edit_sample_media == "")) return()
+      state <- medium_matrix(media, input$edit_sample_media)
+      if (!is.na(state) && !identical(input$edit_sample_media, initial_medium())) {
+        updateSelectizeInput(session, "sample_matrix_default", selected = as.character(state))
+      }
+      initial_medium(NULL)
+    }, ignoreNULL = TRUE)
+    initial_medium <- reactiveVal(NULL)
     observeEvent(
       input$edit_sample_location,
       {
@@ -7215,6 +7247,13 @@ addDiscData <- function(id, language) {
           locations()$name
         )
         pending_location_selection(resolved$existing_selection)
+        suggestion <- location_medium(locations(), resolved$existing_selection)
+        current <- addDiscData_int(input$edit_sample_media)
+        if (is.na(current) || (!is.na(suggested_medium()) && identical(current, suggested_medium()))) {
+          updateSelectizeInput(session, "edit_sample_media",
+            selected = if (is.na(suggestion)) "" else as.character(suggestion))
+          suggested_medium(suggestion)
+        }
         if (!length(resolved$new_values)) {
           pending_location_new(NULL)
           if (resolved$used_label_match) {
@@ -8186,8 +8225,8 @@ addDiscData <- function(id, language) {
         sample_link_originals(list())
         stored_result_changes(list())
         rm(list = ls(stored_result_cache), envir = stored_result_cache)
-        selected_sample_key(NULL)
-        selected_result_index(NULL)
+        selected_sample_keys(NULL)
+        selected_result_indices(NULL)
         pending_sample_group(NULL)
       }
       preview_parse_task$invoke(list(
@@ -8374,27 +8413,35 @@ addDiscData <- function(id, language) {
       )
     })
 
-    selected_result_index <- reactiveVal(NULL)
+    # Keep stable draft indices (negative for stored results) and sample keys
+    # across paging and sorting. Editors only ever receive one identity.
+    selected_result_indices <- reactiveVal(NULL)
+    selected_result_index <- reactive({
+      indices <- selected_result_indices()
+      if (length(indices) == 1L) indices[[1L]]
+    })
     stored_result_changes <- reactiveVal(list())
     stored_result_cache <- new.env(parent = emptyenv())
     stored_results_revision <- reactiveVal(0L)
     sample_form_revision <- reactiveVal(0L)
     result_form_revision <- reactiveVal(0L)
-    selected_sample_key <- reactiveVal(NULL)
+    selected_sample_keys <- reactiveVal(NULL)
+    selected_sample_key <- reactive({
+      keys <- selected_sample_keys()
+      if (length(keys) == 1L) keys[[1L]]
+    })
     observeEvent(
       input$sample_location_summary_rows_selected,
       {
         rows <- sample_location_rows()
         index <- input$sample_location_summary_rows_selected
-        if (length(index) == 1L && index >= 1L && index <= nrow(rows)) {
-          if (!identical(selected_sample_key(), rows$sample_key[[index]])) {
-            selected_result_index(NULL)
-          }
-          selected_sample_key(rows$sample_key[[index]])
-        } else {
-          selected_sample_key(NULL)
+        keys <- if (length(index) && all(index %in% seq_len(nrow(rows)))) {
+          rows$sample_key[sort(unique(index))]
         }
+        if (!identical(keys, selected_sample_keys())) selected_result_indices(NULL)
+        selected_sample_keys(keys)
       },
+      ignoreNULL = FALSE,
       ignoreInit = FALSE
     )
 
@@ -8417,8 +8464,8 @@ addDiscData <- function(id, language) {
     observeEvent(
       input$new_sample,
       {
-        selected_sample_key(NULL)
-        selected_result_index(NULL)
+        selected_sample_keys(NULL)
+        selected_result_indices(NULL)
         sample_form_revision(sample_form_revision() + 1L)
         result_form_revision(result_form_revision() + 1L)
         pending_sample_group(NULL)
@@ -8438,22 +8485,6 @@ addDiscData <- function(id, language) {
       },
       ignoreInit = TRUE
     )
-
-    observeEvent(input$remove_sample, {
-      sample <- selected_sample_row()
-      if (is.null(sample)) {
-        showNotification("Select a sample to remove.", type = "warning")
-        return()
-      }
-      data$removed_sample_keys <- c(data$removed_sample_keys, sample$sample_key)
-      selected_sample_key(NULL)
-      selected_result_index(NULL)
-      pending_sample_group(NULL)
-      showNotification(
-        "Sample and its results removed from the preview.",
-        type = "message"
-      )
-    })
 
     pending_organization <- reactiveVal(NULL)
     lapply(names(sample_organization_inputs), function(field) {
@@ -8843,7 +8874,11 @@ addDiscData <- function(id, language) {
                 matrix_states$matrix_state_id,
                 matrix_states$matrix_state_name
               ),
-              selected = value("matrix_state_id", character()),
+              selected = value("matrix_state_id", {
+                state <- sample_matrix_defaults()[[sample$sample_key[[1L]]]]
+                if (!length(state) || is.na(state)) state <- medium_matrix(media, sample$media_id)
+                if (is.na(state)) character() else as.character(state)
+              }),
               multiple = TRUE,
               options = list(
                 maxItems = 1,
@@ -10199,6 +10234,7 @@ addDiscData <- function(id, language) {
     })
 
     observeEvent(input$save_sample, {
+      req(length(selected_sample_keys()) <= 1L)
       existing <- selected_sample_row()
       linked <- !is.null(existing) && !is.na(existing$existing_sample_id[[1L]])
       location_id <- addDiscData_int(input$edit_sample_location)
@@ -10360,7 +10396,7 @@ addDiscData <- function(id, language) {
           input$manual_result_value_type,
           1L
         )
-        row$matrix_state_id <- addDiscData_int(input$manual_matrix_state, 1L)
+        row$matrix_state_id <- addDiscData_int(input$sample_matrix_default)
         row$conversion <- 1
         row$result_offset <- 0
         row$note <- ""
@@ -10368,7 +10404,7 @@ addDiscData <- function(id, language) {
           row[[nm]] <- sample_values[[nm]]
         }
         data$df <- rbind(data$df, row)
-        selected_sample_key(row$sample_key[[1]])
+        selected_sample_keys(row$sample_key[[1]])
         key <- row$sample_key[[1]]
         showNotification(
           sprintf("Created sample %s.", current_manual_sample()),
@@ -10397,6 +10433,9 @@ addDiscData <- function(id, language) {
         }
         showNotification("Sample metadata updated.", type = "message")
       }
+      defaults <- sample_matrix_defaults()
+      defaults[[key]] <- addDiscData_int(input$sample_matrix_default)
+      sample_matrix_defaults(defaults)
       qualifier_state <- sample_qualifier_map()
       qualifier_state[[key]] <- qualifier_values
       sample_qualifier_map(qualifier_state)
@@ -10410,6 +10449,7 @@ addDiscData <- function(id, language) {
     })
 
     observeEvent(input$add_manual_result, {
+      req(length(selected_result_indices()) <= 1L, length(selected_sample_keys()) <= 1L)
       if (is.na(addDiscData_int(input$manual_parameter))) {
         showNotification(
           "Select a parameter before saving a result.",
@@ -10423,6 +10463,10 @@ addDiscData <- function(id, language) {
           "Create and select a sample before adding a result.",
           type = "warning"
         )
+        return()
+      }
+      if (is.na(addDiscData_int(input$manual_matrix_state))) {
+        showNotification("Select a matrix state for this result.", type = "warning")
         return()
       }
       result_value <- addDiscData_num(input$manual_result)
@@ -10519,7 +10563,7 @@ addDiscData <- function(id, language) {
       }
       row$parameter_id <- addDiscData_int(input$manual_parameter)
       row$result_type_id <- addDiscData_int(input$manual_result_type, 2L)
-      row$matrix_state_id <- addDiscData_int(input$manual_matrix_state, 1L)
+      row$matrix_state_id <- addDiscData_int(input$manual_matrix_state)
       row$sample_fraction_id <- addDiscData_int(input$manual_sample_fraction)
       row$result_value_type_id <- addDiscData_int(
         input$manual_result_value_type,
@@ -10622,7 +10666,7 @@ addDiscData <- function(id, language) {
           list(data$df, row),
           use.names = TRUE
         ))
-        selected_result_index(nrow(data$df))
+        selected_result_indices(nrow(data$df))
         showNotification(
           "Result added to the preview. Choose New result to add another.",
           type = "message"
@@ -10809,8 +10853,8 @@ addDiscData <- function(id, language) {
             callback = addDiscData_scroll_preview_table(),
             rownames = FALSE,
             selection = list(
-              mode = "single",
-              selected = isolate(match(selected_sample_key(), df$sample_key))
+              mode = "multiple",
+              selected = isolate(which(df$sample_key %in% selected_sample_keys()))
             ),
             options = list(
               language = list(
@@ -10997,6 +11041,12 @@ addDiscData <- function(id, language) {
       if (!selected) {
         row <- addDiscData_empty_table()
         row[1, ] <- NA
+      }
+      initial_medium(as.character(row$media_id[[1]]))
+      suggested_medium(NA_integer_)
+      matrix_default <- if (selected) isolate(sample_matrix_defaults())[[row$sample_key[[1]]]]
+      if (!length(matrix_default) || is.na(matrix_default)) {
+        matrix_default <- medium_matrix(media, row$media_id)
       }
       selected_share <- if (linked || length(form$share)) {
         form$share
@@ -11201,6 +11251,13 @@ addDiscData <- function(id, language) {
           column(
             6,
             class = "col-xl-3",
+            selectizeInput(
+              ns("sample_matrix_default"), "Default matrix for new results",
+              choices = c("Choose a matrix" = "", stats::setNames(
+                matrix_states$matrix_state_id, matrix_states$matrix_state_name
+              )),
+              selected = if (is.na(matrix_default)) "" else as.character(matrix_default)
+            ),
             with_apply_to_all(
               "media",
               "Media",
@@ -12081,7 +12138,7 @@ addDiscData <- function(id, language) {
       }
       refreshed_parameters(catalogue)
       if (!is.null(selected_mapping_row())) {
-        choices <- addDiscData_parameter_choices(catalogue)
+        choices <- addDiscData_parameter_choices(params())
         selected <- intersect(
           as.character(input$mapping_parameter),
           unname(choices)
@@ -13991,16 +14048,14 @@ addDiscData <- function(id, language) {
     observeEvent(input$data_table_rows_selected, {
       index <- input$data_table_rows_selected
       rows <- result_table_indices()
-      if (length(index) == 1L && index >= 1L && index <= length(rows)) {
-        selected_result_index(rows[[index]])
-      } else {
-        selected_result_index(NULL)
-      }
-    })
+      selected_result_indices(if (length(index) && all(index %in% seq_along(rows))) {
+        rows[sort(unique(index))]
+      })
+    }, ignoreNULL = FALSE)
     observeEvent(
       data$preview_base,
       {
-        selected_result_index(NULL)
+        selected_result_indices(NULL)
       },
       ignoreInit = TRUE,
       ignoreNULL = FALSE
@@ -14008,12 +14063,12 @@ addDiscData <- function(id, language) {
     observeEvent(
       selected_sample_key(),
       {
-        selected_result_index(NULL)
+        selected_result_indices(NULL)
       },
       ignoreNULL = FALSE
     )
     observeEvent(input$new_result, {
-      selected_result_index(NULL)
+      selected_result_indices(NULL)
       result_form_revision(result_form_revision() + 1L)
       DT::selectRows(DT::dataTableProxy("data_table", session = session), NULL)
       bslib::accordion_panel_open(
@@ -14023,31 +14078,123 @@ addDiscData <- function(id, language) {
       )
     })
 
-    observeEvent(input$remove_result, {
-      row <- selected_result_row()
-      if (is.null(row)) {
-        showNotification("Select a result to remove.", type = "warning")
+    # A selection may span pages or filtered-out rows. Review an immutable
+    # snapshot and recheck the entire batch before staging even one change.
+    pending_removal <- reactiveVal(NULL)
+    remove_preview_rows <- function(kind, confirmed = NULL) {
+      samples <- kind == "sample"
+      ids <- if (samples) selected_sample_keys() else selected_result_indices()
+      n <- length(ids)
+      if (!n) {
+        showNotification(paste("Select a", kind, "to remove."), type = "warning")
         return()
       }
-      if (!is.null(row$result_id)) {
-        if (isTRUE(row$protected) || !isTRUE(check_results$can_delete)) {
-          showNotification(
-            "This existing result is protected or your role cannot remove it.",
-            type = "warning"
-          )
-          return()
-        }
-        stage_stored_result_change(row, NULL)
+      if (samples) {
+        all_rows <- sample_location_rows()
+        index <- match(ids, all_rows$sample_key)
+        rows <- all_rows[index, , drop = FALSE]
+        visible <- addDiscData_preview_result_indices(data$df, data$removed_sample_keys)
+        affected <- data$df[visible[data$df$sample_key[visible] %in% ids], , drop = FALSE]
+      } else {
+        index <- match(ids, result_table_indices())
+        rows <- selected_results()[index, , drop = FALSE]
+        affected <- NULL
+      }
+      snapshot <- list(kind = kind, ids = ids, rows = rows, affected = affected,
+                       sample_keys = selected_sample_keys())
+      if (anyNA(index) || (!is.null(confirmed) && !identical(snapshot, confirmed))) {
+        showNotification("The preview changed. Review your selection again.", type = "warning")
+        return()
+      }
+      stored <- if (samples) integer() else which(ids < 0L)
+      if (length(stored) && (!isTRUE(check_results$can_delete) ||
+          is.null(rows$protected) || !all(rows$protected[stored] %in% FALSE) ||
+          any(rows$mapping_status[stored] %in% c("Changed in AquaCache", "Removal pending")))) {
         showNotification(
-          "Removal staged for upload. Select the result to undo it.",
-          type = "message"
+          "An existing result cannot be removed or is already pending removal. Nothing was changed.",
+          type = "warning"
         )
         return()
       }
-      # The next refresh records the source key, including duplicate occurrence.
-      data$df$preview_removed_result_key[[selected_result_index()]] <- ""
-      selected_result_index(NULL)
-      showNotification("Result removed from the preview.", type = "message")
+      if (n > 1L && is.null(confirmed)) {
+        if (samples) {
+          display <- data.frame(
+            Row = index,
+            Sample = rows$source_sample_id,
+            Station = rows$source_location_name,
+            Location = locations()$name[match(rows$location_id, locations()$location_id)],
+            `Collected (UTC)` = format(rows$datetime, "%Y-%m-%d %H:%M:%S", tz = "UTC"),
+            `AquaCache ID` = rows$existing_sample_id,
+            Results = tabulate(match(affected$sample_key, ids), nbins = n),
+            check.names = FALSE
+          )
+          detail <- "These samples and their results will be excluded from this upload. Stored samples will remain in AquaCache."
+        } else {
+          display <- result_display()[index, c(
+            "Row", "Origin", "Parameter", "Sample fraction", "Result value",
+            "Result condition", "Condition value", "Target unit", "Note"
+          ), drop = FALSE]
+          if (length(stored)) display[["AquaCache ID"]] <- rows$result_id
+          detail <- paste("Selected sample", selected_sample_row()$source_sample_id,
+                          "will have the listed changes staged for upload.")
+        }
+        # Send the complete review with its button. Escape workbook text and
+        # retain small detection limits without fixed-decimal rounding.
+        cells <- lapply(display, function(column) {
+          value <- as.character(column)
+          value[is.na(value)] <- ""
+          paste0("<td>", htmltools::htmlEscape(value), "</td>")
+        })
+        review <- tags$table(
+          class = "table table-sm table-striped",
+          tags$thead(class = "sticky-top table-light", tags$tr(lapply(names(display), tags$th))),
+          tags$tbody(HTML(paste0("<tr>", do.call(paste0, cells), "</tr>", collapse = "")))
+        )
+        pending_removal(snapshot)
+        label <- sprintf("Remove %d %ss", n, kind)
+        showModal(modalDialog(
+          title = paste0(label, "?"),
+          tags$p("This list includes selections on other pages and rows hidden by filters."),
+          tags$p(detail),
+          if (length(stored)) tags$p(class = "alert alert-danger", sprintf(
+            "Uploading this sample will delete %d existing result(s) from AquaCache.", length(stored)
+          )),
+          tags$div(style = "max-height: 50vh; overflow: auto;", review),
+          size = "xl",
+          footer = tagList(
+            actionButton(ns("cancel_removal"), "Cancel"),
+            actionButton(ns("confirm_removal"), label, class = "btn-danger")
+          )
+        ))
+        return()
+      }
+      if (samples) {
+        data$removed_sample_keys <- c(data$removed_sample_keys, ids)
+        selected_sample_keys(NULL)
+        pending_sample_group(NULL)
+      } else {
+        for (i in stored) stage_stored_result_change(rows[i, , drop = FALSE], NULL)
+        # Preserve source occurrences so a refresh can reapply the omissions.
+        if (any(ids > 0L)) data$df$preview_removed_result_key[ids[ids > 0L]] <- ""
+      }
+      # Keep a single stored result selected so Undo remains available.
+      if (n > 1L || !length(stored)) selected_result_indices(NULL)
+      showNotification(
+        sprintf("Staged removal of %d %s%s.", n, kind, if (n == 1L) "" else "s"),
+        type = "message"
+      )
+    }
+    observeEvent(input$remove_sample, remove_preview_rows("sample"))
+    observeEvent(input$remove_result, remove_preview_rows("result"))
+    observeEvent(input$cancel_removal, {
+      pending_removal(NULL)
+      removeModal()
+    })
+    observeEvent(input$confirm_removal, {
+      snapshot <- req(pending_removal())
+      pending_removal(NULL)
+      removeModal()
+      remove_preview_rows(snapshot$kind, snapshot)
     })
 
     selected_results <- reactive({
@@ -14064,8 +14211,8 @@ addDiscData <- function(id, language) {
       rows <- selected_results()
       display <- addDiscData_result_display(
         rows = rows,
-        parameters = isolate(params()),
-        result_types = result_types,
+        parameters = isolate(display_parameters()),
+        result_types = display_result_types,
         result_conditions = result_conditions,
         sample_fractions = sample_fractions,
         result_value_types = result_value_types,
@@ -14078,6 +14225,7 @@ addDiscData <- function(id, language) {
         approval_types = approval_types
       )
       display$Origin <- ifelse(result_table_indices() < 0L, "Existing", "New")
+      display$Origin[display[["Result type"]] %in% "aquacache"] <- "Calculated by AquaCache"
       display[["Analysis datetime (UTC)"]] <- format(
         rows$analysis_datetime,
         "%Y-%m-%d %H:%M:%OS",
@@ -14124,11 +14272,8 @@ addDiscData <- function(id, language) {
               disable = list(columns = disabled_columns)
             ),
             selection = list(
-              mode = "single",
-              selected = isolate(match(
-                selected_result_index(),
-                result_table_indices()
-              ))
+              mode = "multiple",
+              selected = isolate(which(result_table_indices() %in% selected_result_indices()))
             ),
             rownames = FALSE,
             options = list(
@@ -14198,6 +14343,7 @@ addDiscData <- function(id, language) {
     )
 
     observeEvent(input$data_table_cell_edit, {
+      req(length(selected_result_indices()) <= 1L)
       info <- input$data_table_cell_edit
       display <- result_display()
       display_column <- as.integer(info$col) + 1L
@@ -14664,6 +14810,9 @@ addDiscData <- function(id, language) {
     )
 
     prepare_upload_request <- function() {
+      if (isTRUE(input$upload_selected_sample_only) && length(selected_sample_keys()) > 1L) {
+        stop("Select just one sample or uncheck 'Upload only the selected sample'.", call. = FALSE)
+      }
       plan <- upload_plan()
       df <- plan$df
       if (!nrow(df)) {
@@ -15354,7 +15503,7 @@ addDiscData <- function(id, language) {
       sample_link_originals(list())
       stored_result_changes(list())
       rm(list = ls(stored_result_cache), envir = stored_result_cache)
-      selected_sample_key(NULL)
+      selected_sample_keys(NULL)
       showModal(
         modalDialog(
           title = "Upload complete",

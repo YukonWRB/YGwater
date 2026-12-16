@@ -6,6 +6,7 @@ discrete_result_editor_fixture <- function(
   tables = FALSE
 ) {
   env <- new.env(parent = asNamespace("YGwater"))
+  sys.source(system.file("apps/aqualink/modules/admin/resultCatalogue.R", package="YGwater"), env)
   for (file in c("chemistry_form.R", "discrete_protocols.R", "addDiscData.R")) {
     sys.source(
       system.file(
@@ -20,9 +21,15 @@ discrete_result_editor_fixture <- function(
   env$tooltip <- bslib::tooltip
   statements <- as.list(body(env$addDiscData)[[2]][[3]][[3]])[-1]
   assignments <- c(
+    "selected_result_indices",
+    "selected_sample_keys",
+    "pending_removal",
+    "remove_preview_rows",
+    "result_display",
     "selected_result_index",
     "result_form_revision",
     "sample_form_revision",
+    "sample_matrix_defaults", "suggested_medium", "initial_medium",
     "selected_sample_key",
     "sample_location_rows",
     "selected_sample_row",
@@ -80,7 +87,7 @@ discrete_result_editor_fixture <- function(
     )
   }
   if (tables) {
-    assignments <- c(assignments, "result_display", "result_parameter_choices")
+    assignments <- c(assignments, "result_parameter_choices")
     outputs <- c(
       outputs,
       "sample_location_summary",
@@ -94,6 +101,8 @@ discrete_result_editor_fixture <- function(
     quote(input$new_result),
     quote(input$new_sample),
     quote(input$remove_result),
+    quote(input$confirm_removal),
+    quote(input$cancel_removal),
     quote(input$undo_stored_result_change),
     quote(input$remove_sample),
     quote(data$preview_base),
@@ -235,6 +244,7 @@ discrete_result_editor_fixture <- function(
     ))
     media <- data.frame(
       media_id = 1:2,
+      default_matrix_state_id = c(1L, 1L),
       media_type = c("Freshwater", "Groundwater")
     )
     collection_methods <- data.frame(
@@ -292,6 +302,8 @@ discrete_result_editor_fixture <- function(
       result_type_id = 1:2,
       result_type = c("field", "lab_id")
     )
+    display_parameters <- params
+    display_result_types <- result_types
     field_result_type_ids <- field_result_type_id <- 1L
     result_conditions <- data.frame(
       result_condition_id = 1L,
@@ -617,6 +629,66 @@ test_that("refresh does not apply a result removal to a different analyte", {
     which(!is.na(reappeared$preview_removed_result_key)),
     c(2L, 3L)
   )
+})
+
+test_that("batch removal reviews the selected identities and rejects stale confirmations", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    session$setInputs(sample_location_summary_rows_selected = 1L)
+    session$setInputs(data_table_rows_selected = c(3L, 1L))
+    expect_null(selected_result_row())
+    session$setInputs(remove_result = 1L)
+    expect_match(modal(), "Remove 2 results")
+    expect_identical(pending_removal()$ids, c(1L, 4L))
+    expect_match(modal(), "Original note")
+    session$setInputs(cancel_removal = 1L)
+    expect_null(pending_removal())
+    expect_null(modal())
+    expect_identical(selected_result_indices(), c(1L, 4L))
+    session$setInputs(remove_result = 2L)
+    expect_true(all(is.na(data$df$preview_removed_result_key)))
+    session$setInputs(data_table_rows_selected = 1L, confirm_removal = 1L)
+    expect_true(all(is.na(data$df$preview_removed_result_key)))
+    session$setInputs(data_table_rows_selected = c(1L, 3L), remove_result = 3L)
+    session$setInputs(confirm_removal = 2L)
+    expect_identical(selected_results()$source_row_number, 11L)
+    expect_null(selected_result_indices())
+    session$setInputs(sample_location_summary_rows_selected = 1:2)
+    expect_null(selected_sample_row())
+    session$setInputs(remove_sample = 1L)
+    expect_match(modal(), "Remove 2 samples")
+    review <- xml2::read_html(modal())
+    expect_identical(xml2::xml_text(xml2::xml_find_all(review, "//tbody/tr/td[2]")), c("A", "B"))
+    expect_identical(xml2::xml_text(xml2::xml_find_all(review, "//tbody/tr/td[last()]")), c("1", "0"))
+    expect_length(data$removed_sample_keys, 0L)
+    session$setInputs(confirm_removal = 3L)
+    expect_equal(nrow(sample_location_rows()), 0L)
+    expect_null(selected_sample_keys())
+  })
+})
+
+test_that("mixed batches check every stored result before staging changes", {
+  fixture <- discrete_result_editor_fixture()
+  shiny::testServer(fixture$server, {
+    data$df$existing_sample_id[c(1, 2, 4)] <- 16L
+    stored <- data$df[1:2, ]
+    stored$result_id <- 101:102
+    stored$sample_id <- 16L
+    stored$stored_version <- "current"
+    stored$protected <- c(FALSE, TRUE)
+    stored_result_cache[["16"]] <- stored
+    session$setInputs(sample_location_summary_rows_selected = 1L, show_stored_results = TRUE)
+    session$setInputs(data_table_rows_selected = c(1L, 4L, 5L), remove_result = 1L)
+    expect_null(modal())
+    expect_true(all(is.na(data$df$preview_removed_result_key)))
+    expect_length(stored_result_changes(), 0L)
+    session$setInputs(data_table_rows_selected = c(1L, 4L), remove_result = 2L)
+    expect_match(modal(), "delete 1 existing result")
+    session$setInputs(confirm_removal = 1L)
+    expect_identical(which(!is.na(data$df$preview_removed_result_key)), 1L)
+    expect_identical(names(stored_result_changes()), "101")
+    expect_null(stored_result_changes()[["101"]]$new_values)
+  })
 })
 
 test_that("sample and result tables precede independent editor accordions", {

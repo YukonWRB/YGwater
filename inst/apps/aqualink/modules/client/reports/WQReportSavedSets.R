@@ -213,6 +213,19 @@ wqReportSavedSets <- function(
     c(
       data,
       list(
+        result_origin = list(
+          label = translate("disc_origin"),
+          group = report_group,
+          value = input$result_origin,
+          preview = describe(
+            input$result_origin,
+            result_origin_choices(language$language)
+          ),
+          describe = function(x) {
+            describe(x, result_origin_choices(language$language))
+          },
+          available = acquisition && length(input$result_origin) == 1L
+        ),
         workbook_layout = list(
           label = translate("workbook_layout"),
           group = report_group,
@@ -405,6 +418,7 @@ wqReportSavedSets <- function(
           names(values),
           c(
             "locations",
+            "result_origin",
             "workbook_layout",
             "stats_threshold",
             "report_dates",
@@ -423,7 +437,21 @@ wqReportSavedSets <- function(
             valid <- intersect(wanted, unname(choices))
             skipped(key, setdiff(wanted, valid), choices, unavailable)
             if (!length(wanted) || length(valid)) {
+              # Saved locations are explicit. Clear temporary picker filters
+              # so restored locations remain visible even across networks.
+              send("networks_AC", character(), "multi")
+              send("projects_AC", character(), "multi")
               set(key, data_fields[[key]], valid, "multi", choices)
+            }
+          } else if (key == "result_origin") {
+            valid <- intersect(
+              clean(value),
+              unname(result_origin_choices(language$language))
+            )
+            if (length(valid) == 1L) {
+              set(key, "result_origin", valid, "select")
+            } else {
+              add_issue(key, unavailable)
             }
           } else if (key == "workbook_layout") {
             valid <- intersect(clean(value), unname(layouts()))
@@ -495,6 +523,7 @@ wqReportSavedSets <- function(
             names(values),
             c(
               "locations",
+              "result_origin",
               "workbook_layout",
               "stats_threshold",
               "report_dates",

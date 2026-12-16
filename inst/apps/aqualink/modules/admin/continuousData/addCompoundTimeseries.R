@@ -483,7 +483,7 @@ addCompoundTimeseries <- function(id, language) {
           "LEFT JOIN public.units una ON p.not_applicable_unit_id = una.unit_id",
           "ORDER BY p.param_name ASC"
         )
-      )
+      ) |> entry_parameters(con = session$userData$AquaCache)
       moduleData$matrix_states <- DBI::dbGetQuery(
         con,
         paste(

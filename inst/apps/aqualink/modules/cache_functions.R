@@ -1,5 +1,14 @@
 # These cache functions fetch and store data in a global cache environment, allowing for efficient data retrieval across user sessions in a Shiny app or other R environments. The cache is automatically refreshed based on the specified TTL (time-to-live) value, ensuring that users always have access to up-to-date information without unnecessary database queries.
 
+# Both modules filter visible results only after explicit chemistry filters.
+result_origin_choices <- function(lang) {
+  stats::setNames(
+    c("prefer_aquacache", "prefer_reported", "both", "aquacache", "reported"),
+    vapply(c("disc_origin_auto","disc_origin_reported","disc_origin_all",
+             "disc_origin_only_auto","disc_origin_only_reported"), tr, character(1), lang)
+  )
+}
+
 continuous_timeseries_has_measurements_sql <-
   # The timeseries trigger maintains these bounds. Referencing the query's ts
   # alias keeps empty series out without excluding composite/derived series.

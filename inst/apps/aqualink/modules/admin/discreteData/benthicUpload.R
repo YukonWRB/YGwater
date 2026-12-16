@@ -2,18 +2,40 @@ addBenthicData_taxon_key <- function(rows) {
   paste(rows$taxon_name, rows$taxon_rank, rows$itis_tsn, sep = "\r")
 }
 
+# Only suggest a genus explicitly named by a group or complex. A lab code
+# (even one starting with digits) is never evidence for a TSN.
+addBenthicData_group_genus <- function(name) {
+  genus <- sub("[[:space:]].*$", "", trimws(name))
+  group <- grepl("\\b(group|complex)\\b", name, ignore.case = TRUE)
+  genus[!group | grepl("/", name, fixed = TRUE) | !grepl("^[A-Z][a-z]+$", genus)] <- NA_character_
+  genus
+}
+
 addBenthicData_review_taxa <- function(con, rows) {
   taxa <- unique(rows[c("taxon_name", "taxon_rank", "itis_tsn")])
   if (!nrow(taxa)) {
     return(list(taxa = taxa, candidates = data.frame(), choices = character()))
   }
-  candidates <- AquaCache::previewACBenthicTaxa(con, taxa)
+  # Include genus lookups in the same reference query. Map the extra
+  # results back to their source rows only after resolving exact matches.
+  genus <- addBenthicData_group_genus(taxa$taxon_name)
+  groups <- which(!is.na(genus))
+  query <- taxa
+  if (length(groups)) {
+    query <- rbind(taxa, data.frame(taxon_name = genus[groups],
+      taxon_rank = "genus", itis_tsn = NA_integer_))
+  }
+  candidates <- AquaCache::previewACBenthicTaxa(con, query)
+  status <- candidates$status[match(seq_len(nrow(taxa)), candidates$input_row)]
   candidates <- candidates[!is.na(candidates$itis_tsn), ]
   candidates$choice <- ifelse(
     is.na(candidates$taxon_id), paste0("tsn:", candidates$itis_tsn),
     paste0("local:", candidates$taxon_id)
   )
   choices <- rep(NA_character_, nrow(taxa))
+  broader <- candidates$input_row > nrow(taxa)
+  suggestions <- candidates[broader, , drop = FALSE]
+  candidates <- candidates[!broader, , drop = FALSE]
   # Honor name-only local identifications, including controlled informal ranks.
   local <- DBI::dbGetQuery(
     con,
@@ -45,10 +67,71 @@ addBenthicData_review_taxa <- function(con, rows) {
   counts <- table(candidates$input_row)
   single <- candidates[candidates$input_row %in% as.integer(names(counts)[counts == 1L]), ]
   choices[single$input_row] <- single$choice
-  list(taxa = taxa, candidates = candidates, choices = choices)
+  if (nrow(suggestions)) {
+    suggestions$input_row <- groups[suggestions$input_row - nrow(taxa)]
+    suggestions$status <- "broader_genus"
+    valid <- suggestions$taxon_rank == "genus" &
+      tolower(suggestions$taxon_name) == tolower(genus[suggestions$input_row])
+    candidates <- rbind(candidates, suggestions[which(valid), , drop = FALSE])
+  }
+  list(taxa = taxa, candidates = candidates, choices = choices, status = status)
 }
 
-addBenthicData_workbook_document <- function(con, file) {
+# Resolve exact names and TSNs through the same indexed ITIS reference used
+# for preview. A lookup is evidence only until a reviewer selects a match.
+addBenthicData_lookup <- function(con, term, taxon, key) {
+  term <- trimws(term)
+  if (!nzchar(term)) stop("Enter a scientific name or numeric TSN.", call. = FALSE)
+  if (grepl("^[0-9]", term)) {
+    tsn <- suppressWarnings(as.integer(term))
+    if (!grepl("^[0-9]+$", term) || is.na(tsn) || tsn < 1L) {
+      stop("Use a positive numeric TSN. Keep suffixes on laboratory codes.", call. = FALSE)
+    }
+    query <- data.frame(itis_tsn = tsn)
+  } else {
+    query <- data.frame(taxon_name = term)
+  }
+  hits <- AquaCache::previewACBenthicTaxa(con, query)
+  hits <- hits[!is.na(hits$itis_tsn), , drop = FALSE]
+  if (!nrow(hits)) return(hits)
+  hits$input_row <- key
+  hits$choice <- ifelse(is.na(hits$taxon_id), paste0("tsn:", hits$itis_tsn),
+    paste0("local:", hits$taxon_id))
+  # A species found by dropping "group" is not a species determination.
+  hits$eligible <- is.na(taxon$taxon_rank) | hits$taxon_rank == taxon$taxon_rank
+  if (grepl("\\b(group|complex)\\b|/", taxon$taxon_name, ignore.case = TRUE)) {
+    genus <- addBenthicData_group_genus(taxon$taxon_name)
+    broader <- !is.na(genus) & hits$taxon_rank == "genus" &
+      tolower(hits$taxon_name) == tolower(genus)
+    hits$status[broader] <- "broader_genus"
+    hits$eligible <- broader | (hits$eligible & tolower(hits$taxon_name) == tolower(taxon$taxon_name))
+  }
+  hits
+}
+
+# The first document is the only parser input. Keep the rest as evidence
+# for the same set of samples, never as additional observations.
+addBenthicData_documents <- function(file, supporting = NULL) {
+  docs <- data.frame(name = file$name, datapath = file$datapath, stringsAsFactors = FALSE)
+  if (nrow(docs) != 1L) stop("Choose one standard workbook.", call. = FALSE)
+  if (NROW(supporting)) {
+    docs <- rbind(docs, supporting[c("name", "datapath")])
+  }
+  if (anyNA(docs) || any(!nzchar(trimws(docs$name))) ||
+      any(!tolower(tools::file_ext(docs$name)) %in% c("xlsx", "pdf", "docx", "csv", "txt", "xls", "doc"))) {
+    stop("Choose PDF, Word, Excel, CSV or text documents.", call. = FALSE)
+  }
+  size <- file.size(docs$datapath)
+  if (anyNA(size) || any(size == 0)) stop("Remove empty files or reselect missing documents.", call. = FALSE)
+  docs$md5 <- unname(tools::md5sum(docs$datapath))
+  if (anyNA(docs$md5)) stop("Cannot read all selected documents.", call. = FALSE)
+  if (anyDuplicated(docs$md5) || anyDuplicated(tolower(docs$name))) {
+    stop("Select each file once and use distinct filenames, including the standard workbook.", call. = FALSE)
+  }
+  docs
+}
+
+addBenthicData_workbook_document <- function(con, file, primary = TRUE) {
   bytes <- readBin(file$datapath, "raw", file.info(file$datapath)$size)
   existing <- DBI::dbGetQuery(
     con,
@@ -57,25 +140,21 @@ addBenthicData_workbook_document <- function(con, file) {
     params = list(list(bytes))
   )
   if (nrow(existing)) return(existing$document_id[[1L]])
-  type <- DBI::dbGetQuery(
-    con,
-    "SELECT document_type_en FROM files.document_types
-     ORDER BY (document_type_id = 1) DESC, document_type_en LIMIT 1"
-  )
-  if (!nrow(type)) stop("No document type is available for the uploaded file.", call. = FALSE)
   path <- file$datapath
   if (tolower(tools::file_ext(path)) != tolower(tools::file_ext(file$name))) {
     path <- tempfile(fileext = paste0(".", tolower(tools::file_ext(file$name))))
     on.exit(unlink(path), add = TRUE)
-    if (!file.copy(file$datapath, path)) stop("Could not stage the original workbook.", call. = FALSE)
+    if (!file.copy(file$datapath, path)) stop("Could not stage ", file$name, call. = FALSE)
   }
   document <- AquaCache::insertACDocument(
-    path = path, name = file$name, type = type$document_type_en[[1L]],
-    description = "Standardized benthic import workbook.",
+    path = path, name = file$name, type = "report",
+    description = if (primary) "Standardized benthic import workbook." else "Supporting benthic laboratory document.",
     tags = c("discrete sample", "benthic laboratory upload"),
     share_with = "public_reader", geoms = NULL, con = con
   )
-  as.integer(document$new_document_id)
+  id <- as.integer(document$new_document_id)
+  if (length(id) != 1L || is.na(id)) stop("Could not attach ", file$name, call. = FALSE)
+  id
 }
 
 addBenthicData_field_parameters <- function(con, media_id) {
@@ -131,7 +210,8 @@ addBenthicData_write_field_values <- function(con, sample_id, target) {
   field_visit_write_results(con, sample_id, results, data.frame())
 }
 
-addBenthicData_save <- function(con, file, data, assignments, review, release_status = "draft") {
+addBenthicData_save <- function(con, file, data, assignments, review, release_status = "draft",
+                                supporting = NULL) {
   if (any(startsWith(data$samples$sample_key, "EXAMPLE-"))) {
     stop("Replace all EXAMPLE- samples before saving.", call. = FALSE)
   }
@@ -143,14 +223,20 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
   }
   if (!release_status %in% c("draft", "released")) stop("Choose a valid release status.", call. = FALSE)
 
+  docs <- addBenthicData_documents(file, supporting)
+  hash <- docs$md5[[1L]]
+  if (!identical(hash, data$file_hash)) stop("The import file changed. Reload the preview.", call. = FALSE)
   write <- function() {
-    # Reserve one identity for this file even when simultaneous first imports
-    # cannot yet see a document row. Take the document lock before sample rows.
-    hash <- unname(tools::md5sum(file$datapath))
-    if (!identical(hash, data$file_hash)) stop("The import file changed. Reload the preview.", call. = FALSE)
-    DBI::dbExecute(con, "SELECT pg_advisory_xact_lock(hashtext('benthic_workbook'), hashtext($1))", params = list(hash))
-    document_id <- addBenthicData_workbook_document(con, file)
-    YGwater:::lock_sample_documents(con, document_id)
+    # All uploads lock shared files in the same order before locking samples.
+    for (key in sort(docs$md5, method = "radix")) {
+      DBI::dbExecute(con, "SELECT pg_advisory_xact_lock(hashtext('benthic_workbook'), hashtext($1))", params = list(key))
+    }
+    docs$document_id <- vapply(seq_len(nrow(docs)), function(i) {
+      addBenthicData_workbook_document(con, docs[i, ], primary = i == 1L)
+    }, integer(1L))
+    document_id <- docs$document_id[[1L]]
+    YGwater:::lock_sample_documents(con, docs$document_id)
+    support <- docs[-1L, c("name", "md5", "document_id"), drop = FALSE]
     source <- DBI::dbGetQuery(
       con, "SELECT import_source_id FROM discrete.import_sources WHERE source_code = 'benthic_workbook' AND active"
     )
@@ -208,7 +294,8 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
       source_document_id = document_id,
       configuration_snapshot = list(observed_sheet = data$sheet,
         reported_sheets = unique(data$reports$source_sheet), original_filename = file$name,
-        workbook_md5 = hash, workbook_format = "AquaLink benthic v1", version = 1L)
+        workbook_md5 = hash, workbook_format = "AquaLink benthic v1", version = 1L,
+        supporting_documents = support)
     )
     saved <- vector("list", nrow(data$samples))
     for (i in seq_len(nrow(data$samples))) {
@@ -249,8 +336,9 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
       }
       DBI::dbExecute(
         con, "INSERT INTO discrete.sample_documents (sample_id, document_id, document_role)
-        VALUES ($1,$2,'supporting') ON CONFLICT (sample_id, document_id) DO NOTHING",
-        params = list(sample_id, document_id)
+        SELECT $1, value::integer, 'supporting' FROM jsonb_array_elements_text($2::jsonb)
+        ON CONFLICT (sample_id, document_id) DO NOTHING",
+        params = list(sample_id, jsonlite::toJSON(docs$document_id, auto_unbox = FALSE))
       )
       analysis_id <- DBI::dbGetQuery(
         con, "INSERT INTO discrete.benthic_analyses (sample_id, lab_sample_no, taxonomist,
@@ -308,13 +396,13 @@ addBenthicData_save <- function(con, file, data, assignments, review, release_st
         stop("A reporting resolution is missing from AquaCache. Check the patch 76 lookup.", call. = FALSE)
       }
     }
-    YGwater:::sync_sample_document_visibility(con, document_ids = document_id)
+    YGwater:::sync_sample_document_visibility(con, document_ids = docs$document_id)
     AquaCache::completeImportRun(con, run_id, summary = list(
       analyses = nrow(saved), new_samples = sum(saved$created_sample), observed_rows = nrow(rows),
       reported_cells = nrow(reports), unmapped_observations = sum(is.na(rows$taxon_id)),
       field_measurements = sum(saved$field_measurements)
     ))
-    list(samples = saved, import_run_id = run_id, document_id = document_id)
+    list(samples = saved, import_run_id = run_id, document_id = document_id, supporting_documents = support)
   }
   if (AquaCache::dbTransCheck(con)) write() else DBI::dbWithTransaction(con, write())
 }

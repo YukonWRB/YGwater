@@ -548,6 +548,7 @@ visit <- function(id, language) {
              ON u.unit_id = p.liquid_unit_id
           ORDER BY p.param_name"
       )
+      moduleData$parameters <- entry_parameters(session$userData$AquaCache, moduleData$parameters)
       moduleData$field_parameter_ids <- DBI::dbGetQuery(
         session$userData$AquaCache,
         "SELECT DISTINCT p.parameter_id
@@ -585,6 +586,7 @@ visit <- function(id, language) {
         session$userData$AquaCache,
         "SELECT result_type_id, result_type
            FROM discrete.result_types
+          WHERE result_type <> 'aquacache'
           ORDER BY result_type"
       )
       moduleData$result_conditions <- DBI::dbGetQuery(

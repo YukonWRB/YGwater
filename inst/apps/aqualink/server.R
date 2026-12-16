@@ -151,6 +151,7 @@ app_server <- function(input, output, session) {
     "addDiscData",
     "addBenthicData",
     "importSetup",
+    "derivedParameters",
     "editSamples",
     "addGuidelines",
     "addSampleSeries",
@@ -237,6 +238,7 @@ app_server <- function(input, output, session) {
     "manageSensors",
     "instrumentMaintenance",
     "instrumentRecords",
+    "derivedParameters",
     "editSamples",
     "addSampleSeries",
     "syncCont",
@@ -1130,6 +1132,7 @@ app_server <- function(input, output, session) {
           session$userData$admin_privs$addDiscData,
           session$userData$admin_privs$addBenthicData,
           session$userData$admin_privs$importSetup,
+          session$userData$admin_privs$derivedParameters,
           session$userData$admin_privs$editSamples,
           session$userData$admin_privs$addSampleSeries,
           session$userData$admin_privs$syncDisc,
@@ -1145,6 +1148,9 @@ app_server <- function(input, output, session) {
         }
         if (!isTRUE(session$userData$admin_privs$addBenthicData)) {
           nav_hide(id = "navbar", target = "addBenthicData")
+        }
+        if (!isTRUE(session$userData$admin_privs$derivedParameters)) {
+          nav_hide(id = "navbar", target = "derivedParameters")
         }
         if (!isTRUE(session$userData$admin_privs$editSamples)) {
           nav_hide(id = "navbar", target = "editSamples")
@@ -1816,6 +1822,7 @@ app_server <- function(input, output, session) {
     ui_loaded$addDiscData <- FALSE
     ui_loaded$addBenthicData <- FALSE
     ui_loaded$importSetup <- FALSE
+    ui_loaded$derivedParameters <- FALSE
     ui_loaded$editSamples <- FALSE
     ui_loaded$addGuidelines <- FALSE
     ui_loaded$addSampleSeries <- FALSE
@@ -1914,6 +1921,7 @@ app_server <- function(input, output, session) {
     "addDiscData",
     "addBenthicData",
     "importSetup",
+    "derivedParameters",
     "editSamples",
     "addSampleSeries",
     "addGuidelines",
@@ -3569,6 +3577,12 @@ WHERE rolname = current_user;"
       ui_loaded$addBenthicData <- TRUE
       addBenthicData("addBenthicData")
     }
+    if (input$navbar == "derivedParameters" &&
+        isTRUE(session$userData$admin_privs$derivedParameters) && !ui_loaded$derivedParameters) {
+      output$derivedParameters_ui <- renderUI(derivedParametersUI("derivedParameters"))
+      ui_loaded$derivedParameters <- TRUE
+      derivedParameters("derivedParameters")
+    }
     if (input$navbar == "editSamples") {
       if (!ui_loaded$editSamples) {
         output$editSamples_ui <- renderUI(editSamplesUI("editSamples"))
@@ -3681,6 +3695,17 @@ WHERE rolname = current_user;"
         reference_config <- reference_table_configs()[[
           reference_table_pages[[reference_page]]
         ]]
+        if (identical(reference_config$key, "location_types") &&
+            "default_media_id" %in% DBI::dbListFields(session$userData$AquaCache,
+              DBI::Id(schema="public", table="location_types"))) {
+          reference_config$columns <- c(reference_config$columns, list(
+            reference_select_field(
+              "default_media_id", "Suggested medium",
+              choices_query = "SELECT media_id AS value, media_type AS label
+                               FROM public.media_types ORDER BY media_type"
+            )
+          ))
+        }
         reference_config$editable <- editable
         output[[output_id]] <- renderUI(referenceTableManagerUI(
           reference_page,

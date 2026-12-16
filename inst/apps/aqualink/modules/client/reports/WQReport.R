@@ -1,3 +1,37 @@
+# Keep one choice per visible location even when it belongs to many groups.
+# OR within a filter, AND across filters. Membership only narrows the picker.
+wq_location_choices <- function(locations, groups, networks, projects, lang) {
+  if (!nrow(locations)) {
+    return(character())
+  }
+  if (length(networks)) {
+    ids <- groups$location_id[
+      groups$kind == "network" & groups$id %in% networks
+    ]
+    locations <- locations[locations$location_id %in% ids, , drop = FALSE]
+  }
+  if (length(projects)) {
+    ids <- groups$location_id[
+      groups$kind == "project" & groups$id %in% projects
+    ]
+    locations <- locations[locations$location_id %in% ids, , drop = FALSE]
+  }
+  if (!nrow(locations)) {
+    return(character())
+  }
+  labels <- if (identical(lang, "Français")) {
+    locations$name_fr
+  } else {
+    locations$name
+  }
+  missing <- is.na(labels) | !nzchar(labels)
+  labels[missing] <- locations$location_code[missing]
+  stats::setNames(
+    as.character(locations$location_id),
+    paste0(locations$location_code, " (", labels, ")")
+  )
+}
+
 WQReportUI <- function(id) {
   ns <- NS(id)
   tagList(
@@ -65,6 +99,7 @@ WQReport <- function(id, mdb_files, language) {
       "date_range_start_AC",
       "date_range_end_AC",
       "format_AC",
+      "result_origin",
       "date_approx_ac",
       "date_approx_eq",
       "date_approx_mode_AC",
@@ -79,6 +114,8 @@ WQReport <- function(id, mdb_files, language) {
       "parameter_groups",
       "stds",
       "stnStds",
+      "networks_AC",
+      "projects_AC",
       "locations_AC",
       "parameters_AC",
       "guidelines_AC",
@@ -95,6 +132,8 @@ WQReport <- function(id, mdb_files, language) {
           {
             saved_inputs[[id]] <- input[[id]]
           },
+          ignoreNULL = !id %in%
+            c("networks_AC", "projects_AC", "locations_AC", "parameters_AC"),
           ignoreInit = TRUE
         )
       })
@@ -220,22 +259,25 @@ WQReport <- function(id, mdb_files, language) {
     output$main <- renderUI({
       req(language$language)
       lang <- language$language
-      locations <- if (isTRUE(ac_metadata_loaded())) {
-        moduleData$AC_locs
-      } else {
-        NULL
-      }
-      location_choices <- if (!is.null(locations) && nrow(locations)) {
-        location_names <- if (identical(lang, "Français")) {
-          locations$name_fr
-        } else {
-          locations$name
+      networks <- saved_input("networks_AC", character())
+      projects <- saved_input("projects_AC", character())
+      group_choices <- function(kind) {
+        if (!ac_metadata_loaded()) {
+          return(character())
         }
-        missing_names <- is.na(location_names) | !nzchar(location_names)
-        location_names[missing_names] <- locations$location_code[missing_names]
-        stats::setNames(
-          as.character(locations$location_id),
-          paste0(locations$location_code, " (", location_names, ")")
+        x <- moduleData$AC_groups
+        x <- x[x$kind == kind & !duplicated(x[c("kind", "id")]), , drop = FALSE]
+        labels <- if (identical(lang, "Français")) x$name_fr else x$name
+        choices <- stats::setNames(as.character(x$id), labels)
+        choices[order(labels)]
+      }
+      location_choices <- if (ac_metadata_loaded()) {
+        wq_location_choices(
+          moduleData$AC_locs,
+          moduleData$AC_groups,
+          networks,
+          projects,
+          lang
         )
       } else {
         character()
@@ -492,6 +534,38 @@ WQReport <- function(id, mdb_files, language) {
         conditionalPanel(
           ns = ns,
           condition = "input.data_source == 'AC' || input.data_source == null",
+          fluidRow(
+            column(
+              6,
+              selectizeInput(
+                ns("networks_AC"),
+                tooltip_label(
+                  tr("network", lang),
+                  "wq_location_filter_help",
+                  lang
+                ),
+                choices = group_choices("network"),
+                selected = networks,
+                multiple = TRUE,
+                width = "100%"
+              )
+            ),
+            column(
+              6,
+              selectizeInput(
+                ns("projects_AC"),
+                tooltip_label(
+                  tr("project", lang),
+                  "wq_location_filter_help",
+                  lang
+                ),
+                choices = group_choices("project"),
+                selected = projects,
+                multiple = TRUE,
+                width = "100%"
+              )
+            )
+          ),
           selectizeInput(
             ns("locations_AC"),
             tooltip_label(
@@ -500,11 +574,20 @@ WQReport <- function(id, mdb_files, language) {
               lang
             ),
             choices = location_choices,
-            selected = saved_input("locations_AC", character()),
+            selected = intersect(
+              saved_input("locations_AC", character()),
+              unname(location_choices)
+            ),
             multiple = TRUE,
             width = "100%"
           ),
           uiOutput(ns("AC_selectors_ui")),
+          selectizeInput(
+            ns("result_origin"),
+            tooltip_label(tr("disc_origin", lang), "disc_origin_help", lang),
+            choices = result_origin_choices(lang),
+            selected = saved_input("result_origin", "both")
+          ),
           uiOutput(ns("AC_guidelines_ui"))
         ),
         uiOutput(ns("SD_inputs_ui")),
@@ -661,6 +744,25 @@ WQReport <- function(id, mdb_files, language) {
                 "INNER JOIN discrete.results AS r ON r.sample_id = s.sample_id",
                 "ORDER BY l.location_code"
               )
+            )
+            # Load membership once per connection, separately to avoid a
+            # network × project join for each result at a location.
+            moduleData$AC_groups <- DBI::dbGetQuery(
+              con,
+              "SELECT ln.location_id, 'network' AS kind, n.network_id AS id, n.name,
+                      COALESCE(NULLIF(n.name_fr, ''), n.name) AS name_fr
+               FROM public.locations_networks ln JOIN public.networks n USING(network_id)
+               WHERE ln.location_id = ANY($1::integer[])
+               UNION ALL
+               SELECT lp.location_id, 'project', p.project_id, p.name,
+                      COALESCE(NULLIF(p.name_fr, ''), p.name)
+               FROM public.locations_projects lp JOIN public.projects p USING(project_id)
+               WHERE lp.location_id = ANY($1::integer[])",
+              params = list(paste0(
+                "{",
+                paste(moduleData$AC_locs$location_id, collapse = ","),
+                "}"
+              ))
             )
             moduleData$AC_params <- DBI::dbGetQuery(
               con,
@@ -872,6 +974,29 @@ WQReport <- function(id, mdb_files, language) {
         }
       )
     })
+
+    observeEvent(
+      list(input$networks_AC, input$projects_AC),
+      {
+        req(ac_metadata_loaded(), identical(selected_data_source(), "AC"))
+        choices <- wq_location_choices(
+          moduleData$AC_locs,
+          moduleData$AC_groups,
+          input$networks_AC,
+          input$projects_AC,
+          language$language
+        )
+        keep <- intersect(as.character(input$locations_AC), unname(choices))
+        saved_inputs$locations_AC <- keep
+        updateSelectizeInput(
+          session,
+          "locations_AC",
+          choices = choices,
+          selected = keep
+        )
+      },
+      ignoreInit = TRUE
+    )
 
     ac_choices_for <- function(
       available,
@@ -1106,6 +1231,20 @@ WQReport <- function(id, mdb_files, language) {
       ignoreNULL = FALSE
     )
 
+    # Store explicit IDs so saved sets reproduce the selected parameters.
+    observeEvent(input$all_parameters_AC, {
+      req(identical(selected_data_source(), "AC"), ac_metadata_loaded())
+      available <- ac_selector_choices()$parameters
+      updateSelectizeInput(
+        session,
+        "parameters_AC",
+        selected = as.character(available)
+      )
+    })
+    observeEvent(input$clear_parameters_AC, {
+      updateSelectizeInput(session, "parameters_AC", selected = character())
+    })
+
     output$AC_selectors_ui <- renderUI({
       req(language$language)
       if (
@@ -1148,13 +1287,25 @@ WQReport <- function(id, mdb_files, language) {
       }
       tagList(
         binding_marker("selectors_ready", selectors_ready),
+        tags$div(
+          class = "d-flex flex-wrap align-items-baseline gap-2 mb-1",
+          tags$label(
+            `for` = ns("parameters_AC-selectized"),
+            tooltip_label(
+              tr("select_params", language$language),
+              "wq_tooltip_parameters",
+              language$language
+            )
+          ),
+          actionLink(
+            ns("all_parameters_AC"),
+            tr("wq_select_all_parameters", language$language)
+          ),
+          actionLink(ns("clear_parameters_AC"), tr("clear", language$language))
+        ),
         selectizeInput(
           ns("parameters_AC"),
-          tooltip_label(
-            tr("select_params", language$language),
-            "wq_tooltip_parameters",
-            language$language
-          ),
+          NULL,
           choices = parameter_choices,
           selected = intersect(
             as.character(selected_input("parameters_AC")),
@@ -2222,6 +2373,7 @@ WQReport <- function(id, mdb_files, language) {
                   parameter_ids = req$parameter_ids,
                   matrix_state_ids = req$matrix_state_ids,
                   sample_fraction_ids = req$sample_fraction_ids,
+                  result_origin = req$result_origin,
                   guideline_ids = req$guideline_ids,
                   date_approx = req$date_approx,
                   date_range = req$date_range,
@@ -2413,6 +2565,11 @@ WQReport <- function(id, mdb_files, language) {
         req$parameter_ids <- input$parameters_AC
         req$matrix_state_ids <- input$matrix_states_AC
         req$sample_fraction_ids <- input$sample_fractions_AC
+        req$result_origin <- if (length(input$result_origin)) {
+          input$result_origin
+        } else {
+          "both"
+        }
         req$guideline_ids <- if (length(input$guidelines_AC)) {
           input$guidelines_AC
         } else {

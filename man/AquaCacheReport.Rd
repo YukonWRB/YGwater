@@ -24,7 +24,8 @@ AquaCacheReport(
   format = c("by_date", "by_location", "by_parameter"),
   matrix_state_ids = NULL,
   sample_fraction_ids = NULL,
-  date_range = NULL
+  date_range = NULL,
+  result_origin = "both"
 )
 }
 \arguments{
@@ -91,6 +92,8 @@ an empty vector includes every sample fraction.}
 \item{date_range}{Optional inclusive pair of start and end dates. When
 supplied, every eligible sample collected in the interval is included;
 \code{date_approx} is not used. Range reports identify columns by sample.}
+
+\item{result_origin}{Choose "both", "prefer_aquacache", "prefer_reported", "aquacache" or "reported" within each visible sample and chemical scope.}
 }
 \value{
 An invisible list with \code{xlsx_path}, \code{map_path}, \code{map_assets_path}

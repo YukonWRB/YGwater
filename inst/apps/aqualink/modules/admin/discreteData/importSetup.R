@@ -1262,12 +1262,13 @@ importSetup <- function(id, language) {
            LEFT JOIN public.units ug ON ug.unit_id = p.gas_unit_id
            LEFT JOIN public.units una ON una.unit_id = p.not_applicable_unit_id
           ORDER BY p.param_name"
-      )
+      ) |> entry_parameters(con = con)
     })
     result_types <- DBI::dbGetQuery(
       con,
       "SELECT result_type_id, result_type
          FROM discrete.result_types
+        WHERE result_type <> 'aquacache'
         ORDER BY result_type"
     )
     result_conditions <- DBI::dbGetQuery(

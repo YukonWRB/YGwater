@@ -39,6 +39,7 @@
 #' @param result_targets Optional analytical target/material IDs or names.
 #' @param endpoint_modes Optional endpoint determination modes to include.
 #' @param endpoint_ph Optional finite endpoint pH values to include.
+#' @param result_origin Choose "both", "prefer_aquacache", "prefer_reported", "aquacache" or "reported" within each visible sample and chemical scope.
 #' @param analysis_conditions Optional JSON object or named list of exact analysis conditions.
 #' @param include_blanks Should blank samples be included? Only applies to AquaCache and defaults to TRUE for backward compatibility.
 #' @param duplicate_action How AquaCache duplicate/replicate samples should be
@@ -109,7 +110,8 @@ plotDiscrete <- function(
   result_targets = NULL,
   endpoint_modes = NULL,
   endpoint_ph = NULL,
-  analysis_conditions = NULL
+  analysis_conditions = NULL,
+  result_origin = "both"
 ) {
   # testing params
   # start = "2010-05-12"
@@ -1715,7 +1717,10 @@ ORDER BY ag.result_id, ag.guideline_id;"
                 r.result_speciation_id, r.result_target_id, r.endpoint_mode,
                 r.endpoint_ph, r.analysis_conditions, r.analysis_conditions_key,
                 r.matrix_state_id, r.lab_report_no, r.lab_sample_no,
-                r.grade_type_id, r.approval_type_id
+                r.grade_type_id, r.approval_type_id,
+                CASE WHEN r.result_type_id = (SELECT result_type_id FROM discrete.result_types
+                                             WHERE result_type='aquacache')
+                     THEN to_jsonb(r)->>'derived_from' END AS derived_from
          FROM selected_samples AS s
          INNER JOIN discrete.results AS r ON r.sample_id = s.sample_id
          WHERE ",
@@ -1745,6 +1750,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
          spec.result_speciation, target.result_target,
          r.matrix_state_id,
          rt.result_type,
+         r.derived_from,
          rc.result_condition AS result_condition_label,
          rvt.result_value_type,
          sf.sample_fraction,
@@ -1791,7 +1797,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
          l.name,
          l.name_fr,
          p.param_name,
-         p.param_name_fr,
+         COALESCE(NULLIF(p.param_name_fr, ''), p.param_name) AS param_name_fr,
          u.units
        FROM selected_results AS r
        INNER JOIN selected_samples AS s ON r.sample_id = s.sample_id
@@ -1866,6 +1872,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
     )
 
     samples <- DBI::dbGetQuery(AC, samp_query, params = query_params)
+    samples <- select_result_origin(samples, result_origin)
 
     if (any(samples$replicate_group_count > 1L)) {
       ambiguous_sample_ids <- unique(samples$sample_id[
@@ -1920,7 +1927,7 @@ ORDER BY ag.result_id, ag.guideline_id;"
     data <- samples
     chemistry_data <- data[,
       c(
-        chemistry_identity_columns(),
+        intersect("derived_from", names(data)), chemistry_identity_columns(),
         "result_speciation",
         "result_target",
         "analysis_conditions"
