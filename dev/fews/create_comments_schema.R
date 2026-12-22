@@ -138,7 +138,7 @@ DBI::dbExecute(
 )
 
 
-archive_dir <- "REDACTED_PATH"
+archive_dir <- Sys.getenv("FORECAST_ARCHIVE_DIR", unset = NA_character_)
 
 folders <- list.dirs(archive_dir, full.names = FALSE, recursive = FALSE)
 

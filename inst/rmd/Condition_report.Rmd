@@ -741,11 +741,11 @@ tryCatch({
 
 if (MESH ){
   #today's files if exists:
-  MESHfiles <- list.files("REDACTED_PATH", pattern= paste0(".*", gsub("-", "", as.character(Sys.Date())), "*\\.*csv"))
+  MESHfiles <- list.files(Sys.getenv("MESH_OUTPUT_DIR", unset = NA_character_), pattern= paste0(".*", gsub("-", "", as.character(Sys.Date())), "*\\.*csv"))
   
   #Yesterday's files if that fails:
   if (length(MESHfiles) == 0) {
-    MESHfiles <- list.files("REDACTED_PATH", pattern= paste0(".*", gsub("-", "", as.character(Sys.Date()-1)), "*\\.*csv"))
+    MESHfiles <- list.files(Sys.getenv("MESH_OUTPUT_DIR", unset = NA_character_), pattern= paste0(".*", gsub("-", "", as.character(Sys.Date()-1)), "*\\.*csv"))
   }
   #At this point if there are no MESH files for today or yesterday MESHfiles is a character vector of length 0.
   
@@ -753,7 +753,7 @@ if (MESH ){
   tryCatch({ #tryCatch in case there is no MESH to get.
     files <- data.frame(YEAR=NA)
     for (i in 1:length(MESHfiles)){
-      add <- read.csv(paste0("REDACTED_PATH", MESHfiles[i]))
+      add <- read.csv(file.path(Sys.getenv("MESH_OUTPUT_DIR"), MESHfiles[i]))
       files <- dplyr::full_join(files, add)
     }
     files <- dplyr::mutate(files, Date = as.Date(JDAY, origin = paste0(lubridate::year(Sys.Date())-1, "-12-31")), .keep = "unused") 
@@ -986,13 +986,13 @@ The following images represent precipitation in and around Yukon. Each image int
 
 ```{r HRDPA, eval=TRUE, echo=FALSE, message=FALSE, warning=FALSE, fig.height=4.15, fig.width=7, results='asis'}
 tryCatch({
-  wxfiles<- list.files("REDACTED_PATH", pattern="\\.png$")
+  wxfiles<- list.files(Sys.getenv("WEATHER_PLOTS_DIR", unset = NA_character_), pattern="\\.png$")
   par(mar=c(0,0,0,0)) #sets the plot margins to 0 - important
   
-  imager::load.image(paste0("REDACTED_PATH", wxfiles[length(wxfiles)])) %>% imager::crop.borders(nx=0, ny=18) %>% plot(axes=FALSE)
+  imager::load.image(paste0(Sys.getenv("WEATHER_PLOTS_DIR", unset = NA_character_), wxfiles[length(wxfiles)])) %>% imager::crop.borders(nx=0, ny=18) %>% plot(axes=FALSE)
   
   cat("  \n  \n  ")
-  imager::load.image(paste0("REDACTED_PATH", wxfiles[length(wxfiles)-2])) %>% imager::crop.borders(nx=0, ny=18) %>% plot(axes=FALSE)
+  imager::load.image(paste0(Sys.getenv("WEATHER_PLOTS_DIR", unset = NA_character_), wxfiles[length(wxfiles)-2])) %>% imager::crop.borders(nx=0, ny=18) %>% plot(axes=FALSE)
 }, error=function(e) {
   cat("HRDPA images cannot be fetched from the YG server. Are you on a different network?  \n  \n  ")
 })
