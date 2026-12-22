@@ -34,7 +34,11 @@ function(req, res) {
       return(list(error = "Authentication required"))
     }
     req$user <- Sys.getenv("APIaquacacheUser", "public_reader") # default to public_reader if not set. Set on CI to run with test database, otherwise uses public_reader.
-    req$password <- Sys.getenv("APIaquacachePass", "REDACTED")
+    req$password <- Sys.getenv("APIaquacachePass")
+    if (!nzchar(req$password)) {
+      res$status <- 503
+      return(list(error = "Public access is not configured"))
+    }
     return(plumber::forward())
   }
 

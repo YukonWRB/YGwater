@@ -42,7 +42,7 @@ v2_resolve_credentials <- function(request) {
   if (is.null(hdr) || length(hdr) == 0L || !nzchar(hdr)) {
     return(list(
       user = Sys.getenv("APIaquacacheUser", "public_reader"),
-      password = Sys.getenv("APIaquacachePass", "REDACTED")
+      password = Sys.getenv("APIaquacachePass")
     ))
   }
 
@@ -69,6 +69,9 @@ v2_resolve_credentials <- function(request) {
 }
 
 v2_open_connection <- function(credentials) {
+  if (!isTRUE(nzchar(credentials$password, keepNA = TRUE))) {
+    return(structure("Database credentials are not configured", class = "try-error"))
+  }
   try(
     YGwater::AquaConnect(
       username = credentials$user,
