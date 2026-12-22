@@ -787,30 +787,30 @@ fetch_historic_range_timeseries_metadata <- function(con, timeseries_ids) {
 
 #' @noRd
 eqwin_db_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("EQWIN_DB", unset = NA_character_)
 }
 
 #' @noRd
 yown_master_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_MASTER_FILE", unset = NA_character_)
 }
 
 #' @noRd
 yown_tracking_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_TRACKING_FILE", unset = NA_character_)
 }
 
 #' @noRd
 yown_dropbox_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_DROPBOX_DIR", unset = NA_character_)
 }
 
 #' @noRd
 yown_active_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_ACTIVE_DIR", unset = NA_character_)
 }
 
 #' @noRd
 yown_wdc_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_WDC_PATH", unset = NA_character_)
 }

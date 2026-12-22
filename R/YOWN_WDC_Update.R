@@ -53,7 +53,7 @@ YOWN_WDC_Update <- function(
     utils::write.csv(bgs_ts, file = paste0(WDC_struc, i, "\\", i, "_bgs.csv"))
     
     # Copy most current version of grade key
-    file.copy(from = "REDACTED_PATH",
+    file.copy(from = Sys.getenv("YOWN_GRADE_KEY"),
               to = paste0(WDC_struc, i, "\\grade_key.txt"),
               overwrite = TRUE)
     
@@ -61,15 +61,15 @@ YOWN_WDC_Update <- function(
     # Generate plots
     YOWNplot(AQID = i,
              stats = FALSE,
-             saveTo = paste0("REDACTED_PATH"))
+             saveTo = WDC_struc)
     
     YOWNplot(AQID = i,
              stats = "ribbon",
-             saveTo = paste0("REDACTED_PATH"))
+             saveTo = WDC_struc)
     
     YOWNplot(AQID = i,
              stats = "line",
-             saveTo = paste0("REDACTED_PATH"))
+             saveTo = WDC_struc)
     
     # Remove i from YOWNIDs
     YOWNIDs <- YOWNIDs[-which(YOWNIDs == i)]

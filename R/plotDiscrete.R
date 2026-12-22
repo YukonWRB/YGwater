@@ -91,8 +91,7 @@ plotDiscrete <- function(
   # dbSource = "EQ"
   # lang = "en"
   # dbCon = NULL
-  # dbPath = "REDACTED_PATH"
-  # dbPath = "REDACTED_PATH"
+  # dbPath = Sys.getenv("EQWIN_PLOT_DB", unset = NA_character_)
 
   # start <- "2024-06-09"
   # end <- "2024-10-09"
@@ -113,7 +112,7 @@ plotDiscrete <- function(
   # guideline_scale = 1
   # dbSource = "EQ"
   # lang = "en"
-  # dbPath = "REDACTED_PATH"
+  # dbPath = Sys.getenv("EQWIN_REPORT_DB", unset = NA_character_)
 
   # testing parameters for aquacache
   # start <- "2020-01-01"
@@ -136,7 +135,7 @@ plotDiscrete <- function(
   # target_datetime = FALSE
   # guideline_scale = 1
   # dbSource = "AC"
-  # dbPath = "REDACTED_PATH"
+  # dbPath = Sys.getenv("EQWIN_REPORT_DB", unset = NA_character_)
   # target_datetime = TRUE
 
   # initial checks, connection, and validations #######################################################################################
