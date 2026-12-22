@@ -24,7 +24,7 @@ test_that("sample association synchronization changes only selected links", {
 test_that("sample document saves retain existing link metadata in the current schema", {
   skip_if(Sys.getenv("YGWATER_TEST_IMPORT_DB") != "true", "testdb integration opt-in required")
   env <- edit_samples_module_environment()
-  con <- AquaCache::AquaConnect(name = "testdb", host = "REDACTED", check = FALSE, silent = TRUE)
+  con <- AquaCache::AquaConnect(name = "testdb", host = Sys.getenv("aquacacheTestHost", "127.0.0.1"), check = FALSE, silent = TRUE)
   on.exit(DBI::dbDisconnect(con))
   DBI::dbBegin(con)
   on.exit(DBI::dbRollback(con), add = TRUE, after = FALSE)

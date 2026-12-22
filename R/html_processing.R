@@ -21,11 +21,7 @@ html_processing <- function(
   repo = yown_active_path()
 ) {
   # Debug params
-  # file <- "REDACTED_PATH"
   # aq_upload <- TRUE
-  # master_sheet <- "REDACTED_PATH"
-  # logger_tracking <- "REDACTED_PATH"
-  # dropbox <- "REDACTED_PATH"
   # repo <- yown_active_path()
 
   # Ensure the 'file' has extension .html (last part of the string)
@@ -417,7 +413,7 @@ html_processing <- function(
   #Move the html, making two copies
   year <- substr(max(final_data$Date), 1, 4) #Last year on record in the file
   dirs <- list.dirs(
-    "REDACTED_PATH",
+    Sys.getenv("YOWN_ACTIVE_DIR", unset = NA_character_),
     full.names = FALSE,
     recursive = FALSE
   )
@@ -431,7 +427,7 @@ html_processing <- function(
 
   #Make a new folder for the year if it does not yet exist
   suppressWarnings(dir.create(paste0(
-    "REDACTED_PATH",
+    Sys.getenv("YOWN_SOURCE_DIR", unset = NA_character_),
     dir,
     "/Logger files and notes/",
     year

@@ -10,7 +10,8 @@ from shapely.geometry import Point
 # PROJECT SETTINGS
 # ------------------------------------------------------------
 
-project_dir = Path(r"REDACTED_PATH")
+import os
+project_dir = Path(os.environ["BASINS_PROJECT_DIR"])
 
 basin_file = project_dir / "test_basin.gpkg"
 

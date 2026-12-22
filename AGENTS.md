@@ -14,7 +14,7 @@ Check `git status --short --branch` before editing. Preserve existing changes an
 - Use `session$userData$AquaCache` for normal module queries, writes, and downloads. Read it inside the reactive, observer, or handler when the operation runs. Pass it explicitly as `con` to helpers. `server.R` manages the handle across login, logout, and session shutdown, so leave connection creation, replacement, and disconnection to the session owner.
 - `session$userData$AquaCache_version()` changes when the handle is replaced. Depend on it when loading role- or database-dependent options and state. Discard stale results when a request or connection version has changed. Keep permission-sensitive cached data session-scoped. For data intended to be shared across sessions, use the connection identity and invalidation patterns in `modules/cache_functions.R`.
 - A configured account other than `public_reader` is automatically signed in on a non-public launch and starts at the visualization home. Update `modules/modulePrivilegeRequirements.R` when adding or changing an admin module's access requirements. Preserve read-only access where the catalogue defines it. Check write privileges in server handlers and use the current user's PostgreSQL role and row-level security for all operations.
-- Local credentials are in `C:/Users/gtdelapl/Documents/.Renviron`. Keep passwords out of logs, fixtures, and commits. `YGwater::AquaConnect()` and `AquaCache::AquaConnect()` have different behavior. Check the owning implementation and explicitly select the host and database for standalone work. Do not connect to production (`REDACTED`) unless explicitly requested. Do not write to the development database at `REDACTED` without explicit authorization.
+- Load local credentials from your private environment. Keep passwords out of logs, fixtures, and commits. `YGwater::AquaConnect()` and `AquaCache::AquaConnect()` have different behavior. Check the owning implementation and explicitly select the host and database for standalone work. Do not connect to production unless explicitly requested. Do not write to the development database without explicit authorization.
 - Verify the target AquaCache patch and installed package versions for schema-dependent work. For example, timeseries discovery consumes the AquaCache adapter registry through `getTimeseriesDiscoverySources()` and `discoverTimeseries()`. Keep provider discovery paired with fetch adapters and derive fields from the registry metadata in `findTimeseries.R`. Provider credentials entered there are temporary.
 
 ## Background work
@@ -42,10 +42,10 @@ Check `git status --short --branch` before editing. Preserve existing changes an
 
 ```r
 pkgload::load_all(".", quiet = TRUE)
-stopifnot(readRenviron("C:/Users/gtdelapl/Documents/.Renviron"))
+stopifnot(readRenviron(path.expand("~/.Renviron")))
 test_host <- Sys.getenv("aquacacheTestHost")
 test_db <- Sys.getenv("aquacacheTestName")
-stopifnot(nzchar(test_host), nzchar(test_db), test_host != "REDACTED")
+stopifnot(nzchar(test_host), nzchar(test_db), nzchar(Sys.getenv("aquacacheHostProd")), test_host != Sys.getenv("aquacacheHostProd"))
 
 app_dir <- file.path("inst", "apps", "aqualink")
 source(file.path(app_dir, "YGwater_globals.R"))

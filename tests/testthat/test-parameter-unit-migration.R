@@ -58,7 +58,7 @@ parameter_unit_migration_test_connection <- function() {
 
   con <- AquaCache::AquaConnect(
     name = "aquacache",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"),
     username = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass"),
@@ -73,7 +73,7 @@ parameter_unit_migration_test_connection <- function() {
         WHERE item = 'Last patch number') AS patch"
   )
   expect_identical(identity$database_name[[1]], "aquacache")
-  expect_identical(identity$server_address[[1]], "REDACTED/32")
+  expect_identical(identity$server_address[[1]], paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"))
   expect_gte(as.integer(identity$patch[[1]]), 73L)
   con
 }

@@ -26,7 +26,7 @@ test_that("AquaLink scopes equipment models and records explicit slot states", {
   )
   con <- AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass"),
     silent = TRUE

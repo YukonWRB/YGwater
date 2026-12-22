@@ -11,7 +11,7 @@
 #' @param dbUser Username for the aquacache database. Default is pulled from the .Renviron file.
 #' @param dbPass Password for the aquacache database. Default is pulled from the .Renviron file.
 #' @param network_check Optional: a path to a network location to check if the app is run internally or externally. If the app can see the path, some additional functionality is enabled, such as log in by admin roles. Default is FALSE, which means no check is performed and the app assumes it's running internally without access to all features.
-#' @param accessPaths Paths to the folders where EQWin databases are stored. Default is "REDACTED_PATH". The function will search for all *.mdb files in this folder (but not its sub-folders) and list them as options.
+#' @param accessPaths Paths to the folders where EQWin databases are stored. Default is Sys.getenv("EQWIN_DIR_1", unset = NA_character_). The function will search for all *.mdb files in this folder (but not its sub-folders) and list them as options.
 #' @param logout_timer_min Auto logout timer, in minutes.
 #' @param server Set to TRUE to run on Shiny Server, otherwise FALSE to run locally.
 #' @param analytics FALSE (no analytics) or path to an HTML file containing analytics code to insert into the app, such as a matomo analytics script. If a file in the package's inst directory, point to it as `system.file("apps/aqualink/www/html/matomo.html", package = "YGwater")`. This file will be called within the main UI as `tags$head(includeHTML(file))`. Default is FALSE.
@@ -31,8 +31,8 @@ AquaLink <- function(
   dbUser = Sys.getenv("aquacacheUser"),
   dbPass = Sys.getenv("aquacachePass"),
   accessPaths = c(
-    "REDACTED_PATH",
-    "REDACTED_PATH"
+    Sys.getenv("EQWIN_DIR_1", unset = NA_character_),
+    Sys.getenv("EQWIN_DIR_2", unset = NA_character_)
   ),
   network_check = FALSE,
   logout_timer_min = 10,
@@ -298,14 +298,14 @@ AquaLink <- function(
   test_exists <- FALSE
   if (!public) {
     dbs <- DBI::dbGetQuery(con, "SELECT datname FROM pg_catalog.pg_database;")
-    if ("testdb" %in% dbs$datname) {
-      # Check if the user 'tester' can log in with password 'REDACTED'
+    if (nzchar(Sys.getenv("aquacacheTesterPass")) && "testdb" %in% dbs$datname) {
+      # Use only the separately provisioned test account.
       tryCatch(
         {
           test_con <- AquaConnect(
             name = 'testdb',
             username = 'tester',
-            password = 'REDACTED',
+            password = Sys.getenv("aquacacheTesterPass"),
             silent = TRUE,
             host = dbHost,
             port = dbPort

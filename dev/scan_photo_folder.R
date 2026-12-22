@@ -1727,9 +1727,9 @@ if (sys.nframe() == 0L && !interactive()) {
 }
 
 # Interactive use only (e.g. sourcing in RStudio); not run by Rscript/FEWS
-if (interactive()) {
+if (interactive() && nzchar(Sys.getenv("YGWATER_PHOTO_FOLDER"))) {
   scan_photo_folder(
-    folder = "REDACTED_PATH",
+    folder = Sys.getenv("YGWATER_PHOTO_FOLDER"),
     output = "C:\\Users\\esniede\\Pictures\\output"
   )
 }

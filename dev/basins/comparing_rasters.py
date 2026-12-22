@@ -4,7 +4,8 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 
 
-project_dir = Path(r"REDACTED_PATH")
+import os
+project_dir = Path(os.environ["BASINS_PROJECT_DIR"])
 tile_dir = project_dir / "code" / "basin_tiles" / "dem_tiles"
 basin_success = (project_dir / "dtm_2.tif")
 basin_fail = (tile_dir / "hb5_8050227070_dem.tif")

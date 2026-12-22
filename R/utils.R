@@ -634,7 +634,7 @@ lengthenLanguage <- function(language) {
 #' @keywords internal
 #' @noRd
 eqwin_db_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("EQWIN_DB", unset = NA_character_)
 }
 
 #' Get the default YOWN master workbook path
@@ -643,7 +643,7 @@ eqwin_db_path <- function() {
 #' @keywords internal
 #' @noRd
 yown_master_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_MASTER_FILE", unset = NA_character_)
 }
 
 #' Get the default YOWN logger tracking workbook path
@@ -652,7 +652,7 @@ yown_master_path <- function() {
 #' @keywords internal
 #' @noRd
 yown_tracking_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_TRACKING_FILE", unset = NA_character_)
 }
 
 #' Get the default YOWN logger dropbox path
@@ -661,7 +661,7 @@ yown_tracking_path <- function() {
 #' @keywords internal
 #' @noRd
 yown_dropbox_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_DROPBOX_DIR", unset = NA_character_)
 }
 
 #' Get the default active YOWN wells directory
@@ -670,7 +670,7 @@ yown_dropbox_path <- function() {
 #' @keywords internal
 #' @noRd
 yown_active_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_ACTIVE_DIR", unset = NA_character_)
 }
 
 #' Get the default YOWN Water Data Catalogue directory
@@ -679,5 +679,5 @@ yown_active_path <- function() {
 #' @keywords internal
 #' @noRd
 yown_wdc_path <- function() {
-  "REDACTED_PATH"
+  Sys.getenv("YOWN_WDC_PATH", unset = NA_character_)
 }

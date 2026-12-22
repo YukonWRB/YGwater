@@ -92,7 +92,7 @@ test_that("AquaLink checks, sizes and shuts down its application-wide mirai pool
   )) {
     cores <- case$cores
     result <- launcher$AquaLink(
-      dbHost = "REDACTED",
+      dbHost = "192.0.2.10",
       workers = case$workers,
       server = case$server
     )
@@ -125,7 +125,7 @@ test_that("AquaLink checks, sizes and shuts down its application-wide mirai pool
     .Machine$integer.max + 1
   )) {
     expect_error(
-      launcher$AquaLink(dbHost = "REDACTED", workers = workers),
+      launcher$AquaLink(dbHost = "192.0.2.10", workers = workers),
       "positive whole number",
       fixed = TRUE
     )
@@ -134,7 +134,7 @@ test_that("AquaLink checks, sizes and shuts down its application-wide mirai pool
   for (package in c("mirai", "promises", "parallelly")) {
     missing_package <- package
     expect_error(
-      launcher$AquaLink(dbHost = "REDACTED"),
+      launcher$AquaLink(dbHost = "192.0.2.10"),
       "Missing package",
       fixed = TRUE
     )

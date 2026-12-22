@@ -1,6 +1,6 @@
 test_that("continuous review shows each overlay for its matching series and time window", {
   skip_if(Sys.getenv("aquacacheTestName") != "testdb", "requires testdb")
-  stopifnot(Sys.getenv("aquacacheTestHost") != "REDACTED")
+  stopifnot(nzchar(Sys.getenv("aquacacheHostProd")), Sys.getenv("aquacacheTestHost") != Sys.getenv("aquacacheHostProd"))
   con <- test_AquaConnect()
   on.exit(DBI::dbDisconnect(con), add = TRUE)
   stopifnot(DBI::dbGetQuery(con, "SELECT current_database()")[[1L]] == "testdb")

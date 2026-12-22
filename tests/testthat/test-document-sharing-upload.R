@@ -13,7 +13,7 @@ test_that("workbook uploads snapshot actual sharing and roll back late failures"
   )
   con <- AquaCache::AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )
@@ -128,7 +128,7 @@ test_that("workbook uploads snapshot actual sharing and roll back late failures"
   request <- list(
     config = list(
       dbName = "testdb",
-      dbHost = "REDACTED",
+      dbHost = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
       dbPort = Sys.getenv("aquacachePort", "5432"),
       dbUser = Sys.getenv("aquacacheAdminUser"),
       dbPass = Sys.getenv("aquacacheAdminPass")
