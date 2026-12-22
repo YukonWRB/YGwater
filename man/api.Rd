@@ -15,7 +15,7 @@ api(
   dbUser = Sys.getenv("aquacacheUser"),
   dbPass = Sys.getenv("aquacachePass"),
   publicDbUser = Sys.getenv("aquacachePublicUser", "public_reader"),
-  publicDbPass = Sys.getenv("aquacachePublicPass", "REDACTED"),
+  publicDbPass = Sys.getenv("aquacachePublicPass"),
   logRequests = TRUE,
   workers = parallel::detectCores(-2),
   run = TRUE
@@ -50,8 +50,7 @@ is taken from the environment variable 'aquacachePublicUser', falling back
 to 'public_reader'.}
 
 \item{publicDbPass}{The password for anonymous public API requests. Default
-is taken from the environment variable 'aquacachePublicPass', falling back
-to 'aquacache'.}
+is taken from the environment variable 'aquacachePublicPass'.}
 
 \item{logRequests}{Whether to log API requests to
 \code{application.api_requests}. Logging failures are ignored so API responses

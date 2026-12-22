@@ -146,8 +146,7 @@ api_run_with_httpuv_retry <- function(expr, env = parent.frame()) {
 #'   is taken from the environment variable 'aquacachePublicUser', falling back
 #'   to 'public_reader'.
 #' @param publicDbPass The password for anonymous public API requests. Default
-#'   is taken from the environment variable 'aquacachePublicPass', falling back
-#'   to 'aquacache'.
+#'   is taken from the environment variable 'aquacachePublicPass'.
 #' @param logRequests Whether to log API requests to
 #'   `application.api_requests`. Logging failures are ignored so API responses
 #'   are not blocked by logging table, schema, or privilege problems.
@@ -177,7 +176,7 @@ api <- function(
   dbUser = Sys.getenv("aquacacheUser"),
   dbPass = Sys.getenv("aquacachePass"),
   publicDbUser = Sys.getenv("aquacachePublicUser", "public_reader"),
-  publicDbPass = Sys.getenv("aquacachePublicPass", "REDACTED"),
+  publicDbPass = Sys.getenv("aquacachePublicPass"),
   logRequests = TRUE,
   workers = parallel::detectCores(-2),
   run = TRUE
