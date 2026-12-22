@@ -230,7 +230,8 @@ library(ggmap)
 
 # Get terrain basemap from Stamen Maps
 
-ggmap::register_stadiamaps("REDACTED")
+stopifnot(nzchar(Sys.getenv("STADIA_MAPS_API_KEY")))
+ggmap::register_stadiamaps(Sys.getenv("STADIA_MAPS_API_KEY"))
 
 terrain_map <- get_stadiamap(
     bbox = c(left = -142, bottom = 59, right = -123, top = 69),

@@ -3,11 +3,12 @@ import psycopg2
 from psycopg2 import sql
 from functools import wraps
 import ssl
+import os
 
 app = Flask(__name__)
 
 # Simple API key validation
-API_KEYS = {'your_api_key': 'user_role'}
+API_KEYS = {os.environ["YGWATER_API_KEY"]: True}
 
 def require_api_key(f):
     @wraps(f)
@@ -22,11 +23,11 @@ def require_api_key(f):
 # Database connection
 def get_db_connection():
     conn = psycopg2.connect(
-        dbname='your_dbname',
-        user='your_dbuser',
-        password='your_dbpassword',
-        host='your_dbhost',
-        port='your_dbport'
+        dbname=os.environ["aquacacheName"],
+        user=os.environ["aquacacheUser"],
+        password=os.environ["aquacachePass"],
+        host=os.environ["aquacacheHost"],
+        port=os.environ["aquacachePort"]
     )
     return conn
 
