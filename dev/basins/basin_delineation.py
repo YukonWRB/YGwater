@@ -20,7 +20,8 @@ import gc
 
 wbe = wbw.WbEnvironment()
 
-project_dir = Path(r"REDACTED_PATH")
+import os
+project_dir = Path(os.environ["BASINS_PROJECT_DIR"])
 
 candidate_file = (
     project_dir /

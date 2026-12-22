@@ -21,12 +21,11 @@ xle_processing <- function(
   dropbox = yown_dropbox_path(),
   repo = yown_active_path()
 ) {
-  # file = "REDACTED_PATH"
   # aq_upload = TRUE
-  # master_file = "REDACTED_PATH"
-  # logger_tracking = "REDACTED_PATH"
-  # dropbox = "REDACTED_PATH"
-  # repo = "REDACTED_PATH"
+  # master_file = Sys.getenv("YOWN_MASTER_FILE", unset = NA_character_)
+  # logger_tracking = Sys.getenv("YOWN_TRACKING_FILE", unset = NA_character_)
+  # dropbox = Sys.getenv("YOWN_DROPBOX_DIR", unset = NA_character_)
+  # repo = Sys.getenv("YOWN_ACTIVE_DIR", unset = NA_character_)
 
   if (!file.exists(master_file)) {
     stop("Master file not found, check file location")

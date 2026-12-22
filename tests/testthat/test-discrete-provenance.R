@@ -1,6 +1,6 @@
 test_that("provenance distinguishes restricted workbooks from unrecorded imports", {
   skip_if(Sys.getenv("YGWATER_TEST_IMPORT_DB") != "true", "testdb integration opt-in required")
-  con <- AquaCache::AquaConnect(name = "testdb", host = "REDACTED", check = FALSE, silent = TRUE)
+  con <- AquaCache::AquaConnect(name = "testdb", host = Sys.getenv("aquacacheTestHost", "127.0.0.1"), check = FALSE, silent = TRUE)
   on.exit(DBI::dbDisconnect(con))
   ids <- DBI::dbGetQuery(con,
     "SELECT r.result_id FROM discrete.results r JOIN discrete.import_runs ir USING(import_run_id)

@@ -1,6 +1,6 @@
 test_that("document synchronization reads each linked sample and preserves public isolation", {
   skip_if(Sys.getenv("YGWATER_TEST_IMPORT_DB") != "true", "testdb integration opt-in required")
-  con <- AquaCache::AquaConnect(name = "testdb", host = "REDACTED",
+  con <- AquaCache::AquaConnect(name = "testdb", host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE, silent = TRUE)
   on.exit(DBI::dbDisconnect(con))
   DBI::dbBegin(con)

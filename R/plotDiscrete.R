@@ -149,7 +149,7 @@ plotDiscrete <- function(
   # season_ranges = NULL
   # season_highlight_ranges = NULL
   # dbSource = "EQ"
-  # dbPath = "REDACTED_PATH"
+  # dbPath = Sys.getenv("EQWIN_PLOT_DB", unset = NA_character_)
   # dbCon = NULL
   # initial checks, connection, and validations #######################################################################################
 

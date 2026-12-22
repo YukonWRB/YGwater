@@ -7,7 +7,8 @@ import gc
 
 wbe = wbw.WbEnvironment()
 
-project_dir = Path(r"REDACTED_PATH")
+import os
+project_dir = Path(os.environ["BASINS_PROJECT_DIR"])
 stream_dir = project_dir / "stream_networks"
 stream_dir.mkdir(exist_ok=True)
 
@@ -54,7 +55,7 @@ def extract_stream_networks(flow_accum_file):
     print(f"Completed: {basin_name}")
     print(f"Remaining raster memory: {wbe.raster_memory_bytes() / 1e9:.2f} GB")
 
-flow_file = Path(r"REDACTED_PATH")
+flow_file = Path(os.environ["BASINS_FLOW_FILE"])
 extract_stream_networks(flow_file)
 # flow_files = sorted(project_dir.glob("*_flow_accum.tif"))
 

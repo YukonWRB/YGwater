@@ -740,7 +740,7 @@ run_new_forecaster_comment_upload <- function() {
             paste(missing_vars, collapse = ", ")
         )
     }
-    reports_dir <- "REDACTED_PATH"
+    reports_dir <- Sys.getenv("FORECAST_REPORTS_DIR", unset = NA_character_)
 
     # Validate the share before opening a database connection.
     if (!dir.exists(reports_dir)) {
@@ -780,7 +780,7 @@ if (sys.nframe() == 0L) {
 
     con <- YGwater::AquaConnect(
         name = "aquacache",
-        host = "REDACTED",
+        host = { stopifnot(nzchar(Sys.getenv("aquacacheHostProd"))); Sys.getenv("aquacacheHostProd") },
         port = Sys.getenv("aquacachePort"),
         username = Sys.getenv("aquacacheAdminUser"),
         password = Sys.getenv("aquacacheAdminPass"),
@@ -790,7 +790,7 @@ if (sys.nframe() == 0L) {
 
     tabular_report_dir <- Sys.getenv(
         "FORECASTER_COMMENTS_REPORTS_DIR",
-        "REDACTED_PATH"
+        Sys.getenv("FORECAST_REPORTS_DIR", unset = NA_character_)
     )
     # create_commentary_schema(
     #   con,

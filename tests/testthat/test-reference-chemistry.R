@@ -310,7 +310,7 @@ test_that("chemistry reference edits preserve definitions and ordered advisory a
   con <- DBI::dbConnect(
     RPostgres::Postgres(),
     dbname = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"),
     user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass"),
@@ -324,7 +324,7 @@ test_that("chemistry reference edits preserve definitions and ordered advisory a
   )
   stopifnot(
     identity$db == "testdb",
-    identity$host == "REDACTED/32",
+    identity$host == paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"),
     identity$patch == "65"
   )
   DBI::dbBegin(con)
