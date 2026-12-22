@@ -22,10 +22,10 @@ View(YGwater::AquaConnect)
 file.edit("~/.Renviron") # This opens the .Renviron file in a new window. If it doesn't exist, R will create it for you.
 
 # You should add the following lines to your .Renviron file if they're not there yet (remove the '#' symbols):
-# aquacacheHost="REDACTED"
+# aquacacheHost="<configure privately>"
 # aquacachePort="5432"
-# aquacacheUser="public_reader"
-# aquacachePass="REDACTED"
+# aquacacheUser="<configure privately>"
+# aquacachePass="<configure privately>"
 
 # Restart R for the changes to take effect; meet back here in a few minutes.
 

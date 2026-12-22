@@ -73,10 +73,10 @@ basinPrecip <- function(
 
   # #Set defaults
   # if (is.null(hrdpa_loc)) {
-  #   hrdpa_loc = "REDACTED_PATH"
+  #   hrdpa_loc = Sys.getenv("HRDPA_DIR", unset = NA_character_)
   # }
   # if (is.null(hrdps_loc)) {
-  #   hrdps_loc <- "REDACTED_PATH"
+  #   hrdps_loc <- Sys.getenv("HRDPS_DIR", unset = NA_character_)
   # }
 
   #Basic checks on location

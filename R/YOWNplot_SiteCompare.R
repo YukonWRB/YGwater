@@ -325,7 +325,7 @@ YOWNplot_SiteCompare <- function(
   # Add final aesthetic tweaks, print plot onto template
   final_plot <- cowplot::ggdraw() +
     cowplot::draw_image(
-      "REDACTED_PATH"
+      system.file("YOWNplot", "Template_nogrades.jpg", package = "YGwater", mustWork = TRUE)
     ) +
     cowplot::draw_plot(final)
 

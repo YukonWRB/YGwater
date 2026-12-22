@@ -11,7 +11,7 @@ EQWinStd(CalcIds, SampleIds, con = NULL)
 
 \item{SampleIds}{A vector of SampleIds for the calculation, from column SampleId of table eqsampls. This is required to retrieve the additional parameter values and the sample date needed for the calculation.}
 
-\item{con}{A connection to the EQWin database. Default NULL creates a connection to the default database location ("REDACTED_PATH") and closes the connection when done.}
+\item{con}{A connection to the EQWin database. Default NULL creates a connection to the default database location (Sys.getenv("EQWIN_REPORT_DB", unset = NA_character_)) and closes the connection when done.}
 }
 \value{
 A value for the calculated standard.

@@ -19,7 +19,7 @@
 #' @param SD_end The end date for the standard deviation calculation as a vector of one date or character values that can be converted to dates. NULL uses the latest date in the data.
 #' @param SD_doy Optional days of year to **include** in the standard deviation calculation as a numeric vector (i.e. c(100:200)). NULL uses all relevant data.
 #' @param save_path The path to save the Excel file. Default is "choose" to allow user to select a folder interactively.
-#' @param con A connection to the target database. If left NULL connection will be attempted to EQWin in the default path of "REDACTED_PATH" and closed automatically when done.
+#' @param con A connection to the target database. If left NULL connection will be attempted to EQWin in the default path of Sys.getenv("EQWIN_REPORT_DB", unset = NA_character_) and closed automatically when done.
 #' @param shiny_file_path The exact file path to save a file, used only for compatibility with Shiny applications. Do not use this parameter.
 #'
 #' @return An Excel workbook saved where requested.
@@ -208,7 +208,7 @@ EQWinReport <- function(
   # Connect to EQWin if needed
   if (is.null(con)) {
     con <- AccessConnect(
-      path = "REDACTED_PATH",
+      path = Sys.getenv("EQWIN_REPORT_DB", unset = NA_character_),
       silent = TRUE
     )
     on.exit(DBI::dbDisconnect(con), add = TRUE)

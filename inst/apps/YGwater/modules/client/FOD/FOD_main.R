@@ -48,9 +48,9 @@ FOD <- function(id, language) {
         tryCatch({ # to handle if the file doesn't exist or otherwise can't be read
           if (!(j %in% FOD_comments$dates)) { #don't look if it's already loaded
             if (j != Sys.Date()) {
-              workbook <- openxlsx::loadWorkbook(paste0("REDACTED_PATH", j, "/HydrometricReport_", j, ".xlsx"))
+              workbook <- openxlsx::loadWorkbook(paste0(Sys.getenv("HYDROMET_ARCHIVE_DIR", unset = NA_character_), j, "/HydrometricReport_", j, ".xlsx"))
             } else {
-              workbook <- openxlsx::loadWorkbook(paste0("REDACTED_PATH", j, "/HydrometricReport_", j, ".xlsx"))
+              workbook <- openxlsx::loadWorkbook(paste0(Sys.getenv("HYDROMET_REPORTS_DIR", unset = NA_character_), j, "/HydrometricReport_", j, ".xlsx"))
             }
             for (k in names(workbook)) {
               if (k %in% c("bridges", "bridge")) {

@@ -760,7 +760,7 @@ result_list_swe <- run_swe_analysis(
 # Example 2: Analyze specific WSC basin ----
 cat("Analyzing WSC basin...\n")
 wsc_data <- prepare_external_basin(
-    shapefile_path = "REDACTED_PATH",
+    shapefile_path = Sys.getenv("SWE_SHAPEFILE"),
     station_id = "10AA001",
     filename = "dev/swe/exports/upper_basin.png"
 )
