@@ -2,7 +2,8 @@
 
 library(ecmwfr)
 
-wf_set_key(key = "REDACTED")
+stopifnot(nzchar(Sys.getenv("CDSAPI_KEY")))
+wf_set_key(key = Sys.getenv("CDSAPI_KEY"))
 
 
 data_dir = "dev/era5/.data/rraw"
