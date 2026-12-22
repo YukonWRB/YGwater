@@ -42,7 +42,11 @@ function(req, res) {
       return(list(error = "Authentication required"))
     }
     req$user <- Sys.getenv("APIaquacachePublicUser", "public_reader")
-    req$password <- Sys.getenv("APIaquacachePublicPass", "REDACTED")
+    req$password <- Sys.getenv("APIaquacachePublicPass")
+    if (!nzchar(req$password)) {
+      res$status <- 503
+      return(list(error = "Public access is not configured"))
+    }
     return(plumber::forward())
   }
 

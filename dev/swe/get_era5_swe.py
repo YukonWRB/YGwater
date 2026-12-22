@@ -161,7 +161,7 @@ def mainscript():
 
     # CDS credentials and hard-coded extents
     settingsDict['CDS_URL'] = "https://cds.climate.copernicus.eu/api/v2"
-    settingsDict['CDS_KEY'] = "REDACTED"
+    settingsDict['CDS_KEY'] = os.environ["CDSAPI_KEY"]
     settingsDict['CDS_USER'] = "everett.snieder@gmail.com"
 
     settingsDict["EXTENT"] = {}
