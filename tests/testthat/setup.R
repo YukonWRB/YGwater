@@ -48,8 +48,7 @@ if (Sys.getenv("CI") == "true") {
     aquacacheTestPort = "5432",
     aquacacheTestUser = "runner",
     aquacacheTestPass = "runner",
-    AQUSER = "readonly",
-    AQPASS = "REDACTED",
+
     AQSERVER = "https://yukon.aquaticinformatics.net/AQUARIUS"
   )
   message("Running on CI, setting environment accordingly.")
