@@ -42,7 +42,7 @@ YGwater_globals <- function(
     if (!public) {
       # confirm G drive access for FOD reports
       g_drive <- dir.exists(
-        "REDACTED_PATH"
+        Sys.getenv("HYDROMET_REPORTS_DIR", unset = NA_character_)
       )
     }
     if (g_drive) {

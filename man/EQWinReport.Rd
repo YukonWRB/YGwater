@@ -49,7 +49,7 @@ EQWinReport(
 
 \item{save_path}{The path to save the Excel file. Default is "choose" to allow user to select a folder interactively.}
 
-\item{con}{A connection to the target database. If left NULL connection will be attempted to EQWin in the default path of "REDACTED_PATH" and closed automatically when done.}
+\item{con}{A connection to the target database. If left NULL connection will be attempted to EQWin in the default path of Sys.getenv("EQWIN_REPORT_DB", unset = NA_character_) and closed automatically when done.}
 
 \item{shiny_file_path}{The exact file path to save a file, used only for compatibility with Shiny applications. Do not use this parameter.}
 }

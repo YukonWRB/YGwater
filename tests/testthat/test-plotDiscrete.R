@@ -5,7 +5,7 @@ skip_on_cran()
 
 test_that("discrete plots work from EQWin DB", {
   # Ensure that dbPath can be reached
-  dbPath = "REDACTED_PATH"
+  dbPath = Sys.getenv("EQWIN_PLOT_DB", unset = NA_character_)
 
   if (!file.exists(dbPath)) {
     skip(paste("Database not found at", dbPath))

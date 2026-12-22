@@ -3,8 +3,8 @@ skip_on_ci()
 skip_on_cran()
 
 test_that("EQWin standard calculations work", {
-  if (file.exists("REDACTED_PATH")) {
-    con <- AccessConnect("REDACTED_PATH", silent = TRUE)
+  if (file.exists(Sys.getenv("EQWIN_DB", unset = NA_character_))) {
+    con <- AccessConnect(Sys.getenv("EQWIN_DB", unset = NA_character_), silent = TRUE)
     on.exit(DBI::dbDisconnect(con), add = TRUE)
     # Run a calculation for Pb-T at Sa Dena Hes using sampleId 97428
     res <- EQWinStd(41, 97428, con = con)[[1]]$Value

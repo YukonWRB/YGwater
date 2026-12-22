@@ -14,7 +14,6 @@ suppressPackageStartupMessages({
 # & 'C:\Program Files\R\R-4.6.0\bin\Rscript.exe' inst\scripts\seed_ALS_discrete_import_profiles.R --db=aquacache --allow-dev --apply
 #
 # Apply against prod only when explicitly intended:
-# & 'C:\Program Files\R\R-4.6.0\bin\Rscript.exe' inst\scripts\seed_ALS_discrete_import_profiles.R --db=aquacache --host=REDACTED --allow-prod --apply
 
 args <- commandArgs(trailingOnly = TRUE)
 
@@ -572,8 +571,8 @@ profile_definitions <- function() {
   )
 }
 
-if (file.exists("C:/Users/gtdelapl/Documents/.Renviron")) {
-  readRenviron("C:/Users/gtdelapl/Documents/.Renviron")
+if (file.exists(path.expand("~/.Renviron"))) {
+  readRenviron(path.expand("~/.Renviron"))
 }
 
 repo_root <- normalizePath(".", winslash = "/", mustWork = TRUE)
@@ -584,7 +583,7 @@ mapping_key <- first_existing_path(c(
 ))
 
 target_db <- arg_value("--db", Sys.getenv("aquacacheName", "aquacache"))
-target_host <- arg_value("--host", Sys.getenv("aquacacheHost", "REDACTED"))
+target_host <- arg_value("--host", Sys.getenv("aquacacheHost"))
 target_port <- arg_value("--port", Sys.getenv("aquacachePort", "5432"))
 target_user <- arg_value("--user", Sys.getenv("aquacacheAdminUser", Sys.getenv("aquacacheUser")))
 target_pass <- arg_value("--password", Sys.getenv("aquacacheAdminPass", Sys.getenv("aquacachePass")))
@@ -596,10 +595,14 @@ upload_mappings <- !arg_flag("--profiles-only")
 if (!apply_changes) {
   message("Dry run only. Re-run with --apply to modify the database.")
 }
-if (apply_changes && identical(target_host, "REDACTED") && !allow_dev) {
+if (!nzchar(target_host)) stop("Specify --host or set aquacacheHost.")
+if (apply_changes && (!nzchar(Sys.getenv("aquacacheHostDev")) || !nzchar(Sys.getenv("aquacacheHostProd")))) {
+  stop("Set aquacacheHostDev and aquacacheHostProd before applying changes.")
+}
+if (apply_changes && identical(target_host, Sys.getenv("aquacacheHostDev")) && !allow_dev) {
   stop("Refusing to modify the dev database without --allow-dev.")
 }
-if (apply_changes && identical(target_host, "REDACTED") && !allow_prod) {
+if (apply_changes && identical(target_host, Sys.getenv("aquacacheHostProd")) && !allow_prod) {
   stop("Refusing to modify production without --allow-prod.")
 }
 

@@ -264,7 +264,7 @@ DBI::dbExecute(
     "COMMENT ON COLUMN commentary.comments.timestamp IS 'Timestamp for the comments; might differ from the created timestamp.';"
 )
 
-archive_dir <- "REDACTED_PATH"
+archive_dir <- Sys.getenv("FORECAST_ARCHIVE_DIR", unset = NA_character_)
 
 
 #' Run archive comment upload workflow
