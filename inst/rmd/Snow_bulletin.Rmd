@@ -16,10 +16,8 @@ editor_options:
     wrap: 72
 
 output:
-  officedown::rdocx_document:
+  word_document:
     reference_docx: "`r params$reference_docx`"
-    plots:
-      style: Normal
     
 title: "`r params$title_var`"
 date: "`r if (params$language == 'english') paste0(month.name[params$month],' 1, ', params$year) else paste0('Le 1^er^ ', c('janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre')[params$month],' ', params$year)`"
@@ -203,6 +201,12 @@ for (col in setdiff(names(dat$water_level$timeseries$data), "datetime")) {
 month_names <- c("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 for (i in 1:12) {
   month_names[i] <- trb(month_names[i])
+}
+
+outlook_months <- if (language$abbrev == "en") {
+  paste(month_names[bulletin_month], "and", month_names[bulletin_month + 1])
+} else {
+  paste("en", month_names[bulletin_month], "et en", month_names[bulletin_month + 1])
 }
 
 # Define titles
@@ -539,7 +543,6 @@ snowBullPrecip <- function(
   ts_monthly$units <- "mm"
 
 
-  write.csv(ts_monthly, paste0("C:\\Users\\esniede\\Documents\\github\\YGwater\\dev\\swe\\precip_monthly_", loc_name, ".csv"), row.names = FALSE)
 
   # Remove data for the current bulletin year/month
   ts_monthly <- ts_monthly[!(ts_monthly$year == bulletin_year & ts_monthly$month == sprintf("%02d", bulletin_month)), ]
@@ -1666,7 +1669,7 @@ future <- get_future_flow_conditions(hydrometric = level$relative_to_med, swe = 
 `r if (language$abbrev == "en") "The Teslin / Big Salmon River Basin snowpack is " else "L’accumulation de neige dans le bassin de la rivière Teslin / Big Salmon est "`
 `r officer::ftext(basin_swe$description , get_text_fmt(basin_swe$text_colour))`.
 `r if (language$abbrev == "en") {
-paste0("The basin-averaged Snow Water Equivalent (SWE) is estimated at **", basin_swe$relative_to_med, "%** of normal, with **", basin_swe$value, " mm** as of ", month_names[bulletin_month], " (Figure", knitr::asis_output("\U00A0"), "B).")
+paste0("The basin-averaged Snow Water Equivalent (SWE) is estimated at **", basin_swe$relative_to_med, "%** of normal, with **", basin_swe$value, " mm** as of ", month_names[bulletin_month], " 1 (Figure", knitr::asis_output("\U00A0"), "B).")
 } else {
 paste0("Au 1^er^ ", month_names[bulletin_month], " l’EEN moyen du bassin est estimé à **", basin_swe$relative_to_med, knitr::asis_output("\U00A0"), "%** de la normale, soit **", basin_swe$value, " mm** (figure", knitr::asis_output("\U00A0"), "B).")
 }`
@@ -1730,7 +1733,7 @@ tryCatch(
 `r if (language$abbrev == "en") "The measured water surface elevation (relative to sea level) in Teslin Lake is currently" else "Le niveau d'eau (par rapport au niveau de la mer) du lac Teslin est"`
 `r officer::ftext(level$description, get_text_fmt(level$text_colour))` 
 `r if (language$abbrev == "en") {
-paste0("(Figure ", knitr::asis_output("\U00A0"), " C). Teslin Lake typically peaks in late June and is predominantly snowmelt driven. The ",basin_swe$description," snowpack and ", level$description, " water level suggest that summer water levels will be ")} else{
+paste0("(Figure ", knitr::asis_output("\U00A0"), "E). Teslin Lake typically peaks in late June and is predominantly snowmelt driven. The ",basin_swe$description," snowpack and ", level$description, " water level suggest that summer water levels will be ")} else{
 
 paste0("(figure ", knitr::asis_output("\U00A0"), " E). Principalement influencé par la fonte des neiges, il atteint généralement son maximum vers la fin juin. L’accumulation de neige ", basin_swe$description, " et le niveau d’eau ", level$description, " laissent croire que les niveaux d’eau estivaux seront ")
 }`
@@ -1855,7 +1858,7 @@ paste0("(Figure", knitr::asis_output("\U00A0"), "E). The ",basin_swe$description
 `r if (language$abbrev == "en") {
 paste0(". A combination of local conditions such as ice thickness, freeze-up levels, and current flow volumes suggest a  ------  average ice jam risk. Weather patterns leading up to breakup and spring freshet will play a critical role in determining potential ice jam severity and peak water levels.")
 } else {
-paste0(". Un ensemble de conditions locales, comme l’épaisseur de la glace, les niveaux de gel et les débits actuels, laisse croire à un risque de formation de glaces ------ la moyenne. Le scénario printanier dépendra des conditions météorologiques en mars et en avril.")
+paste0(". Un ensemble de conditions locales, comme l’épaisseur de la glace, les niveaux de gel et les débits actuels, laisse croire à un risque de formation de glaces ------ la moyenne. Le scénario printanier dépendra des conditions météorologiques ", outlook_months, ".")
 }`
 
 ```{r Nordenskiold, echo=FALSE, eval=include, fig.width=9, fig.height=fig.height_full}
@@ -1951,7 +1954,7 @@ tryCatch(
 `r if (language$abbrev == "en") "There are no precipitation data available at Faro but the snowpack data indicate that winter precipitation has been" else "Il n’y a pas de données de précipitations pour Faro, mais les données sur l’accumulation de neige indiquent que les conditions sont"`
 `r officer::ftext(basin_swe$description, get_text_fmt(basin_swe$text_colour))`. 
 `r if (language$abbrev == "en") {
-paste0("Cumulative degree-days of freezing (CDDF) are **", fdd$relative_to_med, "%** of normal, with **", fdd$value, "\u00B0C-Days** on ", month_names[bulletin_month], " 1 (Figure", knitr::asis_output("\U00A0"), "C), which suggests ", iceThickness(fdd$relative_to_med), " on rivers and lakes of the region.")
+paste0("Cumulative degree-days of freezing (CDDF) are **", fdd$relative_to_med, "%** of normal, with **", fdd$value, "\u00B0C-Days** on ", month_names[bulletin_month], " 1 (Figure", knitr::asis_output("\U00A0"), "D), which suggests ", iceThickness(fdd$relative_to_med), " on rivers and lakes of the region.")
 } else {
 paste0("Au 1^er^ ", month_names[bulletin_month], " les degrés-jours de gel cumulés sont à **", fdd$relative_to_med, knitr::asis_output("\U00A0"), "%** de la normale, soit **", fdd$value, " \u00B0C-jours**  (figure", knitr::asis_output("\U00A0"), "D), ce qui laisse penser que l'épaisseur de glace sur les lacs et les cours d'eau de la région est ", iceThickness(fdd$relative_to_med), ".")
 }`
@@ -1979,7 +1982,7 @@ paste0("(Figure ", knitr::asis_output("\U00A0"), "E). The ",basin_swe$descriptio
 `r officer::ftext(future$description, get_text_fmt(future$text_colour))`
 `r if (language$abbrev == "en") 
 {paste0(". Weather patterns leading up to breakup and spring freshet will play a critical role in determining potential ice jam severity and peak water levels.")
-} else {paste0(". Le scénario printanier dépendra des conditions météorologiques en mars et en avril.")}`
+} else {paste0(". Le scénario printanier dépendra des conditions météorologiques ", outlook_months, ".")}`
 
 ```{r PellyRiver, echo=FALSE, eval=include, fig.width=9, fig.height=fig.height_full}
 # E
@@ -2119,7 +2122,7 @@ paste0("(Figure", knitr::asis_output("\U00A0"), "E). The ",basin_swe$description
 `r officer::ftext(future$description, get_text_fmt(future$text_colour))`
 `r if (language$abbrev == "en") {
 paste0(". Weather patterns leading to breakup and the spring freshet will play a critical role in determining potential ice jam severity and peak water levels.")} else {
-paste0(" (figure", knitr::asis_output("\U00A0"), "E). Le scénario printanier dépendra des conditions météorologiques en mars et en avril.")
+paste0(" (figure", knitr::asis_output("\U00A0"), "E). Le scénario printanier dépendra des conditions météorologiques ", outlook_months, ".")
 }`
 
 ```{r StewartRiver, echo=FALSE, eval=include, fig.width=9, fig.height=fig.height_full}
@@ -2191,7 +2194,7 @@ tryCatch(
 `r if (language$abbrev == "en") "The estimated White River discharge at the Alaska Highway is currently" else "Le débit estimé de la rivière White à la route de l’Alaska est"`
 `r officer::ftext(flow$description, get_text_fmt(flow$text_colour))` 
 `r if (language$abbrev == "en") {
-paste0("(Figure", knitr::asis_output("\U00A0"), "E). In this watershed, high flows are dominated by mountain snowmelt and glacial melt that are largely influenced by summer temperatures and precipitation. The ",basin_swe$description," snowpack combined with ,", flow$description, " winter flows suggests spring freshet flow volumes will be ")} else{paste0("(figure", knitr::asis_output("\U00A0"), "E). Dans ce bassin hydrographique, les débits élevés sont dominés par la fonte des neiges en montagne et des glaciers, qui sont largement influencés par les températures et les précipitations estivales. L’accumulation de neige ", basin_swe$description, ", combinée au débit hivernal ", flow$description, ", porte à croire que le volume de ruissellement des crues printanières sera ")}`
+paste0("(Figure", knitr::asis_output("\U00A0"), "E). In this watershed, high flows are dominated by mountain snowmelt and glacial melt that are largely influenced by summer temperatures and precipitation. The ",basin_swe$description," snowpack combined with ", flow$description, " winter flows suggests spring freshet flow volumes will be ")} else{paste0("(figure", knitr::asis_output("\U00A0"), "E). Dans ce bassin hydrographique, les débits élevés sont dominés par la fonte des neiges en montagne et des glaciers, qui sont largement influencés par les températures et les précipitations estivales. L’accumulation de neige ", basin_swe$description, ", combinée au débit hivernal ", flow$description, ", porte à croire que le volume de ruissellement des crues printanières sera ")}`
 `r officer::ftext(future$description, get_text_fmt(future$text_colour))`
 `r if (language$abbrev == "en") {paste0(". Weather conditions over the spring and summer will determine peak flows.")
 } else {
@@ -2297,7 +2300,7 @@ tryCatch(
 `r if (language$abbrev == "en") "Precipitation at Dawson Airport has been " else "Les précipitations à l’aéroport de Dawson ont été"`
 `r officer::ftext(precip$description, get_text_fmt(precip$text_colour))`
 `r if (language$abbrev == "en") {
-paste0("from October through ", month_names[bulletin_month-1], " (Figure", knitr::asis_output("\U00A0"), "D). Cumulative winter precipitation was **", precip$relative_to_med, "%** of normal on ", month_names[bulletin_month], " 1. Cumulative degree-days of freezing (CDDF) are **", fdd$relative_to_med, "%** of normal, with **", fdd$value, "\u00B0C-Days** on ", month_names[bulletin_month], " 1 (Figure", knitr::asis_output("\U00A0"), "D), which suggests ", iceThickness(fdd$relative_to_med), " on rivers and lakes of the region.")
+paste0("from October through ", month_names[bulletin_month-1], " (Figure", knitr::asis_output("\U00A0"), "C). Cumulative winter precipitation was **", precip$relative_to_med, "%** of normal on ", month_names[bulletin_month], " 1. Cumulative degree-days of freezing (CDDF) are **", fdd$relative_to_med, "%** of normal, with **", fdd$value, "\u00B0C-Days** on ", month_names[bulletin_month], " 1 (Figure", knitr::asis_output("\U00A0"), "D), which suggests ", iceThickness(fdd$relative_to_med), " on rivers and lakes of the region.")
 } else {
 paste0("d’octobre à ", month_names[bulletin_month-1], " (figure", knitr::asis_output("\U00A0"), "C). Au 1^er^ ", month_names[bulletin_month], ", les précipitations hivernales cumulatives se chiffrent à **", precip$relative_to_med, knitr::asis_output("\U00A0"), "%** de la normale, et les degrés-jours de gel cumulés à **", fdd$relative_to_med, knitr::asis_output("\U00A0"), "%** de la normale, soit **", fdd$value, " \u00B0C-jours** (figure", knitr::asis_output("\U00A0"), "D), ce qui laisse penser que l'épaisseur de glace sur les lacs et les cours d'eau de la région est ", iceThickness(fdd$relative_to_med), ".")
 }`
@@ -2481,23 +2484,28 @@ tryCatch(
 
 
 `r if (language$abbrev == "en") "The estimated Porcupine River discharge is currently" else "Le débit estimé de la rivière Porcupine est"`
-`r officer::ftext(flow$description, get_text_fmt(flow$text_colour))` 
-
-`r if (is.na(basin_swe$display_value)) {
+`r officer::ftext(flow$description, get_text_fmt(flow$text_colour))`
+`r if (language$abbrev == "en") paste0("(Figure", knitr::asis_output("\U00A0"), "E).") else paste0("(figure", knitr::asis_output("\U00A0"), "E).")`
+`r if (!is.na(basin_swe$display_value)) {
   if (language$abbrev == "en") {
-    paste0(". April 1 snowpack data in combination with winter flows will make estimates of spring freshet possible for the next bulletin. Weather patterns leading to breakup and the spring freshet will play a critical role in determining potential ice jam severity and peak water levels")
+    paste0("The ", basin_swe$description, " snowpack combined with ", flow$description, " winter flows suggests spring freshet flow volumes will be ")
   } else {
-    paste0(". Les données d’accumulation de neige du 1^er^ avril, combinées aux débits hivernaux, permettront d’estimer les crues printanières dans le prochain bulletin. Les conditions météorologiques qui précéderont la débâcle et les crues printanières exerceront une influence décisive sur les niveaux d’eau maximaux et la gravité d’un éventuel embâcle.")
+    paste0("L’accumulation de neige ", basin_swe$description, ", combinée au débit hivernal ", flow$description, ", porte à croire que le volume de ruissellement des crues printanières sera ")
   }
-}
-`
-
-`r if (language$abbrev == "en") "The estimated Porcupine River discharge is currently" else "Le débit estimé de la rivière Porcupine est"`
-`r officer::ftext(flow$description, get_text_fmt(flow$text_colour))` 
+}`
+`r if (!is.na(basin_swe$display_value)) officer::ftext(future$description, get_text_fmt(future$text_colour))``r if (!is.na(basin_swe$display_value)) "."`
+`r if (bulletin_month < 5) {
+  if (language$abbrev == "en") {
+    paste0(month_names[bulletin_month + 1], " 1 snowpack data in combination with winter flows will make estimates of spring freshet scenarios possible for the next bulletin.")
+  } else {
+    paste0("Les données d’accumulation de neige du 1^er^ ", month_names[bulletin_month + 1], ", combinées aux débits hivernaux, permettront d’estimer les crues printanières dans le prochain bulletin.")
+  }
+}`
 `r if (language$abbrev == "en") {
-paste0("(Figure", knitr::asis_output("\U00A0"), "E). The available data suggest that the snowpack is ", basin_swe$description, " snowpack and will result in ")} else{paste0("(figure", knitr::asis_output("\U00A0"), "E). L’accumulation de neige ", basin_swe$description, ", combinée au débit hivernal ", flow$description, ", porte à croire que le volume de ruissellement des crues printanières sera ")}`
-`r officer::ftext(future$description, get_text_fmt(future$text_colour))`
-`r if (language$abbrev == "en") {paste0( " freshet flows. April 1 snowpack data in combination with winter flows will make estimates of spring freshet scenarios possible for the next bulletin. Weather patterns leading to breakup and the spring freshet will play a critical role in determining potential ice jam severity and peak water levels.")} else{paste0(". Les conditions météorologiques qui précéderont la débâcle et les crues printanières exerceront une influence décisive sur les niveaux d’eau maximaux et la gravité d’un éventuel embâcle.")}`
+  "Weather patterns leading to breakup and the spring freshet will play a critical role in determining potential ice jam severity and peak water levels."
+} else {
+  "Les conditions météorologiques qui précéderont la débâcle et les crues printanières exerceront une influence décisive sur les niveaux d’eau maximaux et la gravité d’un éventuel embâcle."
+}`
 
 ```{r PorcupineRiver, echo=FALSE, eval=include, fig.width=9, fig.height=fig.height_full}
 # E
@@ -2572,8 +2580,8 @@ paste0("(Figure", knitr::asis_output("\U00A0"), "E). The ", basin_swe$descriptio
 paste0("(figure", knitr::asis_output("\U00A0"), "E). L’accumulation de neige ", basin_swe$description, ", combinée au débit hivernal ", flow$description, ", porte à croire que le volume de ruissellement des crues printanières sera ")}`
 `r officer::ftext(future$description, get_text_fmt(future$text_colour))`
 `r if (language$abbrev == "en") {
-paste0(". Weather conditions in March and April will determine the most probable spring scenario.")} else {
-paste0(". Le scénario printanier dépendra des conditions météorologiques en mars et en avril.")}`
+paste0(". Weather conditions in ", outlook_months, " will determine the most probable spring scenario.")} else {
+paste0(". Le scénario printanier dépendra des conditions météorologiques ", outlook_months, ".")}`
 
 ```{r PeelRiver, echo=FALSE, eval=include, fig.width=9, fig.height=fig.height_full}
 # E
@@ -2707,7 +2715,7 @@ tryCatch(
 paste0("(Figure", knitr::asis_output("\U00A0"), "E). The ",basin_swe$description," snowpack in the watershed combined with ", flow$description, " winter flows suggests spring freshet flows and levels will be ")} else{
 paste0("(figure", knitr::asis_output("\U00A0"), "E). L’accumulation de neige ",basin_swe$description," dans le bassin, combinée au débit hivernal ", flow$description, ", porte à croire que le volume de ruissellement des crues printanières sera")}`
 `r officer::ftext(future$description, get_text_fmt(future$text_colour))`
-`r if (language$abbrev == "en") {paste0(". Weather conditions in March and April will determine the most probable spring scenario.")
+`r if (language$abbrev == "en") {paste0(". Weather conditions in ", outlook_months, " will determine the most probable spring scenario.")
 } else {paste0(". Les conditions météorologiques qui précéderont la débâcle et les crues printanières exerceront une influence décisive sur les niveaux d’eau maximaux et la gravité d’un éventuel embâcle.")}`
 
 ```{r LiardRiver, echo=FALSE, eval=include, fig.width=9, fig.height=fig.height_full}
@@ -2827,7 +2835,7 @@ tryCatch(
     tabl$sample_date <- substr(tabl$sample_date, 6, 10)
 
     # Add a column for the percent of median SWE
-    tabl$relative_to_med <- round(tabl$swe / tabl$swe_med * 100, 0)
+    tabl$relative_to_med <- round(percent_of_median(tabl$swe, tabl$swe_med), 0)
 
     # Add R next to record swe
     if (length(tabl[tabl$record_flag, ]$swe) > 0) {
@@ -3005,7 +3013,7 @@ paste0("
 
 - **Hyland River** (10AD-SC01) combines records from the old Hyland River snow course located near the Hyland River air strip with new measurements taken 6 kilometers to the north of the old station since 2018. Five years of overlapping records (2018‑2022) were used to adjust the historical SWE transferred from the old location into the new one (a correction factor of 1.092 applies to the 1976‑2017 SWE results).
 
-- **Median SWE** The median SWE used to calculate the perecent of median SWE in Table 1 is based on the entire historical record of each station, including any adjustments for composite stations. Consequently, the percent of SWE values in Table 1 may differ from the percent of median SWE values shown in Map 3.
+- **Median SWE** The median SWE used to calculate the percent of median SWE in Table 1 is based on the entire historical record of each station, including any adjustments for composite stations. Consequently, the percent of SWE values in Table 1 may differ from the percent of median SWE values shown in Map 3.
 ")
 } else {
 paste0("

@@ -438,6 +438,11 @@ app_ui <- function(request) {
               uiOutput("floodDashboard_ui")
             ),
             nav_panel(
+              title = "Community flood dashboard",
+              value = "communityFloodDashboard",
+              uiOutput("communityFloodDashboard_ui")
+            ),
+            nav_panel(
               title = "Reservoir monitoring",
               value = "yecDashboard",
               uiOutput("yecDashboard_ui")

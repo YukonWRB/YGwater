@@ -4,6 +4,12 @@ test_that("snowbull_months returns correct month names", {
     expect_length(snowbull_months(), 12)
 })
 
+test_that("percent_of_median is NA when the median is zero or missing", {
+    expect_equal(percent_of_median(c(10, 30), c(20, 20)), c(50, 150))
+    expect_equal(percent_of_median(0, 31), 0)
+    expect_true(all(is.na(percent_of_median(c(66, 0, 5, NA), c(0, 0, NA, 5)))))
+})
+
 test_that("get_static_style_elements returns a list", {
     style <- get_static_style_elements()
     expect_type(style, "list")

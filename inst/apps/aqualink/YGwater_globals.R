@@ -171,6 +171,10 @@ YGwater_globals <- function(
       package = "YGwater"
     ))
     source(system.file(
+      "apps/aqualink/modules/client/reports/communityFloodDashboard.R",
+      package = "YGwater"
+    ))
+    source(system.file(
       "apps/aqualink/modules/client/reports/reservoirMonitoring.R",
       package = "YGwater"
     ))

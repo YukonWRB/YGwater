@@ -239,8 +239,9 @@ snowBulletin <- function(
     },
     output_dir = save_path,
     intermediates_dir = save_path,
-    output_format = officedown::rdocx_document(
-      plots = list(style = "Normal"),
+    # officedown sizes figures from fig.width/fig.height, not the page, so maps
+    # overflow; word_document fits them to the text width.
+    output_format = rmarkdown::word_document(
       reference_docx = if (language == "french") {
         system.file(
           "rmd",

@@ -3809,6 +3809,13 @@ load_bulletin_timeseries <- function(
 }
 
 
+#' Percent of a historical median, NA where the median is zero
+#' @noRd
+percent_of_median <- function(value, median) {
+    median[!is.na(median) & median == 0] <- NA
+    100 * value / median
+}
+
 #' create a summary of snow survey stations with their associated basins, to be used for the snow bulletin appendix
 #'
 #' @description
@@ -4138,9 +4145,10 @@ create_survey_summary <- function(
         all.x = TRUE
     )
 
-    surveys_table[["relative_to_med"]] <- 100 *
-        surveys_table[["snow_water_equivalent"]] /
+    surveys_table[["relative_to_med"]] <- percent_of_median(
+        surveys_table[["snow_water_equivalent"]],
         surveys_table[["swe_historical_median"]]
+    )
 
     surveys_table <- surveys_table[surveys_table$location %in% stations, ]
 

@@ -66,6 +66,7 @@ floodDashboardUIMod <- function(id, language, parent_inputs = NULL) {
         "summary_mode",
         "station_plot_show_legend",
         "station_plot_label_traces",
+        "overview_mode",
         "filter_upstream_gauges",
         "precip_accumulation",
         "secondary_parameter",
@@ -340,7 +341,7 @@ floodDashboardUIMod <- function(id, language, parent_inputs = NULL) {
                                 ),
                                 value = saved_input(
                                     "relative_view_weeks_before",
-                                    2
+                                    4
                                 ),
                                 min = 0,
                                 max = 520,
@@ -743,6 +744,25 @@ floodDashboardUIMod <- function(id, language, parent_inputs = NULL) {
                         ),
                         shiny::tags$div(
                             class = "station-plot-actions",
+                            style = "display:flex; gap:0.5rem; align-items:center;",
+                            shiny::tags$div(
+                                title = "Y-axis of the all-stations view shown before a single station is plotted.",
+                                shiny::selectInput(
+                                    inputId = ns("overview_mode"),
+                                    label = NULL,
+                                    choices = c(
+                                        "Departure from daily median" = "historical_median",
+                                        "Change from window median" = "window_median",
+                                        "Observed values" = "observed"
+                                    ),
+                                    selected = saved_input(
+                                        "overview_mode",
+                                        "historical_median"
+                                    ),
+                                    width = "230px",
+                                    selectize = FALSE
+                                )
+                            ),
                             shiny::actionButton(
                                 inputId = ns("create_plot"),
                                 label = tr("create_plot", lang),
@@ -7765,7 +7785,7 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
                 label_traces = isTRUE(input$station_plot_label_traces),
                 relative_view_weeks_before = normalize_relative_view_weeks(
                     input$relative_view_weeks_before,
-                    2L
+                    4L
                 ),
                 relative_view_weeks_after = normalize_relative_view_weeks(
                     input$relative_view_weeks_after,
@@ -7842,6 +7862,309 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
         create_plot_pending <- shiny::reactiveVal(FALSE)
         station_plot_request <- shiny::reactiveVal(NULL)
         station_plot_trace_label_annotations <- shiny::reactiveVal(NULL)
+
+        # Default view before "Create plot" is pressed: one trace per station
+        # in the selected community for the selected parameter. Only inputs
+        # that change the overview are read here, so picking a station in the
+        # selector or table does not redraw it.
+        community_overview_request <- shiny::reactive({
+            dat <- available_primary_stations()
+            # Match the summary table: drop upstream gauges (encoding 2)
+            # when that filter is on, so large basins stay readable.
+            if (
+                !is.null(dat) &&
+                    nrow(dat) > 0 &&
+                    isTRUE(input$filter_upstream_gauges) &&
+                    "encoding" %in% names(dat)
+            ) {
+                upstream <- !is.na(dat$encoding) &
+                    suppressWarnings(as.integer(dat$encoding)) == 2L
+                dat <- dat[!upstream, , drop = FALSE]
+            }
+            if (is.null(dat) || nrow(dat) == 0) {
+                return(NULL)
+            }
+
+            selected_parameter <- input$parameter
+            if (is.null(selected_parameter) || !nzchar(selected_parameter)) {
+                selected_parameter <- "water level"
+            }
+
+            list(
+                station_codes = as.character(dat$location_code),
+                station_labels = ifelse(
+                    !is.na(dat$name) & nzchar(dat$name),
+                    paste0(dat$name, " (", dat$location_code, ")"),
+                    as.character(dat$location_code)
+                ),
+                community = input$community %||% "",
+                parameter = selected_parameter,
+                overview_mode = if (
+                    isTRUE(
+                        input$overview_mode %in%
+                            c("historical_median", "window_median", "observed")
+                    )
+                ) {
+                    input$overview_mode
+                } else {
+                    "historical_median"
+                },
+                historical_start_year = historical_norm_range()$start,
+                historical_end_year = historical_norm_range()$end,
+                precip_accumulation = normalize_precip_accumulation(
+                    input$precip_accumulation
+                ),
+                relative_view_weeks_before = normalize_relative_view_weeks(
+                    input$relative_view_weeks_before,
+                    4L
+                ),
+                relative_view_weeks_after = normalize_relative_view_weeks(
+                    input$relative_view_weeks_after,
+                    4L
+                ),
+                reference_time = time_zero()
+            )
+        })
+
+        # A new community returns the plot card to the all-stations overview.
+        shiny::observeEvent(
+            input$community,
+            {
+                station_plot_trace_label_annotations(NULL)
+                station_plot_request(NULL)
+            },
+            ignoreInit = TRUE
+        )
+
+        build_community_overview_plot <- function(request, fetch_series) {
+            param <- request$parameter
+            plot_tz <- "Etc/GMT+7"
+            ref_ts <- suppressWarnings(as.POSIXct(
+                request$reference_time,
+                tz = plot_tz
+            ))
+            if (length(ref_ts) == 0 || is.na(ref_ts)) {
+                ref_ts <- as.POSIXct(format(Sys.time(), tz = plot_tz), tz = plot_tz)
+            }
+            attr(ref_ts, "tzone") <- plot_tz
+            view_x_min <- ref_ts -
+                as.difftime(request$relative_view_weeks_before * 7, units = "days")
+            view_x_max <- ref_ts +
+                as.difftime(request$relative_view_weeks_after * 7, units = "days")
+
+            trace_mode <- if (
+                param %in% c("snow water eq (survey)", "snow depth (survey)")
+            ) {
+                "lines+markers"
+            } else {
+                "lines"
+            }
+
+            mode <- request$overview_mode %||% "historical_median"
+
+            # Daily median for the selected norms period, one query for every
+            # station. Keyed by the same 365-day day-of-year as the SQL (Feb 29
+            # folds into Mar 1 in leap years).
+            daily_median <- NULL
+            if (identical(mode, "historical_median")) {
+                pct <- tryCatch(
+                    get_daily_percentiles(
+                        location_codes = request$station_codes,
+                        parameter = param,
+                        con = con,
+                        historical_start_year = request$historical_start_year,
+                        historical_end_year = request$historical_end_year,
+                        precip_accumulation = request$precip_accumulation
+                    ),
+                    error = function(e) data.frame()
+                )
+                if (!is.null(pct) && nrow(pct) > 0) {
+                    pct <- as.data.frame(pct, stringsAsFactors = FALSE)
+                    pct <- pct[!is.na(pct$p50), , drop = FALSE]
+                    daily_median <- stats::setNames(
+                        as.numeric(pct$p50),
+                        paste(pct$location_code, as.integer(pct$doy))
+                    )
+                }
+            }
+            day_of_year_365 <- function(datetime) {
+                dt <- as.POSIXlt(datetime, tz = plot_tz)
+                year <- dt$year + 1900L
+                leap <- (year %% 4L == 0L & year %% 100L != 0L) |
+                    year %% 400L == 0L
+                dt$yday + 1L - as.integer(leap & dt$mon > 1L)
+            }
+
+            p <- plotly::plot_ly()
+            n_traces <- 0L
+            n_without_norms <- 0L
+            for (i in seq_along(request$station_codes)) {
+                d <- tryCatch(
+                    fetch_series(request$station_codes[[i]], param),
+                    error = function(e) NULL
+                )
+                if (is.null(d) || nrow(d) == 0) {
+                    next
+                }
+                d <- as.data.frame(d, stringsAsFactors = FALSE)
+                d <- d[
+                    !is.na(d$value) &
+                        d$datetime >= view_x_min &
+                        d$datetime <= ref_ts,
+                    ,
+                    drop = FALSE
+                ]
+                if (nrow(d) == 0) {
+                    next
+                }
+                d <- d[order(d$datetime), , drop = FALSE]
+                code <- request$station_codes[[i]]
+                y <- d$value
+                if (identical(mode, "window_median")) {
+                    y <- y - stats::median(y, na.rm = TRUE)
+                } else if (identical(mode, "historical_median")) {
+                    ref <- if (is.null(daily_median)) {
+                        rep(NA_real_, length(y))
+                    } else {
+                        unname(daily_median[
+                            paste(code, day_of_year_365(d$datetime))
+                        ])
+                    }
+                    y <- y - ref
+                    if (all(is.na(y))) {
+                        n_without_norms <- n_without_norms + 1L
+                        next
+                    }
+                }
+                label <- request$station_labels[[i]]
+                p <- plotly::add_trace(
+                    p,
+                    x = d$datetime,
+                    y = y,
+                    type = "scatter",
+                    mode = trace_mode,
+                    name = label,
+                    hovertemplate = paste0(
+                        label,
+                        "<br>%{x|%Y-%m-%d %H:%M}<br>",
+                        if (identical(mode, "observed")) "%{y:.3f}" else "%{y:+.3f}",
+                        "<extra></extra>"
+                    )
+                )
+                n_traces <- n_traces + 1L
+            }
+
+            if (n_traces == 0L) {
+                return(
+                    empty_plotly_widget(
+                        annotations = list(list(
+                            text = tr(
+                                "flood_plot_no_selected_data",
+                                language$language
+                            ),
+                            x = 0.5,
+                            y = 0.5,
+                            xref = "paper",
+                            yref = "paper",
+                            showarrow = FALSE
+                        ))
+                    ) %>%
+                        plotly::layout(
+                            xaxis = list(visible = FALSE),
+                            yaxis = list(visible = FALSE)
+                        )
+                )
+            }
+
+            t0 <- format(ref_ts, "%Y-%m-%d %H:%M:%S")
+            base_title <- parameter_axis_title(
+                param,
+                precip_accumulation = request$precip_accumulation
+            )
+            norms_label <- if (
+                is.null(request$historical_start_year) ||
+                    is.na(request$historical_start_year)
+            ) {
+                "entire record"
+            } else {
+                sprintf(
+                    "%s\u2013%s",
+                    request$historical_start_year,
+                    request$historical_end_year
+                )
+            }
+            y_axis_title <- switch(
+                mode,
+                historical_median = paste0(
+                    base_title,
+                    "<br>minus daily median (",
+                    norms_label,
+                    ")"
+                ),
+                window_median = paste0(base_title, "<br>minus window median"),
+                base_title
+            )
+            title_text <- as.character(request$community)
+            if (n_without_norms > 0L) {
+                title_text <- paste0(
+                    title_text,
+                    sprintf(
+                        "<br><span style='font-size:11px;color:#64748b'>%d station%s without a daily median not shown</span>",
+                        n_without_norms,
+                        if (n_without_norms == 1L) "" else "s"
+                    )
+                )
+            }
+            shapes <- list(list(
+                type = "line",
+                xref = "x",
+                yref = "paper",
+                x0 = t0,
+                x1 = t0,
+                y0 = 0,
+                y1 = 1,
+                line = list(color = "#b91c1c", width = 1.5, dash = "dash")
+            ))
+            if (!identical(mode, "observed")) {
+                shapes[[2]] <- list(
+                    type = "line",
+                    xref = "paper",
+                    yref = "y",
+                    x0 = 0,
+                    x1 = 1,
+                    y0 = 0,
+                    y1 = 0,
+                    line = list(color = "#475569", width = 1)
+                )
+            }
+            p %>%
+                plotly::layout(
+                    title = list(
+                        text = title_text,
+                        x = 0.01,
+                        xanchor = "left"
+                    ),
+                    xaxis = list(
+                        title = "",
+                        range = list(
+                            format(view_x_min, "%Y-%m-%d %H:%M:%S"),
+                            format(view_x_max, "%Y-%m-%d %H:%M:%S")
+                        )
+                    ),
+                    yaxis = list(
+                        title = y_axis_title,
+                        zeroline = FALSE
+                    ),
+                    showlegend = TRUE,
+                    legend = list(
+                        orientation = "h",
+                        y = -0.1,
+                        font = list(size = 10)
+                    ),
+                    shapes = shapes,
+                    margin = list(l = 60, r = 30, t = 60, b = 40)
+                )
+        }
 
         shiny::observeEvent(
             input$create_plot,
@@ -7993,7 +8316,7 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
             attr(plot_ref_ts, "tzone") <- plot_tz_label
             before_weeks <- normalize_relative_view_weeks(
                 request$relative_view_weeks_before,
-                2L
+                4L
             )
             new_x_min <- format(
                 plot_ref_ts - as.difftime(before_weeks * 7, units = "days"),
@@ -8023,6 +8346,10 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
 
         output$station_plot <- plotly::renderPlotly({
             request <- station_plot_request()
+            overview_mode <- is.null(request)
+            if (overview_mode) {
+                request <- community_overview_request()
+            }
             if (is.null(request)) {
                 return(
                     empty_plotly_widget(
@@ -8063,7 +8390,7 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
             # will produce the same value.
             rel_weeks_before <- normalize_relative_view_weeks(
                 request$relative_view_weeks_before,
-                2L
+                4L
             )
 
             fetch_plot_series <- function(
@@ -8402,6 +8729,10 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
                 }
 
                 d
+            }
+
+            if (overview_mode) {
+                return(build_community_overview_plot(request, fetch_plot_series))
             }
 
             dat <- fetch_plot_series(code, param)
@@ -9293,7 +9624,7 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
 
             rel_weeks_before <- normalize_relative_view_weeks(
                 request$relative_view_weeks_before,
-                2L
+                4L
             )
             rel_weeks_after <- normalize_relative_view_weeks(
                 request$relative_view_weeks_after,
@@ -9892,7 +10223,7 @@ floodDashboardMod <- function(id, language, inputs = NULL) {
                 ),
                 normalize_relative_view_weeks(
                     request$relative_view_weeks_before,
-                    2L
+                    4L
                 ),
                 normalize_relative_view_weeks(
                     request$relative_view_weeks_after,

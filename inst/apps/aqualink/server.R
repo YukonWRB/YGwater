@@ -1520,6 +1520,7 @@ app_server <- function(input, output, session) {
     "snowInfo",
     "waterInfo",
     "floodDashboard",
+    "communityFloodDashboard",
     "yecDashboard",
     "basinDashboard",
     "waterTemp",
@@ -1789,6 +1790,7 @@ app_server <- function(input, output, session) {
     ui_loaded$snowInfo <- FALSE
     ui_loaded$waterInfo <- FALSE
     ui_loaded$floodDashboard <- FALSE
+    ui_loaded$communityFloodDashboard <- FALSE
     ui_loaded$yecDashboard <- FALSE
     ui_loaded$basinDashboard <- FALSE
     ui_loaded$waterTemp <- FALSE
@@ -1889,6 +1891,7 @@ app_server <- function(input, output, session) {
     "snowInfo",
     "waterInfo",
     "floodDashboard",
+    "communityFloodDashboard",
     "yecDashboard",
     "basinDashboard",
     "waterTemp",
@@ -3078,6 +3081,7 @@ WHERE rolname = current_user;"
           "snowInfo",
           "waterInfo",
           "floodDashboard",
+          "communityFloodDashboard",
           "yecDashboard",
           "basinDashboard",
           "waterTemp",
@@ -3267,6 +3271,22 @@ WHERE rolname = current_user;"
         # Call the server
         floodDashboardMod(
           "floodDashboard",
+          language = languageSelection,
+          inputs = NULL
+        )
+      }
+    }
+    if (input$navbar == "communityFloodDashboard") {
+      if (!ui_loaded$communityFloodDashboard) {
+        output$communityFloodDashboard_ui <- renderUI(
+          communityFloodDashboardUIMod(
+            "communityFloodDashboard",
+            language = languageSelection
+          )
+        )
+        ui_loaded$communityFloodDashboard <- TRUE
+        communityFloodDashboardMod(
+          "communityFloodDashboard",
           language = languageSelection,
           inputs = NULL
         )
